@@ -155,18 +155,18 @@ export function createCaesarSplash(
 
     // 3D tilted orbital path
     const tilt = ORBIT_TILTS[i];
-    const angle = u * Math.PI * 2.15 + motion * 2.35 + i * 2.094;
+    const angle = u * Math.PI * 2 + motion * 2.35 + (i * Math.PI * 2) / 3;
     const ox = Math.cos(angle) * r;
-    const oy = Math.sin(angle) * r * 0.42;
-    const oz = Math.sin(angle) * r * 0.78;
+    const oy = Math.sin(angle) * r * 0.48;
+    const oz = Math.sin(angle) * r * 0.52;
 
     const cosT = Math.cos(tilt);
     const sinT = Math.sin(tilt);
     const rotX = ox * cosT - oy * sinT;
     const rotY = ox * sinT + oy * cosT;
 
-    const zz = lerp(0, oz, curl);
-    const p = 850 / (850 - zz);
+    const zz = lerp(0, oz * 0.6, curl);
+    const p = 1000 / (1000 - zz);
 
     const orbX = cx + rotX * p;
     const orbY = cy + rotY * p;
