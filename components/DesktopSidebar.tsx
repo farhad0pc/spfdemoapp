@@ -580,7 +580,7 @@ export default function DesktopSidebar({
       {/* DESKTOP (md:+): COLLAPSIBLE LEFT NAVIGATION RAIL                  */}
       {/* ================================================================= */}
       <aside
-        className={`hidden md:flex md:sticky md:top-0 md:h-screen md:max-h-screen overflow-y-auto flex-col bg-slate-50/90 dark:bg-[#070b13] border-r border-slate-200 dark:border-slate-800 transition-all duration-300 z-30 select-none font-sans shrink-0 ${
+        className={`hidden md:flex md:sticky md:top-0 md:h-screen md:max-h-screen overflow-y-auto sidebar-subtle-scroll flex-col bg-slate-50/90 dark:bg-[#070b13] border-r border-slate-200 dark:border-slate-800 transition-all duration-300 z-30 select-none font-sans shrink-0 ${
           isCollapsed ? 'w-[72px]' : 'w-[268px]'
         }`}
       >
