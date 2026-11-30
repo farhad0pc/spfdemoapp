@@ -21,8 +21,29 @@ export const metadata: Metadata = {
   title: "CAESAR CENTRAL HUB — Internal Operations Portal",
   description: "CAESAR CENTRAL HUB — Afik Group Caesar Projects Internal Operations Portal",
   icons: {
-    icon: "https://res.cloudinary.com/iczztnnz/image/upload/v1793015175/CAESAR_EMBLEM_NO_TEXT.png",
-  },
+      icon: [
+        {
+          url: "https://res.cloudinary.com/iczztnnz/image/upload/v1796022626/caesar_hub_B_no_BG.png?v=2.9.9b",
+        },
+        {
+          url: "/icon-192.png?v=2.9.9b",
+          sizes: "192x192",
+          type: "image/png",
+        },
+      ],
+      apple: [
+        {
+          url: "/apple-touch-icon.png?v=2.9.9b",
+          sizes: "180x180",
+          type: "image/png",
+        },
+      ],
+    },
+    appleWebApp: {
+      capable: true,
+      title: "CAESAR HUB",
+      statusBarStyle: "black-translucent",
+    },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

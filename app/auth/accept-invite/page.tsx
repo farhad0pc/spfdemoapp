@@ -123,7 +123,7 @@ function AcceptInviteContent() {
         {/* Emblem */}
         <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-slate-900 border border-amber-500/40 p-2 shadow-xl mb-3">
           <Image
-            src="https://res.cloudinary.com/iczztnnz/image/upload/v1793015175/CAESAR_EMBLEM_NO_TEXT.png"
+            src="https://res.cloudinary.com/iczztnnz/image/upload/v1796022626/caesar_hub_B_no_BG.png"
             alt="Caesar Emblem"
             width={48}
             height={48}

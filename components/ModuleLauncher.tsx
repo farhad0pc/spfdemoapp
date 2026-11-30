@@ -157,7 +157,7 @@ export default function ModuleLauncher({
             onError={(e) => {
               const target = e.currentTarget;
               const fallback =
-                'https://res.cloudinary.com/iczztnnz/image/upload/v1793015175/CAESAR_EMBLEM_NO_TEXT.png';
+                'https://res.cloudinary.com/iczztnnz/image/upload/v1796022626/caesar_hub_B_no_BG.png';
               if (target.src !== fallback) {
                 target.src = fallback;
               }

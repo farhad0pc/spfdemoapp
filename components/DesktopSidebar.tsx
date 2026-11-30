@@ -440,7 +440,7 @@ export default function DesktopSidebar({
                 <div className="flex items-center space-x-2.5 min-w-0">
                   <div className="relative w-10 h-10 shrink-0 bg-slate-900 dark:bg-slate-800 rounded-xl p-1.5 border border-amber-500/40 flex items-center justify-center shadow-xs">
                     <Image
-                      src="https://res.cloudinary.com/iczztnnz/image/upload/v1793015175/CAESAR_EMBLEM_NO_TEXT.png"
+                      src="https://res.cloudinary.com/iczztnnz/image/upload/v1796022626/caesar_hub_B_no_BG.png"
                       alt="Caesar Emblem"
                       width={32}
                       height={32}
@@ -590,7 +590,7 @@ export default function DesktopSidebar({
             <div className="flex items-center space-x-3 overflow-hidden">
               <div className="relative w-12 h-12 shrink-0 bg-slate-900 dark:bg-slate-800 rounded-xl p-1.5 border border-amber-500/40 flex items-center justify-center shadow-xs">
                 <Image
-                  src="https://res.cloudinary.com/iczztnnz/image/upload/v1793015175/CAESAR_EMBLEM_NO_TEXT.png"
+                  src="https://res.cloudinary.com/iczztnnz/image/upload/v1796022626/caesar_hub_B_no_BG.png"
                   alt="Caesar Emblem"
                   width={38}
                   height={38}
