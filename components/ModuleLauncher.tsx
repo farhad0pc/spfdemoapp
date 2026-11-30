@@ -162,7 +162,7 @@ export default function ModuleLauncher({
                 target.src = fallback;
               }
             }}
-            className="w-12 h-12 md:w-13 md:h-13 object-contain"
+            className="w-14 h-14 md:w-16 md:h-16 object-contain"
           />
         </div>
         <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white uppercase break-words">

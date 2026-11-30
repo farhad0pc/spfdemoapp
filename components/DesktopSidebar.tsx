@@ -580,11 +580,11 @@ export default function DesktopSidebar({
       {/* DESKTOP (md:+): COLLAPSIBLE LEFT NAVIGATION RAIL                  */}
       {/* ================================================================= */}
       <aside
-        className={`hidden md:flex flex-col justify-between bg-white dark:bg-[#090d16] border-r border-slate-200 dark:border-slate-800 transition-all duration-300 z-30 select-none font-sans shrink-0 ${
+        className={`hidden md:flex md:sticky md:top-0 md:h-screen md:max-h-screen flex-col justify-between bg-slate-50/90 dark:bg-[#070b13] border-r border-slate-200 dark:border-slate-800 transition-all duration-300 z-30 select-none font-sans shrink-0 ${
           isCollapsed ? 'w-[72px]' : 'w-[268px]'
         }`}
       >
-        <div className="overflow-y-auto">
+        <div className="flex-1 min-h-0 overflow-y-auto">
           {/* Brand Banner Block — CAESAR CENTRAL HUB + INTERNAL OPERATIONS PORTAL + v2.9.9 Stacked to Gold Emblem Height */}
           <div className="h-20 flex items-center px-4 border-b border-slate-200 dark:border-slate-800">
             <div className="flex items-center space-x-3 overflow-hidden">
@@ -592,8 +592,8 @@ export default function DesktopSidebar({
                 <Image
                   src="https://res.cloudinary.com/iczztnnz/image/upload/v1796022626/caesar_hub_B_no_BG.png"
                   alt="Caesar Emblem"
-                  width={38}
-                  height={38}
+                  width={48}
+                    height={48}
                   className="object-contain"
                   priority
                 />
