@@ -255,9 +255,9 @@ export function createCaesarSplash(
         const electronAlpha = clamp(electronFadeIn * fadeOut, 0, 1);
 
         if (electronAlpha > 0.001) {
-          const baseElectronRadius = lerp(3.2, 3.52, electronJoin);
+          const baseElectronRadius = lerp(3.2 * 1.05, 3.52 * 1.05, electronJoin);
           const trailSegments = 28;
-          const trailSpan = 0.24;
+          const trailSpan = 0.24 * 1.05;
 
           for (let i = 0; i < 3; i++) {
             const targetPt = computeStrandPoint(i, headU, sec, cx, cy, r, curl);
@@ -270,7 +270,7 @@ export function createCaesarSplash(
             ctx.shadowBlur = 0;
             ctx.shadowColor = 'transparent';
             ctx.strokeStyle = '#FFD265';
-            ctx.lineWidth = 1;
+            ctx.lineWidth = 1 * 1.05;
             ctx.lineCap = 'round';
 
             let prevTrailPt = { x: ex, y: ey };
@@ -302,7 +302,7 @@ export function createCaesarSplash(
             ctx.arc(
               ex,
               ey,
-              Math.max(1.8, baseElectronRadius * ep),
+              Math.max(1.8 * 1.05, baseElectronRadius * ep),
               0,
               Math.PI * 2
             );
@@ -319,7 +319,7 @@ export function createCaesarSplash(
     ctx.shadowColor = 'transparent';
 
     // Phase 3 & 4 (2.70s–6.50s): Official Caesar Emblem at Nucleus
-    const baseSize = Math.min(H * 0.59, W < 700 ? W * 0.96 : 650);
+    const baseSize = Math.min(H * 0.59, W < 700 ? W * 0.96 : 650) * 0.82;
     const settledSize = baseSize * 0.9;
     const lift = smootherstep(4.1, 4.7, sec);
     const logoY = cy - lift * H * 0.065;
