@@ -438,7 +438,7 @@ export default function DesktopSidebar({
               {/* Mobile Brand Banner + Top-Right ✕ Close Button */}
               <div className="h-16 flex items-center justify-between px-3.5 border-b border-slate-200 dark:border-slate-800">
                 <div className="flex items-center space-x-2.5 min-w-0">
-                  <div className="relative w-10 h-10 shrink-0 bg-slate-900 dark:bg-slate-800 rounded-xl p-1.5 border border-amber-500/40 flex items-center justify-center shadow-xs">
+                  <div className="relative w-10 h-10 shrink-0 flex items-center justify-center bg-transparent">
                     <Image
                       src="https://res.cloudinary.com/iczztnnz/image/upload/v1796022626/caesar_hub_B_no_BG.png"
                       alt="Caesar Emblem"
@@ -588,7 +588,7 @@ export default function DesktopSidebar({
           {/* Brand Banner Block — CAESAR CENTRAL HUB + INTERNAL OPERATIONS PORTAL + v2.9.9 Stacked to Gold Emblem Height */}
           <div className="h-20 flex items-center px-4 border-b border-slate-200 dark:border-slate-800">
             <div className="flex items-center space-x-3 overflow-hidden">
-              <div className="relative w-12 h-12 shrink-0 bg-slate-900 dark:bg-slate-800 rounded-xl p-1.5 border border-amber-500/40 flex items-center justify-center shadow-xs">
+              <div className="relative w-12 h-12 shrink-0 flex items-center justify-center bg-transparent">
                 <Image
                   src="https://res.cloudinary.com/iczztnnz/image/upload/v1796022626/caesar_hub_B_no_BG.png"
                   alt="Caesar Emblem"
