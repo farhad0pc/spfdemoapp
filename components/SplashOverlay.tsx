@@ -9,7 +9,7 @@ import {
 
 const SPLASH_SESSION_KEY = 'caesar_splash_seen_v296';
 const PRIMARY_EMBLEM_URL =
-  'https://res.cloudinary.com/iczztnnz/image/upload/v1796022626/caesar_hub_B_no_BG.png';
+  'https://res.cloudinary.com/iczztnnz/image/upload/v1793015175/CAESAR_EMBLEM_NO_TEXT.png';
 const FALLBACK_EMBLEM_URL =
   'https://i.ibb.co/p6CSmYL7/CAESAR-EMBLEM-NO-TEXT.png';
 
