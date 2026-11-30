@@ -26,7 +26,7 @@ export default function GlobalUtilityFab() {
 
   const positionClass = isPreAuthRoute
     ? 'fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-40 flex'
-    : 'flex fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-4 md:right-auto md:bottom-5 md:left-5 z-40';
+    : 'flex fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-4 sm:right-6 md:bottom-5 md:right-6 md:left-auto z-40';
 
   return (
     <div
