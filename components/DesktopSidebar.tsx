@@ -580,11 +580,11 @@ export default function DesktopSidebar({
       {/* DESKTOP (md:+): COLLAPSIBLE LEFT NAVIGATION RAIL                  */}
       {/* ================================================================= */}
       <aside
-        className={`hidden md:flex md:sticky md:top-0 md:h-screen md:max-h-screen flex-col justify-between bg-slate-50/90 dark:bg-[#070b13] border-r border-slate-200 dark:border-slate-800 transition-all duration-300 z-30 select-none font-sans shrink-0 ${
+        className={`hidden md:flex md:sticky md:top-0 md:h-screen md:max-h-screen overflow-y-auto flex-col bg-slate-50/90 dark:bg-[#070b13] border-r border-slate-200 dark:border-slate-800 transition-all duration-300 z-30 select-none font-sans shrink-0 ${
           isCollapsed ? 'w-[72px]' : 'w-[268px]'
         }`}
       >
-        <div className="flex-1 min-h-0 overflow-y-auto">
+        <div>
           {/* Brand Banner Block — CAESAR CENTRAL HUB + INTERNAL OPERATIONS PORTAL + v2.9.9 Stacked to Gold Emblem Height */}
           <div className="h-20 flex items-center px-4 border-b border-slate-200 dark:border-slate-800">
             <div className="flex items-center space-x-3 overflow-hidden">
@@ -620,7 +620,7 @@ export default function DesktopSidebar({
         </div>
 
         {/* Bottom Utility Footer: Tier 0 Dev Tools + Personal Profile Trigger + Collapse Action */}
-        <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2 mb-14">
+        <div className="mt-5 px-3 pt-4 pb-6 border-t border-slate-200 dark:border-slate-800 space-y-2">
           {isTierZeroAdmin && devToolsModule && (
             <div className="pb-2 border-b border-slate-200/70 dark:border-slate-800/80">
               {!isCollapsed && (
