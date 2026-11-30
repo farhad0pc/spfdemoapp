@@ -152,7 +152,7 @@ export default function ModuleLauncher({
       <div className="flex flex-col items-center text-center mb-6 md:mb-10 px-2">
         <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-slate-900 dark:bg-slate-950 border border-amber-500/40 p-2 shadow-xl mb-3">
           <img
-            src="https://i.ibb.co/p6CSmYL7/CAESAR-EMBLEM-NO-TEXT.png"
+            src="https://res.cloudinary.com/iczztnnz/image/upload/v1796022626/caesar_hub_B_no_BG.png"
             alt="Caesar Group Emblem"
             onError={(e) => {
               const target = e.currentTarget;
