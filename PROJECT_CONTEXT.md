@@ -1,5 +1,6 @@
 # Caesar Purchasing Sub-Ledger & Procurement Ecosystem — Project Context
 **Version:** v3.0.0 (Enterprise `@supabase/ssr` Auth, 48h Session Ceiling, WebAuthn Passkeys, TOTP Fallback & 3NF Org Hierarchy)  
+**Live Production URL:** https://spfdemoapp.vercel.app  
 **Last Updated:** 2026-12-02  
 **Lead Systems Architect:** Farhad Mokhtari  
 **Stack:** Next.js 16 (App Router), React 19, Tailwind CSS v4, Supabase (PostgreSQL 15 + Supabase SSR Auth + Supabase Storage `inventory-media`)  
@@ -271,3 +272,46 @@ Milestone v2.9.8 is completed and verified clean:
   - Operational Duty Status (`operational_status`: `'ACTIVE' | 'ON_LEAVE' | 'SUSPENDED'`) allows Tier 2 Team Leaders / Division Managers to toggle `'ACTIVE'` / `'ON_LEAVE'` for Tier 3–4 members within their own team/department.
 - **Asana/ClickUp-Style Team Hierarchy & Governance Drawer (`UserManagementWorkspace.tsx` & `UserDetailDrawer.tsx`)**: Added Team Hierarchy view grouping personnel by `public.teams`, team filter controls, operational status badges, and a slide-over governance drawer.
 - **Self-Service Personal Profile Window (`UserProfileModal.tsx` & `/api/users/me`)**: Accessible to all tiers (`0–4`) from `CorporateHeader.tsx` and `DesktopSidebar.tsx` to view corporate clearance and update own `full_name`, `phone_number`, and `avatar_url` without privilege escalation.
+
+---
+
+### Milestone v3.0.0 — Complete Security, Passkey MFA & Pre-Board Addendum (`2026-12-02`)
+
+- **Stage 1 (`supabase/migrations/20261201_security_rbac_3nf_hardening.sql`)**:
+  - Provisioned `public.user_passkeys` (`rp_id` domain-scoped WebAuthn credentials), `public.auth_audit_logs`, `public.departments`, `public.teams`, `public.user_team_memberships`, and `public.department_module_access`.
+  - Extended `public.corporate_users` with `auth_user_id`, `account_status`, `mfa_enforced`, `supervisor_id`, and `last_login_at`, enforcing single-root `Tier 0 SYSTEM_ADMIN` governance (`trg_protect_root_developer`).
+- **Stage 2 (`@supabase/ssr`, 48h Session Ceiling & Governance Hardening)**:
+  - Migrated session authority from custom cookies to genuine `@supabase/ssr` sessions bounded by a hard 48-hour ceiling (`caesar_session_started_at`, `172800s`, `HttpOnly`, `SameSite=Lax`, `Secure` in production) across `proxy.ts` and `lib/authSession.ts`.
+  - Retired legacy failsafe/vault surfaces (`dev-verify`, `failsafe-login`, `DevVaultModal`, `DEV_SECURITY_PIN_HASH`) and purged legacy orphaned `auth_user_id IS NULL` rows.
+  - Added Tier 0–1 Admin Override endpoints (`POST /api/auth/admin-activate` & `POST /api/auth/admin-reset-password`) with automatic `auth.users` identity provisioning (`createUser` + `auth_user_id` backfill) and copyable recovery links inside `UserDetailDrawer.tsx`.
+  - Enforced invite session isolation (`signOut({ scope: 'local' })`) on `/auth/accept-invite`, ordered `LOGOUT` audit logging ahead of client `signOut()`, and enabled self-service **Forgot Password** (`type=recovery`) in `app/login/page.tsx`, `app/auth/accept-invite/page.tsx`, and `app/api/auth/accept-invite/route.ts` for `ACTIVE` users.
+- **Stage 3 (WebAuthn Passkeys, TOTP Fallback, Mandatory Tier 0–1 MFA Gate & Profile Hierarchy)**:
+  - Implemented domain-scoped Touch ID / Face ID Passkeys (`@simplewebauthn/server` & `@simplewebauthn/browser` v14, `WEBAUTHN_RP_ID=spfdemoapp.vercel.app`, `WEBAUTHN_ORIGIN=https://spfdemoapp.vercel.app`, `lib/webauthn.ts`) backed by stateless 5-minute HMAC-SHA256 challenge cookies (`register-options`, `register-verify`, `login-options`, `login-verify`, `DELETE /api/auth/passkey/[id]`).
+  - Implemented Supabase TOTP Authenticator App fallback (`aal1` → `aal2` via `POST /api/auth/mfa/verify-totp`), blocking `MandatoryMfaGateModal.tsx` enforcement for Tiers 0–1, Tier 0-only `POST /api/auth/admin-reset-mfa`, and **Organization & Supervisor** (`departments[]`, `teams[]`, `supervisor`) + **Security & Biometric MFA** management in `UserProfileModal.tsx` (`GET`/`PATCH /api/users/me`).
+- **4-Pillar Automated Security Audit & Remediation (`supabase/migrations/20261202_rls_and_security_hardening.sql`)**:
+  - Dynamically dropped all legacy permissive `TO anon` / `TO public` and recursive `pg_policies` rules across `public.depot_stock_balances`, `public.inventory_catalog`, `public.corporate_users`, and `public.user_invitations`, enforcing `ENABLE` + `FORCE ROW LEVEL SECURITY` with non-recursive `TO authenticated` policies (`auth_user_id = auth.uid()` self-row access on `corporate_users`; `authenticated` read access on depot balances/catalog; zero `anon` policies).
+  - Added `/api/approve` to `PUBLIC_API_PREFIXES` in `proxy.ts` so HMAC-signed email approval links resolve cleanly through `verifyApprovalToken()`.
+  - Added defense-in-depth `getSessionFromRequest()` checks in `POST /api/requisition` (blocking Tier 4 `authorityTier >= 4` with HTTP `403`) and `GET /api/depot/barcode-lookup`, and removed the hardcoded HMAC secret fallback in `lib/tokenService.ts`.
+  - Configured strict HTTP security headers (`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(self), microphone=(), geolocation=()`, `Content-Security-Policy` with `frame-ancestors 'none'`) in `next.config.ts`.
+- **Pre-Board UI Polish & Single Branded Invitation Pipeline**:
+  - Added a circular cobalt-blue **Depot Barcode Scanner Quick-Trigger FAB** (`w-10 h-10 rounded-full bg-blue-600`) stacked directly above the bottom-right utility pill in `components/GlobalUtilityFab.tsx`, wired via custom events to open `MobileBarcodeScannerModal.tsx` directly from `app/page.tsx` (strictly respecting RBAC `depot` access).
+  - Hydrated `currentUserFullName` from `GET /api/users/me` into `app/page.tsx` and updated `components/CorporateHeader.tsx` to display `full_name` next to the avatar and Sign Out button (falling back to `userEmail` only when unavailable).
+  - Eliminated duplicate unstyled Supabase invite emails by switching `app/api/auth/invite/route.ts` and `app/api/auth/resend-invite/route.ts` from `inviteUserByEmail` to `generateLink({ type: 'invite', email, options: { redirectTo } })`, prioritizing `(process.env.NEXT_PUBLIC_SITE_URL || process.env.WEBAUTHN_ORIGIN || request.nextUrl.origin).replace(/\/+$/, '')`, and upgrading `lib/emailService.ts` to the dark executive **Caesar Central Hub v3.0.0** bilingual template with the hosted Caesar Hub emblem (`https://res.cloudinary.com/iczztnnz/image/upload/v1796022626/caesar_hub_B_no_BG.png`).
+
+---
+
+## 6. Resolved Defect & Security Ledger (`v3.0.0`)
+
+- **`RLS-ANON-LEAK-01` (Unauthenticated Table Exposure via Legacy Policies):** Legacy `TO anon` / `TO public` policies allowed unauthenticated PostgREST reads on inventory and stock tables. Fixed in `20261202_rls_and_security_hardening.sql` by dynamically dropping every policy in `pg_policies` across all four sensitive tables and recreating `FORCE ROW LEVEL SECURITY` + `TO authenticated` policies only.
+- **`PG-42P17` (Infinite Recursion in `corporate_users` RLS):** Self-referential subqueries querying `corporate_users` inside its own RLS policy triggered PostgreSQL error `42P17`. Resolved via `SECURITY DEFINER` helpers (`20261201`) and direct non-recursive `auth_user_id = auth.uid()` predicates (`20261202`).
+- **`AUTH-ORPHAN-01` (Unlinked `auth_user_id` & Stale Invites):** Legacy `corporate_users` records with `auth_user_id IS NULL` failed password reset and activation flows. Resolved by purging orphaned test rows and adding transparent `auth.users` auto-provisioning + `auth_user_id` persistence in `admin-reset-password` and `admin-activate`.
+- **`SEC-PROXY-APPROVE-01` (Edge Gate Blocking Signed Email Approvals):** `proxy.ts` intercepted `/api/approve` GET links with login redirects. Resolved by whitelisting `/api/approve` in `PUBLIC_API_PREFIXES` so `verifyApprovalToken()` validates HMAC-SHA256 signatures independently.
+- **`SEC-DEFENSE-DEPTH-01` (Missing Route-Level Auth & Hardcoded Secret Fallback):** `POST /api/requisition`, `GET /api/depot/barcode-lookup`, and `lib/tokenService.ts` relied solely on edge middleware or static fallback strings. Resolved with route-level `getSessionFromRequest()` checks (Tier 4 `403` block) and strict env-backed secret requirements.
+- **`MAIL-DUP-ORIGIN-01` (Duplicate Unstyled Emails & `localhost:3000` Fallback):** `inviteUserByEmail` dispatched unstyled Supabase emails alongside branded Nodemailer emails and prior origin helpers prioritized `APP_BASE_URL` / `localhost:3000`. Resolved by migrating to `generateLink({ type: 'invite' })`, unifying origin priority (`NEXT_PUBLIC_SITE_URL || WEBAUTHN_ORIGIN || request.nextUrl.origin`), and dispatching a single branded `v3.0.0` bilingual template.
+- **`IDE-SAVE-HANG-01` (Oversized File Mutation & Orphaned Block Artifacts):** Full-file writes across large files risked partial edits or leftover orphaned return lines. Resolved by applying scoped edits paired with an immediate `npx tsc --noEmit && npm run lint` verification gate after every mutation.
+
+---
+
+## 7. Living Ledger Governance Rule (Permanent)
+
+> **MANDATORY LIVING LEDGER RULE:** Every future code change, SQL migration, RLS/security hardening pass, API route modification, environment variable change, RBAC matrix update, or UI behavior change **MUST** be appended to `PROJECT_CONTEXT.md` (updating version metadata, adding new architectural milestones, and recording resolved defect IDs). Maintainers and AI agents are **STRICTLY FORBIDDEN** from deleting, truncating, or overwriting historical records in `PROJECT_CONTEXT.md`.

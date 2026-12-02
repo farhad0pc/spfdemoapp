@@ -28,3 +28,12 @@ Retain qualifying friction even if it is later fixed or worked around; record th
 Before the final response, run one reporting pass. If candidates remain, from this file's directory run `npx --no-install next internal agent-feedback-instructions` once without piping or truncating its output. Follow its output or error guidance. If a network sandbox blocks it, retry with network access; if it still returns no output, continue normally.
 
 <!-- END:nextjs-agent-feedback -->
+
+<!-- BEGIN:caesar-living-ledger-rules -->
+
+## Mandatory Post-Task Workflow & Living Source of Truth
+
+- **Living Source of Truth Requirement:** Every task that modifies code, database migrations, environment requirements, RBAC rules, or UI behavior MUST conclude by updating `PROJECT_CONTEXT.md` additively (appending new milestones, schema/API changes, and resolved errors without removing or replacing historical entries) before running the final verification harness.
+- **Zero Unauthorized Markdown Files on Disk:** Physical markdown (`.md`) files (plans, reviews, audits, walkthroughs) are strictly forbidden in the workspace except `PROJECT_CONTEXT.md`, `README.md`, and `AGENTS.md`; all plans, audits, and walkthroughs MUST be delivered exclusively as interactive UI Artifacts in chat.
+
+<!-- END:caesar-living-ledger-rules -->
