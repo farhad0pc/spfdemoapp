@@ -3,11 +3,14 @@
 import React, { useState, useEffect, Suspense } from 'react';
 import Image from 'next/image';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { supabase } from '@/lib/supabaseClient';
 import { ROLE_METADATA } from '@/lib/rbac';
+import { useCaesarLanguage } from '@/lib/i18n';
 import { RoleTier, DepartmentCode, AuthorityTier } from '@/types/requisition';
 
 interface InviteMeta {
   valid: boolean;
+  mode: 'token' | 'supabase';
   email: string;
   full_name: string;
   target_role: RoleTier;
@@ -19,32 +22,152 @@ interface InviteMeta {
 function AcceptInviteContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const token = searchParams.get('token');
+  const [lang] = useCaesarLanguage();
 
-  const [loading, setLoading] = useState<boolean>(() => Boolean(token));
+  const token = searchParams.get('token')?.trim() || '';
+  const code = searchParams.get('code')?.trim() || '';
+  const tokenHash = searchParams.get('token_hash')?.trim() || '';
+  const otpType = searchParams.get('type')?.trim() || 'invite';
+
+  const [loading, setLoading] = useState<boolean>(true);
   const [inviteMeta, setInviteMeta] = useState<InviteMeta | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(() =>
-    !token ? 'Davet belirteci (token) eksik veya geçersiz.' : null
-  );
+  const [hashTokens, setHashTokens] = useState<{
+    access_token: string;
+    refresh_token: string;
+  } | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!token) return;
+  const t = {
+    verifying:
+      lang === 'tr'
+        ? 'Davet bağlantısı doğrulanıyor...'
+        : 'Verifying invitation link...',
+    heading:
+      lang === 'tr'
+        ? 'HESAP AKTİVASYONU & PAROLA BELİRLEME'
+        : 'ACCOUNT ACTIVATION & PASSWORD SETUP',
+    sub:
+      lang === 'tr'
+        ? 'Caesar Satın Alma & Operasyon Platformu • 2D RBAC Katılım'
+        : 'Caesar Operations & Purchasing Platform • 2D RBAC Onboarding',
+    invitedUser: lang === 'tr' ? 'Davet Edilen Kullanıcı' : 'Invited Personnel',
+    verifiedBadge: lang === 'tr' ? 'DOĞRULANDI' : 'VERIFIED',
+    assignedRole: lang === 'tr' ? 'Atanan Rol' : 'Assigned Role',
+    deptTier: lang === 'tr' ? 'Departman / Kademe' : 'Department / Tier',
+    newPasswordLbl:
+      lang === 'tr' ? 'Yeni Parola Belirleyin *' : 'Create New Password *',
+    newPasswordPh:
+      lang === 'tr' ? 'En az 8 karakter' : 'Minimum 8 characters',
+    confirmPasswordLbl:
+      lang === 'tr' ? 'Parolayı Yeniden Girin *' : 'Confirm Password *',
+    confirmPasswordPh:
+      lang === 'tr' ? 'Parolayı onaylayın' : 'Re-enter password',
+    submitIdle:
+      lang === 'tr'
+        ? 'Parolayı Kaydet & Hesabı Aç'
+        : 'Save Password & Activate Account',
+    submitBusy:
+      lang === 'tr' ? 'Hesap Aktifleştiriliyor...' : 'Activating Account...',
+    backToLogin:
+      lang === 'tr' ? 'Giriş Sayfasına Git' : 'Go to Sign In',
+    invalidInvite:
+      lang === 'tr'
+        ? 'Davet belirteci eksik veya geçersiz.'
+        : 'Invitation token is missing or invalid.',
+    pwdMinErr:
+      lang === 'tr'
+        ? 'Parolanız en az 8 karakter uzunluğunda olmalıdır.'
+        : 'Your password must be at least 8 characters long.',
+    pwdMismatchErr:
+      lang === 'tr'
+        ? 'Parolalar birbiriyle eşleşmiyor.'
+        : 'Passwords do not match.',
+    activatedMsg:
+      lang === 'tr'
+        ? 'Hesabınız AKTİF! Çalışma alanına yönlendiriliyorsunuz...'
+        : 'Account ACTIVE! Redirecting to workspace...',
+  };
 
+  useEffect(() => {
     let ignore = false;
-    const verifyToken = async () => {
+
+    const verifyInvite = async () => {
       try {
-        const res = await fetch(`/api/auth/accept-invite?token=${token}`);
+        let accessTokenFromHash = '';
+        let refreshTokenFromHash = '';
+
+        if (typeof window !== 'undefined' && window.location.hash) {
+          const hashParams = new URLSearchParams(
+            window.location.hash.replace(/^#/, '')
+          );
+          accessTokenFromHash = hashParams.get('access_token') || '';
+          refreshTokenFromHash = hashParams.get('refresh_token') || '';
+        }
+
+        const hasInviteCredential = Boolean(
+          token || code || tokenHash || accessTokenFromHash
+        );
+
+        if (!hasInviteCredential) {
+          if (!ignore) {
+            setErrorMessage(t.invalidInvite);
+            setLoading(false);
+          }
+          return;
+        }
+
+        // Isolate invite onboarding: clear any pre-existing Admin/User browser session
+        // before applying the invite token or verifying the invite callback.
+        await supabase.auth.signOut({ scope: 'local' });
+
+        if (accessTokenFromHash && refreshTokenFromHash) {
+          await supabase.auth.setSession({
+            access_token: accessTokenFromHash,
+            refresh_token: refreshTokenFromHash,
+          });
+          if (!ignore) {
+            setHashTokens({
+              access_token: accessTokenFromHash,
+              refresh_token: refreshTokenFromHash,
+            });
+          }
+        }
+
+        const query = new URLSearchParams();
+        const headers: Record<string, string> = {};
+
+        if (token) {
+          query.set('token', token);
+        } else if (code) {
+          query.set('code', code);
+        } else if (tokenHash) {
+          query.set('token_hash', tokenHash);
+          query.set('type', otpType);
+        } else if (accessTokenFromHash) {
+          query.set('invite_hash', '1');
+          headers.Authorization = `Bearer ${accessTokenFromHash}`;
+        }
+
+        const qs = query.toString();
+        const res = await fetch(
+          `/api/auth/accept-invite${qs ? `?${qs}` : ''}`,
+          { headers }
+        );
         const data = await res.json();
 
         if (ignore) return;
 
         if (!res.ok) {
-          setErrorMessage(data.error || 'Bu davet geçersiz veya süresi dolmuş.');
+          const localizedErr =
+            lang === 'tr'
+              ? data.error_tr || data.error
+              : data.error_en || data.error;
+          setErrorMessage(localizedErr || t.invalidInvite);
           return;
         }
 
@@ -52,7 +175,7 @@ function AcceptInviteContent() {
       } catch (err: unknown) {
         if (ignore) return;
         const msg = err instanceof Error ? err.message : String(err);
-        setErrorMessage('Davet doğrulama hatası: ' + msg);
+        setErrorMessage(msg);
       } finally {
         if (!ignore) {
           setLoading(false);
@@ -60,23 +183,23 @@ function AcceptInviteContent() {
       }
     };
 
-    void verifyToken();
+    void verifyInvite();
     return () => {
       ignore = true;
     };
-  }, [token]);
+  }, [token, code, tokenHash, otpType, lang, t.invalidInvite]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!token) return;
+    if (!inviteMeta) return;
 
-    if (password.length < 6) {
-      setErrorMessage('Şifreniz en az 6 karakter olmalıdır.');
+    if (password.length < 8) {
+      setErrorMessage(t.pwdMinErr);
       return;
     }
 
     if (password !== confirmPassword) {
-      setErrorMessage('Şifreler birbiriyle eşleşmiyor.');
+      setErrorMessage(t.pwdMismatchErr);
       return;
     }
 
@@ -87,20 +210,32 @@ function AcceptInviteContent() {
       const res = await fetch('/api/auth/accept-invite', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token, password }),
+        body: JSON.stringify({
+          token: token || undefined,
+          password,
+          access_token: hashTokens?.access_token,
+          refresh_token: hashTokens?.refresh_token,
+        }),
       });
 
       const data = await res.json();
       if (!res.ok) {
-        setErrorMessage(data.error || 'Aktivasyon başarısız oldu.');
+        const localizedErr =
+          lang === 'tr'
+            ? data.error_tr || data.error
+            : data.error_en || data.error;
+        setErrorMessage(
+          localizedErr ||
+            (lang === 'tr' ? 'Aktivasyon başarısız oldu.' : 'Activation failed.')
+        );
         setSubmitting(false);
         return;
       }
 
-      setSuccessMessage('Hesabınız başarıyla aktifleştirildi! Giriş sayfasına yönlendiriliyorsunuz...');
+      setSuccessMessage(t.activatedMsg);
       setTimeout(() => {
-        router.push('/login');
-      }, 1200);
+        router.replace(data.authenticated ? '/?activated=1' : '/login?activated=1');
+      }, 900);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       setErrorMessage(msg);
@@ -110,17 +245,15 @@ function AcceptInviteContent() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-slate-50 dark:bg-[#090d16] flex items-center justify-center font-sans text-slate-500 text-xs">
-        Davet bağlantısı doğrulanıyor...
+      <div className="min-h-screen bg-slate-50 dark:bg-[#090d16] flex items-center justify-center font-sans text-slate-500 dark:text-slate-400 text-xs font-light">
+        {t.verifying}
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-[#090d16] flex flex-col justify-center py-12 sm:px-6 lg:px-8 select-none">
-      
+    <div className="min-h-screen bg-slate-50 dark:bg-[#090d16] flex flex-col justify-center py-12 sm:px-6 lg:px-8 select-none font-sans">
       <div className="sm:mx-auto sm:w-full sm:max-w-md text-center">
-        {/* Emblem */}
         <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-slate-900 border border-amber-500/40 p-2 shadow-xl mb-3">
           <Image
             src="https://res.cloudinary.com/iczztnnz/image/upload/v1796022626/caesar_hub_B_no_BG.png"
@@ -133,16 +266,15 @@ function AcceptInviteContent() {
         </div>
 
         <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white uppercase">
-          HESAP AKTİVASYONU &amp; ŞİFRE BELİRLEME
+          {t.heading}
         </h2>
         <p className="mt-1 text-xs font-light text-slate-500 dark:text-slate-400">
-          Caesar Purchasing Sub-Ledger • 2D RBAC Onboarding
+          {t.sub}
         </p>
       </div>
 
       <div className="mt-6 sm:mx-auto sm:w-full sm:max-w-md px-4">
         <div className="bg-white dark:bg-[#0f172a] py-8 px-6 sm:px-10 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-800 space-y-5">
-          
           {errorMessage && (
             <div className="p-3 bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 rounded-xl text-xs font-bold text-rose-700 dark:text-rose-400">
               {errorMessage}
@@ -157,32 +289,39 @@ function AcceptInviteContent() {
 
           {inviteMeta && !successMessage && (
             <>
-              {/* Assigned Role & Department Summary Card */}
               <div className="p-4 bg-slate-50 dark:bg-slate-900/80 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Davet Edilen Kullanıcı
+                    {t.invitedUser}
                   </span>
                   <span className="text-[9px] font-mono text-emerald-600 dark:text-emerald-400 font-bold bg-emerald-100 dark:bg-emerald-950/60 px-2 py-0.5 rounded-full">
-                    DOĞRULANDI
+                    {t.verifiedBadge}
                   </span>
                 </div>
                 <div className="text-sm font-bold text-slate-900 dark:text-white">
                   {inviteMeta.full_name}
                 </div>
-                <div className="text-xs font-mono text-slate-500">
+                <div className="text-xs font-mono text-slate-500 dark:text-slate-400">
                   {inviteMeta.email}
                 </div>
 
                 <div className="pt-2 border-t border-slate-200 dark:border-slate-800 grid grid-cols-2 gap-2 text-xs">
                   <div>
-                    <span className="text-[10px] text-slate-400 block font-bold uppercase">Atanan Rol</span>
+                    <span className="text-[10px] text-slate-400 block font-bold uppercase">
+                      {t.assignedRole}
+                    </span>
                     <span className="font-bold text-blue-600 dark:text-blue-400">
-                      {ROLE_METADATA[inviteMeta.target_role]?.titleTr || inviteMeta.target_role}
+                      {lang === 'tr'
+                        ? ROLE_METADATA[inviteMeta.target_role]?.titleTr ||
+                          inviteMeta.target_role
+                        : ROLE_METADATA[inviteMeta.target_role]?.titleEn ||
+                          inviteMeta.target_role}
                     </span>
                   </div>
                   <div>
-                    <span className="text-[10px] text-slate-400 block font-bold uppercase">Departman / Tier</span>
+                    <span className="text-[10px] text-slate-400 block font-bold uppercase">
+                      {t.deptTier}
+                    </span>
                     <span className="font-bold text-slate-800 dark:text-slate-200">
                       {inviteMeta.target_department} (Tier {inviteMeta.target_tier})
                     </span>
@@ -190,42 +329,43 @@ function AcceptInviteContent() {
                 </div>
               </div>
 
-              {/* Password Setup Form */}
               <form onSubmit={handleSubmit} className="space-y-4">
                 <div>
-                  <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
-                    Yeni Parola Belirleyin *
+                  <label className="block text-[11px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
+                    {t.newPasswordLbl}
                   </label>
                   <input
                     type="password"
                     required
+                    minLength={8}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="En az 6 karakter"
-                    className="w-full px-3.5 py-2.5 text-xs font-bold rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                    placeholder={t.newPasswordPh}
+                    className="w-full h-10 px-3.5 text-xs font-bold rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
-                    Parolayı Yeniden Girin *
+                  <label className="block text-[11px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
+                    {t.confirmPasswordLbl}
                   </label>
                   <input
                     type="password"
                     required
+                    minLength={8}
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Parolayı onaylayın"
-                    className="w-full px-3.5 py-2.5 text-xs font-bold rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                    placeholder={t.confirmPasswordPh}
+                    className="w-full h-10 px-3.5 text-xs font-bold rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
 
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="w-full py-3 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-colors shadow-xs"
+                  className="w-full h-10 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-colors shadow-xs cursor-pointer"
                 >
-                  {submitting ? 'Hesap Aktifleştiriliyor...' : 'Parolayı Kaydet & Hesabı Aç'}
+                  {submitting ? t.submitBusy : t.submitIdle}
                 </button>
               </form>
             </>
@@ -234,28 +374,29 @@ function AcceptInviteContent() {
           {!inviteMeta && errorMessage && (
             <div className="text-center pt-2">
               <button
+                type="button"
                 onClick={() => router.push('/login')}
-                className="px-4 py-2 bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 rounded-xl text-xs font-bold"
+                className="h-10 px-4 bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 rounded-xl text-xs font-bold cursor-pointer"
               >
-                Giriş Sayfasına Git
+                {t.backToLogin}
               </button>
             </div>
           )}
-
         </div>
       </div>
-
     </div>
   );
 }
 
 export default function AcceptInvitePage() {
   return (
-    <Suspense fallback={
-      <div className="min-h-screen bg-slate-50 dark:bg-[#090d16] flex items-center justify-center font-sans text-slate-500 text-xs">
-        Yükleniyor...
-      </div>
-    }>
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-slate-50 dark:bg-[#090d16] flex items-center justify-center font-sans text-slate-500 dark:text-slate-400 text-xs font-light">
+          ...
+        </div>
+      }
+    >
       <AcceptInviteContent />
     </Suspense>
   );

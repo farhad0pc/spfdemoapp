@@ -27,12 +27,30 @@ interface UserDetailDrawerProps {
   isDevElevated?: boolean;
   lang: 'tr' | 'en';
   onClose: () => void;
-  onRequireDevVault: () => void;
+  onRequireDevVault?: () => void;
   onUpdated: () => void;
   onOpenAvatarModal?: (user: CorporateUserProfile) => void;
 }
 
 const ALL_ROLE_OPTIONS = Object.keys(ROLE_METADATA) as RoleTier[];
+
+function resolveApiError(
+  data: Record<string, unknown>,
+  lang: 'tr' | 'en',
+  fallbackTr: string,
+  fallbackEn: string
+): string {
+  if (lang === 'tr' && typeof data.error_tr === 'string' && data.error_tr) {
+    return data.error_tr;
+  }
+  if (lang === 'en' && typeof data.error_en === 'string' && data.error_en) {
+    return data.error_en;
+  }
+  if (typeof data.error === 'string' && data.error.trim()) {
+    return data.error;
+  }
+  return lang === 'tr' ? fallbackTr : fallbackEn;
+}
 
 function UserDetailDrawerContent({
   user,
@@ -58,6 +76,11 @@ function UserDetailDrawerContent({
       (user.account_status === 'SUSPENDED' ? 'SUSPENDED' : 'ACTIVE')
   );
   const [saving, setSaving] = useState(false);
+  const [adminBusy, setAdminBusy] = useState(false);
+  const [tempPassword, setTempPassword] = useState('');
+  const [generatedRecoveryLink, setGeneratedRecoveryLink] = useState<
+    string | null
+  >(null);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -74,11 +97,27 @@ function UserDetailDrawerContent({
   const allowRoleChange = canChangeUserRole(currentRole, user);
   const allowDetailsEdit = canEditUserDetails(currentRole, user, callerTeamId);
   const isAccountSuspended = user.account_status === 'SUSPENDED';
+  const isPendingInvite =
+    user.account_status === 'PENDING_INVITE' ||
+    user.account_status === 'INVITED';
+  const canAdminActivate =
+    (currentRole === 'SYSTEM_ADMIN' || currentRole === 'EXECUTIVE') &&
+    !isRootTarget &&
+    isPendingInvite;
+  const canAdminResetPassword =
+    currentRole === 'SYSTEM_ADMIN' ||
+    (currentRole === 'EXECUTIVE' && !isRootTarget && (meta?.tier ?? 4) >= 2);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isRootTarget && !isDevElevated) {
-      onRequireDevVault();
+      setFeedback({
+        type: 'error',
+        text:
+          lang === 'tr'
+            ? 'Korumalı Root (Tier 0) hesabı yalnızca aktif Tier 0 oturumuyla düzenlenebilir.'
+            : 'Protected Root (Tier 0) requires an active Tier 0 session.',
+      });
       return;
     }
 
@@ -87,6 +126,7 @@ function UserDetailDrawerContent({
 
     try {
       const payload: Record<string, unknown> = {
+        user_id: user.id,
         id: user.id,
         full_name: fullName.trim(),
         phone_number: phoneNumber.trim() || null,
@@ -95,6 +135,7 @@ function UserDetailDrawerContent({
       };
 
       if (allowRoleChange && !isRootTarget && selectedRole !== user.role) {
+        payload.new_role = selectedRole;
         payload.role = selectedRole;
       }
 
@@ -104,17 +145,20 @@ function UserDetailDrawerContent({
         body: JSON.stringify(payload),
       });
 
-      const data = await res.json();
+      const data = (await res.json()) as Record<string, unknown>;
       if (!res.ok) {
-        if (data.code === 'DEV_VAULT_REQUIRED') {
+        if (data.code === 'DEV_VAULT_REQUIRED' && onRequireDevVault) {
           onRequireDevVault();
           return;
         }
         setFeedback({
           type: 'error',
-          text:
-            data.error ||
-            (lang === 'tr' ? 'Güncelleme başarısız.' : 'Update failed.'),
+          text: resolveApiError(
+            data,
+            lang,
+            'Güncelleme başarısız.',
+            'Update failed.'
+          ),
         });
         return;
       }
@@ -150,19 +194,22 @@ function UserDetailDrawerContent({
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          user_id: user.id,
           id: user.id,
+          new_operational_status: nextOp,
           operational_status: nextOp,
         }),
       });
-      const data = await res.json();
+      const data = (await res.json()) as Record<string, unknown>;
       if (!res.ok) {
         setFeedback({
           type: 'error',
-          text:
-            data.error ||
-            (lang === 'tr'
-              ? 'Operasyonel durum güncellenemedi.'
-              : 'Failed to update operational status.'),
+          text: resolveApiError(
+            data,
+            lang,
+            'Operasyonel durum güncellenemedi.',
+            'Failed to update operational status.'
+          ),
         });
         return;
       }
@@ -188,6 +235,7 @@ function UserDetailDrawerContent({
   const handleToggleAccountSuspension = async () => {
     if (!allowSuspend || isRootTarget) return;
     const nextActive = isAccountSuspended;
+    const nextStatus = nextActive ? 'ACTIVE' : 'SUSPENDED';
 
     setSaving(true);
     setFeedback(null);
@@ -197,26 +245,30 @@ function UserDetailDrawerContent({
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          user_id: user.id,
           id: user.id,
           is_active: nextActive,
-          account_status: nextActive ? 'ACTIVE' : 'SUSPENDED',
-          operational_status: nextActive ? 'ACTIVE' : 'SUSPENDED',
+          new_status: nextStatus,
+          account_status: nextStatus,
+          new_operational_status: nextStatus,
+          operational_status: nextStatus,
         }),
       });
-      const data = await res.json();
+      const data = (await res.json()) as Record<string, unknown>;
       if (!res.ok) {
         setFeedback({
           type: 'error',
-          text:
-            data.error ||
-            (lang === 'tr'
-              ? 'Hesap durumu değiştirilemedi.'
-              : 'Failed to change account status.'),
+          text: resolveApiError(
+            data,
+            lang,
+            'Hesap durumu değiştirilemedi.',
+            'Failed to change account status.'
+          ),
         });
         return;
       }
 
-      setOperationalStatus(nextActive ? 'ACTIVE' : 'SUSPENDED');
+      setOperationalStatus(nextStatus);
       setFeedback({
         type: 'success',
         text: nextActive
@@ -235,6 +287,133 @@ function UserDetailDrawerContent({
       });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleAdminActivateUser = async () => {
+    if (!canAdminActivate) return;
+    setAdminBusy(true);
+    setFeedback(null);
+
+    try {
+      const res = await fetch('/api/auth/admin-activate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          user_id: user.id,
+          email: user.email,
+        }),
+      });
+      const data = (await res.json()) as Record<string, unknown>;
+      if (!res.ok) {
+        setFeedback({
+          type: 'error',
+          text: resolveApiError(
+            data,
+            lang,
+            'Hesap yönetici tarafından aktifleştirilemedi.',
+            'Failed to activate user account.'
+          ),
+        });
+        return;
+      }
+      setFeedback({
+        type: 'success',
+        text:
+          lang === 'tr'
+            ? 'Hesap AKTİF duruma getirildi ve bekleyen davetler kapatıldı.'
+            : 'Account activated (ACTIVE) and pending invitations closed.',
+      });
+      onUpdated();
+    } catch {
+      setFeedback({
+        type: 'error',
+        text: lang === 'tr' ? 'Bağlantı hatası.' : 'Network error.',
+      });
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  const handleAdminResetPassword = async (
+    mode: 'recovery_link' | 'temp_password'
+  ) => {
+    if (!canAdminResetPassword) return;
+    if (mode === 'temp_password' && tempPassword.length < 8) {
+      setFeedback({
+        type: 'error',
+        text:
+          lang === 'tr'
+            ? 'Geçici parola en az 8 karakter olmalıdır.'
+            : 'Temporary password must be at least 8 characters.',
+      });
+      return;
+    }
+
+    setAdminBusy(true);
+    setFeedback(null);
+    setGeneratedRecoveryLink(null);
+
+    try {
+      const res = await fetch('/api/auth/admin-reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          user_id: user.id,
+          mode,
+          temporary_password:
+            mode === 'temp_password' ? tempPassword : undefined,
+        }),
+      });
+      const data = (await res.json()) as Record<string, unknown>;
+      if (!res.ok) {
+        setFeedback({
+          type: 'error',
+          text: resolveApiError(
+            data,
+            lang,
+            'Parola sıfırlama işlemi başarısız oldu.',
+            'Password reset operation failed.'
+          ),
+        });
+        return;
+      }
+
+      if (
+        mode === 'recovery_link' &&
+        typeof data.action_link === 'string' &&
+        data.action_link
+      ) {
+        setGeneratedRecoveryLink(data.action_link);
+        try {
+          await navigator.clipboard.writeText(data.action_link);
+        } catch {
+          // Clipboard optional
+        }
+        setFeedback({
+          type: 'success',
+          text:
+            lang === 'tr'
+              ? 'Parola sıfırlama bağlantısı oluşturuldu ve panoya kopyalandı.'
+              : 'Password recovery link generated and copied to clipboard.',
+        });
+      } else {
+        setTempPassword('');
+        setFeedback({
+          type: 'success',
+          text:
+            lang === 'tr'
+              ? 'Geçici parola başarıyla atandı.'
+              : 'Temporary password assigned successfully.',
+        });
+      }
+    } catch {
+      setFeedback({
+        type: 'error',
+        text: lang === 'tr' ? 'Bağlantı hatası.' : 'Network error.',
+      });
+    } finally {
+      setAdminBusy(false);
     }
   };
 
@@ -358,29 +537,18 @@ function UserDetailDrawerContent({
                 >
                   {isDevElevated
                     ? lang === 'tr'
-                      ? 'Kasa Açık'
-                      : 'Vault Unlocked'
+                      ? 'Tier 0 Doğrulandı'
+                      : 'Tier 0 Verified'
                     : lang === 'tr'
-                    ? 'Kasa Kilitli'
-                    : 'Vault Locked'}
+                    ? 'Tier 0 Korumalı'
+                    : 'Tier 0 Protected'}
                 </span>
               </div>
               <p className="text-[11px] font-light text-purple-800 dark:text-purple-300 leading-relaxed">
                 {lang === 'tr'
-                  ? 'Bu hesap kalıcı olarak Tier 0 seviyesinde kilitlidir; askıya alınamaz veya yetkisi düşürülemez. Profil bilgilerini düzenlemek için Geliştirici Güvenlik Kasası doğrulaması gerekir.'
-                  : 'This account is permanently locked at Tier 0; it cannot be suspended or demoted. Updating metadata requires Developer Security Vault elevation.'}
+                  ? 'Bu hesap kalıcı olarak Tier 0 seviyesinde kilitlidir; askıya alınamaz veya yetkisi düşürülemez. Profil düzenlemeleri yalnızca doğrulanmış Tier 0 Supabase oturumuyla yapılabilir.'
+                  : 'This account is permanently locked at Tier 0; it cannot be suspended or demoted. Metadata updates require a verified Tier 0 Supabase session.'}
               </p>
-              {!isDevElevated && (
-                <button
-                  type="button"
-                  onClick={onRequireDevVault}
-                  className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold transition-colors cursor-pointer"
-                >
-                  {lang === 'tr'
-                    ? 'Geliştirici Güvenlik Kasasını Aç'
-                    : 'Unlock Developer Security Vault'}
-                </button>
-              )}
             </div>
           )}
 
@@ -553,10 +721,8 @@ function UserDetailDrawerContent({
                   onChange={(e) => setSelectedRole(e.target.value as RoleTier)}
                   className="w-full min-h-[44px] bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs font-bold text-slate-900 dark:text-white"
                 >
-                  {ALL_ROLE_OPTIONS.filter((r) =>
-                    currentRole === 'SYSTEM_ADMIN'
-                      ? true
-                      : ROLE_METADATA[r].tier > 0
+                  {ALL_ROLE_OPTIONS.filter(
+                    (r) => ROLE_METADATA[r].tier > 0
                   ).map((roleOption) => {
                     const rm = ROLE_METADATA[roleOption];
                     return (
@@ -607,6 +773,96 @@ function UserDetailDrawerContent({
               </div>
             )}
           </form>
+
+          {/* Tier 0-1 Admin Override Controls (Activate Pending Invite & Password Reset) */}
+          {(canAdminActivate || canAdminResetPassword) && (
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-4">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  {lang === 'tr'
+                    ? 'Yönetici Müdahale Kontrolleri (Tier 0–1)'
+                    : 'Admin Override Controls (Tier 0–1)'}
+                </span>
+              </div>
+
+              {canAdminActivate && (
+                <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70">
+                  <div className="min-w-0">
+                    <span className="text-xs font-bold text-amber-900 dark:text-amber-200 block">
+                      {lang === 'tr'
+                        ? 'Bekleyen Daveti Aktifleştir'
+                        : 'Activate Pending Invitation'}
+                    </span>
+                    <span className="text-[11px] font-light text-amber-800 dark:text-amber-300">
+                      {lang === 'tr'
+                        ? 'Kullanıcı adına hesabı AKTİF duruma getirir.'
+                        : 'Activates account to ACTIVE on behalf of user.'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={adminBusy}
+                    onClick={handleAdminActivateUser}
+                    className="h-10 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
+                  >
+                    {lang === 'tr' ? 'Hesabı Aktifleştir' : 'Activate Account'}
+                  </button>
+                </div>
+              )}
+
+              {canAdminResetPassword && (
+                <div className="space-y-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                      {lang === 'tr'
+                        ? 'Yönetici Parola Sıfırlama'
+                        : 'Admin Password Reset'}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={adminBusy}
+                      onClick={() => handleAdminResetPassword('recovery_link')}
+                      className="h-10 px-3 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      {lang === 'tr'
+                        ? 'Sıfırlama Bağlantısı Oluştur'
+                        : 'Generate Recovery Link'}
+                    </button>
+                  </div>
+
+                  {generatedRecoveryLink && (
+                    <div className="p-2.5 rounded-xl bg-white dark:bg-slate-950 border border-blue-200 dark:border-blue-900 text-[10px] font-mono text-slate-600 dark:text-slate-300 break-all">
+                      {generatedRecoveryLink}
+                    </div>
+                  )}
+
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="password"
+                      value={tempPassword}
+                      onChange={(e) => setTempPassword(e.target.value)}
+                      placeholder={
+                        lang === 'tr'
+                          ? 'Geçici parola (min 8 karakter)'
+                          : 'Temporary password (min 8 chars)'
+                      }
+                      className="flex-1 h-10 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white"
+                    />
+                    <button
+                      type="button"
+                      disabled={adminBusy || tempPassword.length < 8}
+                      onClick={() => handleAdminResetPassword('temp_password')}
+                      className="h-10 px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600 disabled:opacity-50 text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
+                    >
+                      {lang === 'tr'
+                        ? 'Geçici Parola Ata'
+                        : 'Set Temp Password'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </aside>
     </div>

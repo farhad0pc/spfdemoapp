@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import {
-  PROTECTED_ROOT_EMAIL,
   ROLE_METADATA,
   canChangeOperationalStatus,
   canChangeUserRole,
@@ -11,8 +10,8 @@ import {
   isProtectedRootUser,
 } from '@/lib/rbac';
 import {
-  getDevVaultFromRequest,
   getSessionFromRequest,
+  writeAuthAuditLog,
 } from '@/lib/authSession';
 import {
   RoleTier,
@@ -27,6 +26,17 @@ const VALID_OPERATIONAL_STATUSES = new Set<OperationalStatus>([
   'ON_LEAVE',
   'SUSPENDED',
 ]);
+
+function apiError(en: string, tr: string, status: number) {
+  return NextResponse.json(
+    {
+      error: `${en} / ${tr}`,
+      error_en: en,
+      error_tr: tr,
+    },
+    { status }
+  );
+}
 
 function normalizeTeamRow(raw: Record<string, unknown>): TeamRecord {
   const deptRaw = String(raw.department || 'TECH_OFFICE').toUpperCase();
@@ -111,13 +121,20 @@ export async function GET(request: NextRequest) {
     const requestedPreviewRole =
       (request.nextUrl.searchParams.get('role') as RoleTier) ||
       'TECH_OFFICE_USER';
-    const session = getSessionFromRequest(request);
+    const session = await getSessionFromRequest(request);
+    if (!session) {
+      return apiError(
+        'Authentication required.',
+        'Oturum doğrulanamadı.',
+        401
+      );
+    }
 
     // If SYSTEM_ADMIN session is active, allow role simulation preview via ?role=
     const effectiveRole: RoleTier =
-      session?.role === 'SYSTEM_ADMIN'
+      session.role === 'SYSTEM_ADMIN'
         ? requestedPreviewRole || 'SYSTEM_ADMIN'
-        : session?.role || requestedPreviewRole;
+        : session.role;
     const effectiveMeta = ROLE_METADATA[effectiveRole];
 
     let usersQuery = supabaseAdmin
@@ -147,10 +164,11 @@ export async function GET(request: NextRequest) {
       await Promise.all([usersQuery, invitesQuery]);
 
     if (usersErr || invitesErr) {
-      const errMsg = usersErr?.message || invitesErr?.message;
-      return NextResponse.json(
-        { error: 'Veri listesi alınamadı: ' + errMsg },
-        { status: 500 }
+      const errMsg = usersErr?.message || invitesErr?.message || 'Unknown error';
+      return apiError(
+        `Failed to load personnel directory: ${errMsg}`,
+        `Personel listesi alınamadı: ${errMsg}`,
+        500
       );
     }
 
@@ -215,12 +233,8 @@ export async function GET(request: NextRequest) {
       callerTeamId = callerRecord?.team_id || null;
     }
 
-    const rootEmail = (
-      process.env.SYSTEM_ROOT_EMAIL || PROTECTED_ROOT_EMAIL
-    )
-      .trim()
-      .toLowerCase();
-    const isDevElevated = Boolean(getDevVaultFromRequest(request, rootEmail));
+    const isDevElevated =
+      session.authorityTier === 0 && session.role === 'SYSTEM_ADMIN';
 
     return NextResponse.json({
       users: normalizedUsers,
@@ -228,7 +242,7 @@ export async function GET(request: NextRequest) {
       teams,
       callerTeamId,
       effectiveRole,
-      isFailsafeActive: Boolean(session?.isFailsafe),
+      isFailsafeActive: false,
       isDevElevated,
     });
   } catch (err: unknown) {
@@ -239,23 +253,38 @@ export async function GET(request: NextRequest) {
 
 export async function PATCH(request: NextRequest) {
   try {
-    const session = getSessionFromRequest(request);
+    const session = await getSessionFromRequest(request);
+    if (!session) {
+      return apiError(
+        'Authentication required.',
+        'Oturum doğrulanamadı.',
+        401
+      );
+    }
     const body = await request.json();
     const {
       user_id,
+      id,
       new_role,
+      role,
       new_status,
+      account_status,
       new_operational_status,
+      operational_status,
       full_name,
       phone_number,
       job_title,
       team_id,
       actor_role,
     } = body as {
-      user_id: string;
+      user_id?: string;
+      id?: string;
       new_role?: RoleTier;
+      role?: RoleTier;
       new_status?: 'ACTIVE' | 'SUSPENDED';
+      account_status?: 'ACTIVE' | 'SUSPENDED';
       new_operational_status?: OperationalStatus;
+      operational_status?: OperationalStatus;
       full_name?: string;
       phone_number?: string | null;
       job_title?: string | null;
@@ -263,28 +292,35 @@ export async function PATCH(request: NextRequest) {
       actor_role?: RoleTier;
     };
 
-    const effectiveActorRole: RoleTier | null =
-      session?.role === 'SYSTEM_ADMIN'
-        ? actor_role || 'SYSTEM_ADMIN'
-        : session?.role || actor_role || null;
+    const targetUserId = (user_id || id || '').trim();
+    const resolvedNewRole = new_role ?? role;
+    const resolvedNewStatus = new_status ?? account_status;
+    const resolvedNewOpStatus = new_operational_status ?? operational_status;
 
-    if (!user_id || !effectiveActorRole) {
-      return NextResponse.json(
-        { error: 'user_id ve yetkili oturum zorunludur.' },
-        { status: 400 }
+    const effectiveActorRole: RoleTier | null =
+      session.role === 'SYSTEM_ADMIN'
+        ? actor_role || 'SYSTEM_ADMIN'
+        : session.role;
+
+    if (!targetUserId || !effectiveActorRole) {
+      return apiError(
+        'user_id and an authenticated session are required.',
+        'user_id ve yetkili oturum zorunludur.',
+        400
       );
     }
 
     const { data: targetUserRaw, error: fetchErr } = await supabaseAdmin
       .from('corporate_users')
       .select('*')
-      .eq('id', user_id)
+      .eq('id', targetUserId)
       .single();
 
     if (fetchErr || !targetUserRaw) {
-      return NextResponse.json(
-        { error: 'Kullanıcı bulunamadı.' },
-        { status: 404 }
+      return apiError(
+        'User record not found.',
+        'Kullanıcı bulunamadı.',
+        404
       );
     }
 
@@ -303,47 +339,46 @@ export async function PATCH(request: NextRequest) {
     }
 
     // =========================================================================
-    // 1. PROTECTED ROOT ACCOUNT IMMUTABILITY & STEP-UP VAULT GATE
+    // 1. PROTECTED ROOT ACCOUNT IMMUTABILITY & SINGLE TIER 0 GUARD
     // =========================================================================
+    if (resolvedNewRole === 'SYSTEM_ADMIN' && !isTargetRoot) {
+      return apiError(
+        'Forbidden (403): Additional Tier 0 System Administrators cannot be created.',
+        'Yetkisiz işlem (403): Birden fazla Kademe 0 Sistem Yöneticisi atanamaz.',
+        403
+      );
+    }
+
     if (isTargetRoot) {
       if (effectiveActorRole !== 'SYSTEM_ADMIN') {
-        return NextResponse.json(
-          {
-            error:
-              'Yetkisiz işlem (403): Korumalı Root (Tier 0) hesabı başka roller tarafından görüntülenemez veya düzenlenemez.',
-          },
-          { status: 403 }
+        return apiError(
+          'Forbidden (403): Protected Root (Tier 0) cannot be viewed or modified by other roles.',
+          'Yetkisiz işlem (403): Korumalı Root (Tier 0) hesabı başka roller tarafından görüntülenemez veya düzenlenemez.',
+          403
         );
       }
 
       if (
-        (new_role && new_role !== 'SYSTEM_ADMIN') ||
-        new_status === 'SUSPENDED' ||
-        (new_operational_status && new_operational_status !== 'ACTIVE')
+        (resolvedNewRole && resolvedNewRole !== 'SYSTEM_ADMIN') ||
+        resolvedNewStatus === 'SUSPENDED' ||
+        (resolvedNewOpStatus && resolvedNewOpStatus !== 'ACTIVE')
       ) {
-        return NextResponse.json(
-          {
-            error:
-              'Korumalı Root (Tier 0) hesabının rolü veya aktif durumu değiştirilemez ve askıya alınamaz.',
-          },
-          { status: 403 }
+        return apiError(
+          'Forbidden (403): Protected Root (Tier 0) role or active status cannot be altered or suspended.',
+          'Korumalı Root (Tier 0) hesabının rolü veya aktif durumu değiştirilemez ve askıya alınamaz.',
+          403
         );
       }
 
-      const rootEmail = (
-        process.env.SYSTEM_ROOT_EMAIL || PROTECTED_ROOT_EMAIL
-      )
-        .trim()
-        .toLowerCase();
-      const vault = getDevVaultFromRequest(request, rootEmail);
-      if (!vault) {
-        return NextResponse.json(
-          {
-            error:
-              'Korumalı Root hesabında değişiklik yapmak için Geliştirici Güvenlik Kasası (PIN) doğrulaması gereklidir.',
-            code: 'DEV_VAULT_REQUIRED',
-          },
-          { status: 403 }
+      if (
+        session.authorityTier !== 0 ||
+        session.role !== 'SYSTEM_ADMIN' ||
+        !session.isProtectedRoot
+      ) {
+        return apiError(
+          'Forbidden (403): Modifying Protected Root requires an active Tier 0 Root session.',
+          'Yetkisiz işlem (403): Korumalı Root (Tier 0) hesabında değişiklik yapmak için aktif Tier 0 Root yetkisi gereklidir.',
+          403
         );
       }
     }
@@ -356,22 +391,20 @@ export async function PATCH(request: NextRequest) {
     // =========================================================================
     // 2. OPTION 1: ACCOUNT SUSPENSION (STRICTLY TIER 0 & TIER 1)
     // =========================================================================
-    if (new_status && new_status !== targetUser.account_status) {
+    if (resolvedNewStatus && resolvedNewStatus !== targetUser.account_status) {
       if (!canSuspendAccount(effectiveActorRole, targetUser)) {
-        return NextResponse.json(
-          {
-            error:
-              'Yetkisiz işlem (403): Hesap askıya alma / aktifleştirme yetkisi yalnızca Kademe 0 (Sistem Yöneticisi) ve Kademe 1 (Yönetim Kurulu) rollerine aittir.',
-          },
-          { status: 403 }
+        return apiError(
+          'Forbidden (403): Account suspension/reinstatement is strictly restricted to Tier 0 (System Admin) and Tier 1 (Executive).',
+          'Yetkisiz işlem (403): Hesap askıya alma / aktifleştirme yetkisi yalnızca Kademe 0 (Sistem Yöneticisi) ve Kademe 1 (Yönetim Kurulu) rollerine aittir.',
+          403
         );
       }
-      updates.account_status = new_status;
+      updates.account_status = resolvedNewStatus;
       updates.operational_status =
-        new_status === 'SUSPENDED' ? 'SUSPENDED' : 'ACTIVE';
+        resolvedNewStatus === 'SUSPENDED' ? 'SUSPENDED' : 'ACTIVE';
       auditChanges.account_status = {
         from: targetUser.account_status,
-        to: new_status,
+        to: resolvedNewStatus,
       };
     }
 
@@ -379,29 +412,25 @@ export async function PATCH(request: NextRequest) {
     // 3. OPTION 1: OPERATIONAL STATUS ('ACTIVE' | 'ON_LEAVE' | 'SUSPENDED')
     // =========================================================================
     if (
-      new_operational_status &&
-      new_operational_status !== targetUser.operational_status
+      resolvedNewOpStatus &&
+      resolvedNewOpStatus !== targetUser.operational_status
     ) {
-      if (!VALID_OPERATIONAL_STATUSES.has(new_operational_status)) {
-        return NextResponse.json(
-          {
-            error:
-              'Geçersiz operasyonel durum. Yalnızca ACTIVE, ON_LEAVE veya SUSPENDED kabul edilir.',
-          },
-          { status: 400 }
+      if (!VALID_OPERATIONAL_STATUSES.has(resolvedNewOpStatus)) {
+        return apiError(
+          'Invalid operational status. Only ACTIVE, ON_LEAVE, or SUSPENDED are accepted.',
+          'Geçersiz operasyonel durum. Yalnızca ACTIVE, ON_LEAVE veya SUSPENDED kabul edilir.',
+          400
         );
       }
 
       if (
-        new_operational_status === 'SUSPENDED' &&
+        resolvedNewOpStatus === 'SUSPENDED' &&
         !canSuspendAccount(effectiveActorRole, targetUser)
       ) {
-        return NextResponse.json(
-          {
-            error:
-              'Yetkisiz işlem (403): Yalnızca Kademe 0–1 kullanıcı hesabını askıya alabilir.',
-          },
-          { status: 403 }
+        return apiError(
+          'Forbidden (403): Only Tiers 0–1 can suspend user accounts.',
+          'Yetkisiz işlem (403): Yalnızca Kademe 0–1 kullanıcı hesabını askıya alabilir.',
+          403
         );
       }
 
@@ -412,45 +441,43 @@ export async function PATCH(request: NextRequest) {
           actorProfile?.team_id
         )
       ) {
-        return NextResponse.json(
-          {
-            error:
-              'Yetkisiz işlem (403): Bu personelin operasyonel durumunu (Aktif / İzinde) değiştirme yetkiniz bulunmamaktadır.',
-          },
-          { status: 403 }
+        return apiError(
+          'Forbidden (403): You are not authorized to change this user operational duty status.',
+          'Yetkisiz işlem (403): Bu personelin operasyonel durumunu (Aktif / İzinde) değiştirme yetkiniz bulunmamaktadır.',
+          403
         );
       }
 
-      updates.operational_status = new_operational_status;
+      updates.operational_status = resolvedNewOpStatus;
       auditChanges.operational_status = {
         from: targetUser.operational_status || 'ACTIVE',
-        to: new_operational_status,
+        to: resolvedNewOpStatus,
       };
     }
 
     // =========================================================================
     // 4. ROLE ASSIGNMENT
     // =========================================================================
-    if (new_role && new_role !== targetUser.role) {
+    if (resolvedNewRole && resolvedNewRole !== targetUser.role) {
       if (!canChangeUserRole(effectiveActorRole, targetUser)) {
-        return NextResponse.json(
-          {
-            error: `Yetkisiz işlem (403): ${effectiveActorRole} rolü, bu kullanıcının rolünü değiştiremez.`,
-          },
-          { status: 403 }
+        return apiError(
+          `Forbidden (403): Role ${effectiveActorRole} cannot change this user's role.`,
+          `Yetkisiz işlem (403): ${effectiveActorRole} rolü, bu kullanıcının rolünü değiştiremez.`,
+          403
         );
       }
-      const newMeta = ROLE_METADATA[new_role];
+      const newMeta = ROLE_METADATA[resolvedNewRole];
       if (!newMeta) {
-        return NextResponse.json(
-          { error: 'Geçersiz yeni rol tanımı.' },
-          { status: 400 }
+        return apiError(
+          'Invalid target role definition.',
+          'Geçersiz yeni rol tanımı.',
+          400
         );
       }
-      updates.role = new_role;
+      updates.role = resolvedNewRole;
       updates.department = newMeta.department;
       updates.authority_tier = newMeta.tier;
-      auditChanges.role = { from: targetUser.role, to: new_role };
+      auditChanges.role = { from: targetUser.role, to: resolvedNewRole };
     }
 
     // =========================================================================
@@ -470,12 +497,10 @@ export async function PATCH(request: NextRequest) {
           actorProfile?.team_id
         )
       ) {
-        return NextResponse.json(
-          {
-            error:
-              'Yetkisiz işlem (403): Bu personelin profil veya ekip bilgilerini düzenleme yetkiniz bulunmamaktadır.',
-          },
-          { status: 403 }
+        return apiError(
+          'Forbidden (403): You are not authorized to edit this personnel profile or team.',
+          'Yetkisiz işlem (403): Bu personelin profil veya ekip bilgilerini düzenleme yetkiniz bulunmamaktadır.',
+          403
         );
       }
 
@@ -513,35 +538,53 @@ export async function PATCH(request: NextRequest) {
     const { data: updated, error: updateErr } = await supabaseAdmin
       .from('corporate_users')
       .update(updates)
-      .eq('id', user_id)
+      .eq('id', targetUserId)
       .select()
       .single();
 
     if (updateErr) {
-      return NextResponse.json(
-        { error: 'Kullanıcı güncellenemedi: ' + updateErr.message },
-        { status: 500 }
+      return apiError(
+        `Failed to update user record: ${updateErr.message}`,
+        `Kullanıcı güncellenemedi: ${updateErr.message}`,
+        500
       );
     }
 
     await recordGovernanceAuditLog({
-      actorId: actorProfile?.id || session?.userId || null,
-      actorEmail: session?.email || effectiveActorRole,
-      targetUserId: user_id,
+      actorId: actorProfile?.id || session.userId || null,
+      actorEmail: session.email || effectiveActorRole,
+      targetUserId,
       targetEmail: targetUser.email,
-      actionType: new_status
-        ? `USER_ACCOUNT_${new_status}`
-        : new_operational_status
-        ? `USER_OPERATIONAL_${new_operational_status}`
-        : new_role
+      actionType: resolvedNewStatus
+        ? `USER_ACCOUNT_${resolvedNewStatus}`
+        : resolvedNewOpStatus
+        ? `USER_OPERATIONAL_${resolvedNewOpStatus}`
+        : resolvedNewRole
         ? 'USER_ROLE_CHANGED'
         : 'USER_PROFILE_UPDATED',
       changes: auditChanges,
     });
 
+    if (
+      resolvedNewStatus === 'SUSPENDED' ||
+      resolvedNewOpStatus === 'SUSPENDED'
+    ) {
+      await writeAuthAuditLog({
+        actorUserId: session.userId,
+        actorEmail: session.email,
+        eventType: 'USER_SUSPENDED',
+        authMethod: 'SYSTEM',
+        targetRef: targetUser.email,
+        request,
+        metadata: { target_user_id: targetUserId, changes: auditChanges },
+      });
+    }
+
     return NextResponse.json({
       success: true,
-      message: 'Kullanıcı kaydı başarıyla güncellendi.',
+      message: 'User record updated. / Kullanıcı kaydı başarıyla güncellendi.',
+      message_en: 'User record updated.',
+      message_tr: 'Kullanıcı kaydı başarıyla güncellendi.',
       user: updated,
     });
   } catch (err: unknown) {

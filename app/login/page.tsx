@@ -33,7 +33,7 @@ export default function LoginPage() {
   const [forgotLoading, setForgotLoading] = useState(false);
   const [forgotMessage, setForgotMessage] = useState<string | null>(null);
 
-  // Pre-select module if ?module= is already present in the URL query string
+  // Pre-select module and surface session/lockout notices from URL query params
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
@@ -42,7 +42,30 @@ export default function LoginPage() {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setSelectedModule(modParam);
     }
-  }, []);
+
+    const reason = params.get('reason');
+    if (reason === 'session_expired') {
+      setErrorMessage(
+        lang === 'tr'
+          ? 'Güvenlik politikası gereği 48 saatlik oturum süreniz dolmuştur. Lütfen tekrar giriş yapınız.'
+          : 'Your 48-hour session limit has expired. Please sign in again.'
+      );
+    } else if (reason === 'account_locked') {
+      setErrorMessage(
+        lang === 'tr'
+          ? 'Hesabınız aktif değil veya askıya alınmıştır. Sistem yöneticisi ile iletişime geçiniz.'
+          : 'Your account is inactive or suspended. Please contact your system administrator.'
+      );
+    }
+
+    if (params.get('activated') === '1') {
+      setSuccessMessage(
+        lang === 'tr'
+          ? 'Hesap Durumu: AKTİF — Parolanızla giriş yapabilirsiniz.'
+          : 'Account Status: ACTIVE — You may now sign in with your password.'
+      );
+    }
+  }, [lang]);
 
   const tl = DICTIONARY[lang].launcher;
   const ts = DICTIONARY[lang].sidebar;
@@ -100,14 +123,6 @@ export default function LoginPage() {
         );
         setLoading(false);
         return;
-      }
-
-      // Sync client Supabase session if standard Supabase Auth tokens were issued
-      if (data.session?.access_token && data.session?.refresh_token) {
-        await supabase.auth.setSession({
-          access_token: data.session.access_token,
-          refresh_token: data.session.refresh_token,
-        });
       }
 
       setSuccessMessage(

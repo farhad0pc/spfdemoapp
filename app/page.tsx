@@ -35,7 +35,6 @@ import RequisitionWorkspace from '@/components/RequisitionWorkspace';
 import DepoManagementWorkspace from '@/components/DepoManagementWorkspace';
 import UserManagementWorkspace from '@/components/UserManagementWorkspace';
 import UserProfileModal from '@/components/UserProfileModal';
-import DevVaultModal from '@/components/DevVaultModal';
 import Toast from '@/components/Toast';
 
 export default function PurchasingPortalPage() {
@@ -65,9 +64,6 @@ export default function PurchasingPortalPage() {
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(false);
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState<boolean>(false);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState<boolean>(false);
-  const [isDevVaultModalOpen, setIsDevVaultModalOpen] =
-    useState<boolean>(false);
-  const [isDevVaultElevated, setIsDevVaultElevated] = useState<boolean>(false);
   const [toastState, setToastState] = useState<{
     message: string;
     subMessage?: string;
@@ -132,7 +128,7 @@ export default function PurchasingPortalPage() {
 
   const checkSession = useCallback(async () => {
     try {
-      // 1. Primary server-verified HTTP-only session check
+      // Primary server-verified @supabase/ssr + corporate_users session check
       const res = await fetch('/api/auth/login', { method: 'GET' });
       if (res.ok) {
         const data = await res.json();
@@ -145,50 +141,11 @@ export default function PurchasingPortalPage() {
           setCurrentRole(resolvedRole);
           setAuthenticatedRole(resolvedRole);
           applyRequestedModuleRouting(resolvedRole);
-
-          if (resolvedRole === 'SYSTEM_ADMIN') {
-            try {
-              const vaultRes = await fetch('/api/auth/dev-verify', {
-                method: 'GET',
-              });
-              if (vaultRes.ok) {
-                const vaultData = await vaultRes.json();
-                setIsDevVaultElevated(Boolean(vaultData.elevated));
-              }
-            } catch {
-              // Ignore vault status check
-            }
-          }
           return;
         }
       }
 
-      // 2. Fallback client Supabase Auth session check
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      if (session?.user?.email) {
-        setCurrentUserEmail(session.user.email);
-        setIsLoggedIn(true);
-
-        const { data: profile } = await supabase
-          .from('corporate_users')
-          .select('role, avatar_url')
-          .eq('email', session.user.email)
-          .maybeSingle();
-
-        const resolvedRole =
-          (profile?.role as RoleTier | undefined) || 'TECH_OFFICE_USER';
-        setCurrentUserAvatarUrl(
-          (profile as { avatar_url?: string | null } | null)?.avatar_url || null
-        );
-        setCurrentRole(resolvedRole);
-        setAuthenticatedRole(resolvedRole);
-        applyRequestedModuleRouting(resolvedRole);
-        return;
-      }
-
-      // 3. Hard redirect if unauthenticated
+      // Hard redirect if unauthenticated, expired (>48h), or suspended
       // eslint-disable-next-line @next/next/no-location-assign-relative-destination
       window.location.href = '/login';
     } catch (err) {
@@ -198,8 +155,13 @@ export default function PurchasingPortalPage() {
 
   const handleLogout = async () => {
     try {
-      await supabase.auth.signOut();
-      await fetch('/api/auth/logout', { method: 'POST' });
+      // Must call server /api/auth/logout FIRST while @supabase/ssr cookies are intact
+      // so getSessionFromRequest() records the LOGOUT entry in public.auth_audit_logs.
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'include',
+      });
+      await supabase.auth.signOut({ scope: 'local' });
     } catch (err) {
       console.error('Logout error:', err);
     } finally {
@@ -248,6 +210,25 @@ export default function PurchasingPortalPage() {
       void supabase.removeChannel(channel);
     };
   }, [fetchData, checkSession]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('activated') === '1') {
+      url.searchParams.delete('activated');
+      window.history.replaceState({}, '', url.pathname + url.search);
+      queueMicrotask(() => {
+        setToastState({
+          message:
+            lang === 'tr' ? 'Hesap Durumu: AKTİF' : 'Account Status: ACTIVE',
+          subMessage:
+            lang === 'tr'
+              ? 'Hoş geldiniz! Kurumsal hesabınız doğrulandı ve kullanıma açıldı.'
+              : 'Welcome! Your corporate account has been verified and activated.',
+        });
+      });
+    }
+  }, [lang]);
 
   const handleSelectSidebarView = (nextView: PortalView) => {
     if (!hasViewAccess(currentRole, nextView)) {
@@ -738,23 +719,11 @@ export default function PurchasingPortalPage() {
                       <span className="inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-purple-100 text-purple-800 dark:bg-purple-950/70 dark:text-purple-300 border border-purple-300 dark:border-purple-800">
                         {td.badgeTier0} • {ts.version}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => setIsDevVaultModalOpen(true)}
-                        className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border transition-colors cursor-pointer ${
-                          isDevVaultElevated
-                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
-                            : 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border-amber-300 dark:border-amber-700'
-                        }`}
-                      >
-                        {isDevVaultElevated
-                          ? lang === 'tr'
-                            ? '● Güvenlik Kasası Açık'
-                            : '● Security Vault Unlocked'
-                          : lang === 'tr'
-                          ? '🔒 Güvenlik Kasasını Doğrula'
-                          : '🔒 Verify Security Vault'}
-                      </button>
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700">
+                        {lang === 'tr'
+                          ? '● Tier 0 • Supabase SSR Doğrulandı'
+                          : '● Tier 0 • Supabase SSR Verified'}
+                      </span>
                     </div>
                     <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white uppercase">
                       {td.title}
@@ -897,25 +866,6 @@ export default function PurchasingPortalPage() {
             setCurrentUserAvatarUrl(patch.avatarUrl);
           }
         }}
-        onOpenDevVault={() => setIsDevVaultModalOpen(true)}
-      />
-
-      {/* Tier 0 Developer Security Vault Modal */}
-      <DevVaultModal
-        isOpen={isDevVaultModalOpen}
-        onClose={() => setIsDevVaultModalOpen(false)}
-        onVerified={() => {
-          setIsDevVaultElevated(true);
-          handleShowToast(
-            lang === 'tr'
-              ? 'Geliştirici Güvenlik Kasası Açıldı'
-              : 'Developer Security Vault Unlocked',
-            lang === 'tr'
-              ? 'Root yönetişim yetkisi 15 dakika boyunca aktif.'
-              : 'Protected Root elevation active for 15 minutes.'
-          );
-        }}
-        lang={lang}
       />
 
       {/* Toast Notification */}

@@ -2,16 +2,44 @@ import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { canInviteRole } from '@/lib/rbac';
-import { RoleTier } from '@/types/requisition';
+import { DepartmentCode, RoleTier } from '@/types/requisition';
 import { sendUserInvitationEmail } from '@/lib/emailService';
+import {
+  SESSION_MAX_AGE_SECONDS,
+  getSessionFromRequest,
+  writeAuthAuditLog,
+} from '@/lib/authSession';
+
+function resolveBaseUrl(request: NextRequest): string {
+  if (
+    process.env.APP_BASE_URL &&
+    !process.env.APP_BASE_URL.includes('supabase.co')
+  ) {
+    return process.env.APP_BASE_URL.replace(/\/+$/, '');
+  }
+  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
+    return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`;
+  }
+  return request.nextUrl.origin;
+}
 
 export async function POST(request: NextRequest) {
   try {
-    const { invitation_id, actor_role, actor_name } = await request.json();
-
-    if (!invitation_id || !actor_role) {
+    const session = await getSessionFromRequest(request);
+    if (!session) {
       return NextResponse.json(
-        { error: 'invitation_id ve actor_role alanları zorunludur.' },
+        { error: 'Oturum doğrulanamadı. / Authentication required.' },
+        { status: 401 }
+      );
+    }
+
+    const { invitation_id } = (await request.json()) as {
+      invitation_id?: string;
+    };
+
+    if (!invitation_id) {
+      return NextResponse.json(
+        { error: 'invitation_id alanı zorunludur.' },
         { status: 400 }
       );
     }
@@ -23,20 +51,72 @@ export async function POST(request: NextRequest) {
       .single();
 
     if (fetchErr || !invite) {
-      return NextResponse.json({ error: 'Davet kaydı bulunamadı.' }, { status: 404 });
+      return NextResponse.json(
+        { error: 'Davet kaydı bulunamadı.' },
+        { status: 404 }
+      );
     }
 
-    if (!canInviteRole(actor_role as RoleTier, invite.target_role as RoleTier)) {
+    if (!canInviteRole(session.role, invite.target_role as RoleTier)) {
       return NextResponse.json(
         { error: 'Bu daveti yenileme yetkiniz bulunmuyor.' },
         { status: 403 }
       );
     }
 
-    // Rotate token & reset 48-hour expiration
+    const cleanEmail = String(invite.email).trim().toLowerCase();
+    const baseUrl = resolveBaseUrl(request);
+    const redirectTo = `${baseUrl}/auth/accept-invite`;
+    const userMetadata = {
+      full_name: invite.full_name,
+      role: invite.target_role,
+      department: invite.target_department,
+      authority_tier: invite.target_tier,
+    };
+
+    // Re-trigger Supabase invite or link rotation
+    let authUserId: string | null = null;
+    const { data: reInviteData, error: reInviteErr } =
+      await supabaseAdmin.auth.admin.inviteUserByEmail(cleanEmail, {
+        data: userMetadata,
+        redirectTo,
+      });
+
+    if (!reInviteErr && reInviteData.user) {
+      authUserId = reInviteData.user.id;
+    } else {
+      const { data: listData } = await supabaseAdmin.auth.admin.listUsers({
+        page: 1,
+        perPage: 1000,
+      });
+      const existingAuth = listData?.users.find(
+        (u) => u.email?.trim().toLowerCase() === cleanEmail
+      );
+      if (existingAuth) {
+        authUserId = existingAuth.id;
+        await supabaseAdmin.auth.admin.updateUserById(authUserId, {
+          user_metadata: userMetadata,
+        });
+        await supabaseAdmin.auth.admin.generateLink({
+          type: 'invite',
+          email: cleanEmail,
+          options: {
+            data: userMetadata,
+            redirectTo,
+          },
+        });
+      }
+    }
+
+    // Rotate 48-hour token & expiry
     const rawToken = crypto.randomBytes(32).toString('hex');
-    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
-    const expiresAt = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
+    const tokenHash = crypto
+      .createHash('sha256')
+      .update(rawToken)
+      .digest('hex');
+    const expiresAt = new Date(
+      Date.now() + SESSION_MAX_AGE_SECONDS * 1000
+    ).toISOString();
 
     const { error: updateErr } = await supabaseAdmin
       .from('user_invitations')
@@ -49,27 +129,78 @@ export async function POST(request: NextRequest) {
       .eq('invitation_id', invitation_id);
 
     if (updateErr) {
-      return NextResponse.json({ error: 'Davet güncellenemedi: ' + updateErr.message }, { status: 500 });
+      return NextResponse.json(
+        { error: 'Davet güncellenemedi: ' + updateErr.message },
+        { status: 500 }
+      );
     }
 
-    let baseUrl = 'https://spfdemoapp.vercel.app';
-    if (process.env.APP_BASE_URL && !process.env.APP_BASE_URL.includes('supabase.co')) {
-      baseUrl = process.env.APP_BASE_URL.replace(/\/+$/, '');
-    } else if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
-      baseUrl = `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`;
+    // Ensure corporate_users pending profile remains bound to auth_user_id
+    const nowIso = new Date().toISOString();
+    const { error: corpErr } = await supabaseAdmin
+      .from('corporate_users')
+      .upsert(
+        [
+          {
+            email: cleanEmail,
+            full_name: invite.full_name,
+            role: invite.target_role,
+            department: invite.target_department,
+            authority_tier: invite.target_tier,
+            auth_user_id: authUserId,
+            account_status: 'PENDING_INVITE',
+            updated_at: nowIso,
+          },
+        ],
+        { onConflict: 'email' }
+      );
+
+    if (corpErr && (corpErr.code === '23514' || corpErr.code === '22P02')) {
+      await supabaseAdmin
+        .from('corporate_users')
+        .upsert(
+          [
+            {
+              email: cleanEmail,
+              full_name: invite.full_name,
+              role: invite.target_role,
+              department: invite.target_department,
+              authority_tier: invite.target_tier,
+              auth_user_id: authUserId,
+              account_status: 'INVITED',
+              updated_at: nowIso,
+            },
+          ],
+          { onConflict: 'email' }
+        );
     }
 
     const inviteUrl = `${baseUrl}/auth/accept-invite?token=${rawToken}`;
 
     void sendUserInvitationEmail({
-      recipientEmail: invite.email,
+      recipientEmail: cleanEmail,
       recipientName: invite.full_name,
-      targetRole: invite.target_role,
-      targetDepartment: invite.target_department,
-      inviterName: actor_name || 'Caesar Governance',
-      inviterRole: actor_role,
+      targetRole: invite.target_role as RoleTier,
+      targetDepartment: invite.target_department as DepartmentCode,
+      inviterName: session.fullName || session.email,
+      inviterRole: session.role,
       inviteUrl,
       expiresAt,
+    });
+
+    await writeAuthAuditLog({
+      actorUserId: session.userId,
+      actorEmail: session.email,
+      eventType: 'INVITE_SENT',
+      authMethod: 'INVITE',
+      targetRef: cleanEmail,
+      request,
+      metadata: {
+        action: 'INVITE_RESENT',
+        invitation_id,
+        target_role: invite.target_role,
+        auth_user_id: authUserId,
+      },
     });
 
     return NextResponse.json({

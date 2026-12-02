@@ -34,7 +34,6 @@ import {
 } from '@/lib/imageCompression';
 import WebcamCaptureModal from '@/components/WebcamCaptureModal';
 import UserDetailDrawer from '@/components/UserDetailDrawer';
-import DevVaultModal from '@/components/DevVaultModal';
 
 interface UserManagementWorkspaceProps {
   currentRole: RoleTier;
@@ -76,8 +75,10 @@ export default function UserManagementWorkspace({
   const d = DICTIONARY[lang].personnel;
   const common = DICTIONARY[lang].common;
 
-  // Strictly Tiers 0-1 (SYSTEM_ADMIN, EXECUTIVE) can upload/change/delete other users' profile avatars
+  // Strictly Tiers 0-1 (SYSTEM_ADMIN, EXECUTIVE) can manage avatars & admin-activate pending invites
   const canManageAvatars =
+    currentRole === 'SYSTEM_ADMIN' || currentRole === 'EXECUTIVE';
+  const canAdminActivateInvites =
     currentRole === 'SYSTEM_ADMIN' || currentRole === 'EXECUTIVE';
 
   // Data State
@@ -94,10 +95,9 @@ export default function UserManagementWorkspace({
     'ROSTER' | 'TEAMS' | 'INVITATIONS'
   >('ROSTER');
 
-  // Governance Drawer & Security Vault State
+  // Governance Drawer State
   const [selectedUserForDrawer, setSelectedUserForDrawer] =
     useState<CorporateUserProfile | null>(null);
-  const [isDevVaultOpen, setIsDevVaultOpen] = useState<boolean>(false);
 
   // Invite Modal State
   const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
@@ -363,8 +363,12 @@ export default function UserManagementWorkspace({
 
       const data = await res.json();
       if (!res.ok) {
+        const localizedErr =
+          lang === 'tr'
+            ? data.error_tr || data.error
+            : data.error_en || data.error;
         setInviteError(
-          data.error ||
+          localizedErr ||
             (lang === 'tr'
               ? 'Davet oluşturulamadı.'
               : 'Failed to generate invitation.')
@@ -439,6 +443,43 @@ export default function UserManagementWorkspace({
       }
     } catch {
       // Ignore
+    }
+  };
+
+  // Handle Admin Activate on Behalf of User (Tier 0-1 Only)
+  const handleAdminActivateInvite = async (
+    invitationId: string,
+    email: string
+  ) => {
+    try {
+      const res = await fetch('/api/auth/admin-activate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          invitation_id: invitationId,
+          email,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        alert(
+          lang === 'tr'
+            ? 'Kullanıcı hesabı AKTİF duruma getirildi!'
+            : 'User account activated (ACTIVE)!'
+        );
+        void fetchPersonnelData();
+      } else {
+        const localizedErr =
+          lang === 'tr'
+            ? data.error_tr || data.error
+            : data.error_en || data.error;
+        alert(
+          localizedErr ||
+            (lang === 'tr' ? 'Aktifleştirme başarısız.' : 'Activation failed.')
+        );
+      }
+    } catch {
+      alert(lang === 'tr' ? 'İstek gönderilemedi.' : 'Network error.');
     }
   };
 
@@ -708,7 +749,8 @@ export default function UserManagementWorkspace({
           <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-400">
             ✕ {d.statusSuspended}
           </span>
-        ) : u.account_status === 'INVITED' ? (
+        ) : u.account_status === 'INVITED' ||
+          u.account_status === 'PENDING_INVITE' ? (
           <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-400">
             ⏳ {d.statusInvited}
           </span>
@@ -750,10 +792,8 @@ export default function UserManagementWorkspace({
 
           <div className="flex flex-wrap items-center gap-2">
             {currentRole === 'SYSTEM_ADMIN' && (
-              <button
-                type="button"
-                onClick={() => setIsDevVaultOpen(true)}
-                className={`w-full sm:w-auto min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-bold border transition-colors flex items-center justify-center space-x-1.5 cursor-pointer ${
+              <span
+                className={`w-full sm:w-auto min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold border flex items-center justify-center space-x-1.5 ${
                   isDevElevated
                     ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
                     : 'bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 border-purple-300 dark:border-purple-800'
@@ -763,13 +803,13 @@ export default function UserManagementWorkspace({
                 <span>
                   {isDevElevated
                     ? lang === 'tr'
-                      ? 'Root Kasası Açık'
-                      : 'Root Vault Active'
+                      ? 'Tier 0 • Root Yetkisi Aktif'
+                      : 'Tier 0 • Root Authority Active'
                     : lang === 'tr'
-                    ? 'Root Kasası'
-                    : 'Root Vault'}
+                    ? 'Tier 0 • Sınırlı Önizleme'
+                    : 'Tier 0 • Preview Scope'}
                 </span>
-              </button>
+              </span>
             )}
 
             {/* Action: Open Invite Modal (if authorized) */}
@@ -1628,13 +1668,27 @@ export default function UserManagementWorkspace({
                       </div>
 
                       {isManageable && inv.status === 'PENDING' && (
-                        <div className="flex items-center gap-2 pt-1">
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          {canAdminActivateInvites && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleAdminActivateInvite(
+                                  inv.invitation_id,
+                                  inv.email
+                                )
+                              }
+                              className="flex-1 h-10 px-3 rounded-xl text-xs font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-900 transition-colors cursor-pointer"
+                            >
+                              {lang === 'tr' ? 'Aktifleştir' : 'Activate'}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() =>
                               handleResendInvite(inv.invitation_id)
                             }
-                            className="flex-1 min-h-[44px] px-3 py-2 rounded-xl text-xs font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-400 border border-blue-200 dark:border-blue-900 transition-colors cursor-pointer"
+                            className="flex-1 h-10 px-3 rounded-xl text-xs font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-400 border border-blue-200 dark:border-blue-900 transition-colors cursor-pointer"
                           >
                             {d.btnResend}
                           </button>
@@ -1643,7 +1697,7 @@ export default function UserManagementWorkspace({
                             onClick={() =>
                               handleRevokeInvite(inv.invitation_id)
                             }
-                            className="flex-1 min-h-[44px] px-3 py-2 rounded-xl text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-400 border border-rose-200 dark:border-rose-900 transition-colors cursor-pointer"
+                            className="flex-1 h-10 px-3 rounded-xl text-xs font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-400 border border-rose-200 dark:border-rose-900 transition-colors cursor-pointer"
                           >
                             {d.btnRevoke}
                           </button>
@@ -1736,13 +1790,30 @@ export default function UserManagementWorkspace({
                           <td className="px-4 py-3 text-center">
                             {isManageable && (
                               <div className="flex items-center justify-center space-x-1.5">
+                                {inv.status === 'PENDING' &&
+                                  canAdminActivateInvites && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleAdminActivateInvite(
+                                          inv.invitation_id,
+                                          inv.email
+                                        )
+                                      }
+                                      className="h-10 px-2.5 rounded-lg text-[10px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-900 transition-colors cursor-pointer"
+                                    >
+                                      {lang === 'tr'
+                                        ? 'Şimdi Aktifleştir'
+                                        : 'Activate Now'}
+                                    </button>
+                                  )}
                                 {inv.status === 'PENDING' && (
                                   <button
                                     type="button"
                                     onClick={() =>
                                       handleResendInvite(inv.invitation_id)
                                     }
-                                    className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-400 border border-blue-200 dark:border-blue-900 transition-colors cursor-pointer"
+                                    className="h-10 px-2.5 rounded-lg text-[10px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-400 border border-blue-200 dark:border-blue-900 transition-colors cursor-pointer"
                                   >
                                     {d.btnResend}
                                   </button>
@@ -1753,7 +1824,7 @@ export default function UserManagementWorkspace({
                                     onClick={() =>
                                       handleRevokeInvite(inv.invitation_id)
                                     }
-                                    className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-400 border border-rose-200 dark:border-rose-900 transition-colors cursor-pointer"
+                                    className="h-10 px-2.5 rounded-lg text-[10px] font-bold bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-400 border border-rose-200 dark:border-rose-900 transition-colors cursor-pointer"
                                   >
                                     {d.btnRevoke}
                                   </button>
@@ -1784,24 +1855,10 @@ export default function UserManagementWorkspace({
         isDevElevated={isDevElevated}
         lang={lang}
         onClose={() => setSelectedUserForDrawer(null)}
-        onRequireDevVault={() => setIsDevVaultOpen(true)}
         onUpdated={() => {
           void fetchPersonnelData();
         }}
         onOpenAvatarModal={(targetUser) => openAvatarModal(targetUser)}
-      />
-
-      {/* ================================================= */}
-      {/* MODAL: TIER 0 DEVELOPER SECURITY VAULT             */}
-      {/* ================================================= */}
-      <DevVaultModal
-        isOpen={isDevVaultOpen}
-        onClose={() => setIsDevVaultOpen(false)}
-        onVerified={() => {
-          setIsDevElevated(true);
-          void fetchPersonnelData();
-        }}
-        lang={lang}
       />
 
       {/* ================================================= */}

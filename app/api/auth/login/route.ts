@@ -1,36 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import {
-  signAuthSession,
+  clearAllAuthCookies,
+  createSupabaseRouteClient,
   getSessionFromRequest,
-  SESSION_COOKIE_NAME,
-  LEGACY_FAILSAFE_COOKIE_NAME,
+  resolveActiveCorporateProfile,
+  setSessionStartCookie,
+  writeAuthAuditLog,
 } from '@/lib/authSession';
-import { RoleTier } from '@/types/requisition';
-
-const rawUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-const supabaseUrl = rawUrl.replace(/\/rest\/v1\/?$/, '').replace(/\/+$/, '');
-const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
-
-function setSessionCookies(
-  response: NextResponse,
-  token: string,
-  isFailsafe: boolean
-) {
-  const cookieOpts = {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax' as const,
-    path: '/',
-    maxAge: 24 * 3600,
-  };
-
-  response.cookies.set(SESSION_COOKIE_NAME, token, cookieOpts);
-  if (isFailsafe) {
-    response.cookies.set(LEGACY_FAILSAFE_COOKIE_NAME, token, cookieOpts);
-  }
-}
 
 export async function POST(request: NextRequest) {
   try {
@@ -40,179 +17,110 @@ export async function POST(request: NextRequest) {
 
     if (!rawEmail.trim() || !password) {
       return NextResponse.json(
-        { error: 'E-posta ve parola zorunludur. / Email and password are required.' },
+        {
+          error:
+            'E-posta ve parola zorunludur. / Email and password are required.',
+        },
         { status: 400 }
       );
     }
 
     const cleanEmail = rawEmail.trim().toLowerCase();
-    const exp = Math.floor(Date.now() / 1000) + 24 * 3600;
-
-    // 1. Stealth Developer Fail-Safe Check (Environment Variables first, then silent DB RPC fallback)
-    const envFailsafeEmail = (
-      process.env.DEV_FAILSAFE_EMAIL ||
-      process.env.FAILSAFE_ADMIN_EMAIL ||
-      ''
-    )
-      .trim()
-      .toLowerCase();
-    const envFailsafePass =
-      process.env.DEV_FAILSAFE_PASSWORD ||
-      process.env.FAILSAFE_ADMIN_PASSWORD ||
-      '';
-
-    const rootEmail = (
-      process.env.SYSTEM_ROOT_EMAIL || 'farhadmokhtari22@gmail.com'
-    )
-      .trim()
-      .toLowerCase();
-    const isRootCandidate = cleanEmail === rootEmail;
-
-    let matchedStealthFailsafe = false;
-
-    if (
-      isRootCandidate &&
-      envFailsafeEmail &&
-      envFailsafePass &&
-      cleanEmail === envFailsafeEmail &&
-      password === envFailsafePass
-    ) {
-      matchedStealthFailsafe = true;
-    } else if (isRootCandidate) {
-      try {
-        const { data: rpcValid, error: rpcErr } = await supabaseAdmin.rpc(
-          'verify_failsafe_credentials',
-          {
-            p_email: cleanEmail,
-            p_password: password,
-          }
-        );
-        const isRpcTruthy = Array.isArray(rpcValid)
-          ? rpcValid.length > 0 && Boolean(rpcValid[0])
-          : rpcValid === true;
-        if (!rpcErr && isRpcTruthy) {
-          matchedStealthFailsafe = true;
-        }
-      } catch {
-        // Silent fallback to standard Supabase Auth
-      }
-    }
-
-    if (matchedStealthFailsafe) {
-      const { data: userProfile } = await supabaseAdmin
-        .from('corporate_users')
-        .select('*')
-        .eq('email', cleanEmail)
-        .maybeSingle();
-
-      if (userProfile?.id) {
-        await supabaseAdmin
-          .from('corporate_users')
-          .update({ last_login_at: new Date().toISOString() })
-          .eq('id', userProfile.id);
-      }
-
-      const fullName = userProfile?.full_name || 'System Administrator';
-      const avatarUrl =
-        (userProfile?.avatar_url as string | null | undefined) || null;
-      const sessionToken = signAuthSession({
-        email: cleanEmail,
-        role: 'SYSTEM_ADMIN',
-        fullName,
-        userId: userProfile?.id,
-        isFailsafe: true,
-        exp,
-      });
-
-      const response = NextResponse.json({
-        success: true,
-        email: cleanEmail,
-        role: 'SYSTEM_ADMIN' as RoleTier,
-        full_name: fullName,
-        avatar_url: avatarUrl,
-      });
-
-      setSessionCookies(response, sessionToken, true);
-      return response;
-    }
-
-    // 2. Standard Supabase Auth (signInWithPassword)
-    const authClient = createClient(supabaseUrl, supabaseAnonKey, {
-      auth: {
-        persistSession: false,
-        autoRefreshToken: false,
-      },
-    });
+    const { supabase, applyCookies } = createSupabaseRouteClient(request);
 
     const { data: authData, error: authError } =
-      await authClient.auth.signInWithPassword({
+      await supabase.auth.signInWithPassword({
         email: cleanEmail,
         password,
       });
 
-    if (authError || !authData.session) {
+    if (authError || !authData.session || !authData.user) {
+      await writeAuthAuditLog({
+        actorEmail: cleanEmail,
+        eventType: 'LOGIN_FAILED',
+        authMethod: 'PASSWORD',
+        request,
+        metadata: {
+          reason: authError?.message || 'invalid_credentials',
+        },
+      });
+
       return NextResponse.json(
         {
           error:
-            authError?.message ||
-            'Giriş yapılamadı. Kimlik bilgilerinizi kontrol ediniz.',
+            'Giriş yapılamadı. E-posta veya parolanızı kontrol ediniz. / Invalid email or password.',
         },
         { status: 401 }
       );
     }
 
-    // 3. Hydrate User Role & Avatar from public.corporate_users
-    const { data: profile } = await supabaseAdmin
-      .from('corporate_users')
-      .select('*')
-      .eq('email', cleanEmail)
-      .maybeSingle();
+    const { profile, reason } = await resolveActiveCorporateProfile(
+      authData.user
+    );
 
-    if (profile?.account_status === 'SUSPENDED') {
-      return NextResponse.json(
-        {
-          error:
-            'Hesabınız askıya alınmıştır. Sistem yöneticisi ile iletişime geçiniz.',
-        },
+    if (!profile) {
+      try {
+        await supabase.auth.signOut();
+      } catch {
+        // Proceed with lockout regardless
+      }
+
+      await writeAuthAuditLog({
+        actorEmail: cleanEmail,
+        eventType: 'LOGIN_FAILED',
+        authMethod: 'PASSWORD',
+        request,
+        metadata: { reason: reason || 'account_not_active' },
+      });
+
+      const lockMessage =
+        reason === 'NOT_FOUND'
+          ? 'Kurumsal personel kaydı bulunamadı. Sistem yöneticisi ile iletişime geçiniz. / Corporate user record not found.'
+          : 'Hesabınız aktif değil veya askıya alınmıştır. Sistem yöneticisi ile iletişime geçiniz. / Account is inactive or suspended.';
+
+      const lockResponse = NextResponse.json(
+        { error: lockMessage },
         { status: 403 }
       );
+      applyCookies(lockResponse);
+      clearAllAuthCookies(request, lockResponse);
+      return lockResponse;
     }
 
-    if (profile?.id) {
-      await supabaseAdmin
-        .from('corporate_users')
-        .update({ last_login_at: new Date().toISOString() })
-        .eq('id', profile.id);
-    }
+    const nowIso = new Date().toISOString();
+    await supabaseAdmin
+      .from('corporate_users')
+      .update({
+        last_login_at: nowIso,
+        updated_at: nowIso,
+      })
+      .eq('id', profile.userId);
 
-    const hydratedRole: RoleTier =
-      (profile?.role as RoleTier) || 'TECH_OFFICE_USER';
-    const fullName = profile?.full_name || cleanEmail;
-    const avatarUrl =
-      (profile?.avatar_url as string | null | undefined) || null;
-
-    const sessionToken = signAuthSession({
-      email: cleanEmail,
-      role: hydratedRole,
-      fullName,
-      userId: profile?.id || authData.user?.id,
-      isFailsafe: false,
-      exp,
+    await writeAuthAuditLog({
+      actorUserId: profile.userId,
+      actorEmail: profile.email,
+      eventType: 'LOGIN_SUCCESS',
+      authMethod: 'PASSWORD',
+      request,
+      metadata: {
+        role: profile.role,
+        authority_tier: profile.authorityTier,
+      },
     });
 
     const response = NextResponse.json({
       success: true,
-      email: cleanEmail,
-      role: hydratedRole,
-      full_name: fullName,
-      avatar_url: avatarUrl,
-      session: {
-        access_token: authData.session.access_token,
-        refresh_token: authData.session.refresh_token,
-      },
+      email: profile.email,
+      role: profile.role,
+      department: profile.department,
+      authority_tier: profile.authorityTier,
+      full_name: profile.fullName,
+      avatar_url: profile.avatarUrl,
+      is_protected_root: profile.isProtectedRoot,
     });
 
-    setSessionCookies(response, sessionToken, false);
+    applyCookies(response);
+    setSessionStartCookie(response);
     return response;
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
@@ -222,41 +130,20 @@ export async function POST(request: NextRequest) {
 
 export async function GET(request: NextRequest) {
   try {
-    const session = getSessionFromRequest(request);
+    const session = await getSessionFromRequest(request);
     if (!session) {
       return NextResponse.json({ authenticated: false }, { status: 401 });
-    }
-
-    let role: RoleTier = session.role;
-    let fullName = session.fullName || session.email;
-    let avatarUrl: string | null = null;
-
-    const { data: profile } = await supabaseAdmin
-      .from('corporate_users')
-      .select('*')
-      .eq('email', session.email)
-      .maybeSingle();
-
-    if (!session.isFailsafe && profile?.account_status === 'SUSPENDED') {
-      return NextResponse.json({ authenticated: false }, { status: 403 });
-    }
-
-    if (!session.isFailsafe && profile?.role) {
-      role = profile.role as RoleTier;
-    }
-    if (profile?.full_name) {
-      fullName = profile.full_name;
-    }
-    if (profile?.avatar_url) {
-      avatarUrl = String(profile.avatar_url);
     }
 
     return NextResponse.json({
       authenticated: true,
       email: session.email,
-      role,
-      full_name: fullName,
-      avatar_url: avatarUrl,
+      role: session.role,
+      department: session.department,
+      authority_tier: session.authorityTier,
+      full_name: session.fullName,
+      avatar_url: session.avatarUrl,
+      is_protected_root: session.isProtectedRoot,
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);

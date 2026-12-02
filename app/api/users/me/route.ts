@@ -1,15 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
-import {
-  getDevVaultFromRequest,
-  getSessionFromRequest,
-} from '@/lib/authSession';
-import { PROTECTED_ROOT_EMAIL, isProtectedRootUser } from '@/lib/rbac';
+import { getSessionFromRequest } from '@/lib/authSession';
+import { isProtectedRootUser } from '@/lib/rbac';
 import { CorporateUserProfile, OperationalStatus } from '@/types/requisition';
 
 export async function GET(request: NextRequest) {
   try {
-    const session = getSessionFromRequest(request);
+    const session = await getSessionFromRequest(request);
     if (!session) {
       return NextResponse.json(
         { error: 'Oturum doğrulanamadı. / Authentication required.' },
@@ -51,14 +48,10 @@ export async function GET(request: NextRequest) {
 
     const isRoot = profile
       ? isProtectedRootUser(profile)
-      : session.email.trim().toLowerCase() === PROTECTED_ROOT_EMAIL;
+      : session.isProtectedRoot;
 
-    const rootEmail = (
-      process.env.SYSTEM_ROOT_EMAIL || PROTECTED_ROOT_EMAIL
-    )
-      .trim()
-      .toLowerCase();
-    const isDevElevated = Boolean(getDevVaultFromRequest(request, rootEmail));
+    const isDevElevated =
+      session.authorityTier === 0 && session.role === 'SYSTEM_ADMIN';
 
     const resolvedOpStatus: OperationalStatus = isRoot
       ? 'ACTIVE'
@@ -101,7 +94,7 @@ export async function GET(request: NextRequest) {
  */
 export async function PATCH(request: NextRequest) {
   try {
-    const session = getSessionFromRequest(request);
+    const session = await getSessionFromRequest(request);
     if (!session) {
       return NextResponse.json(
         { error: 'Oturum doğrulanamadı. / Authentication required.' },

@@ -223,7 +223,7 @@ export interface AssetRegisterItem {
 
 export type DepartmentCode = 'SYSTEM' | 'EXECUTIVE' | 'TECH_OFFICE' | 'PURCHASING' | 'DEPOT';
 export type AuthorityTier = 0 | 1 | 2 | 3 | 4;
-export type UserAccountStatus = 'ACTIVE' | 'INVITED' | 'SUSPENDED';
+export type UserAccountStatus = 'ACTIVE' | 'INVITED' | 'PENDING_INVITE' | 'SUSPENDED';
 export type OperationalStatus = 'ACTIVE' | 'ON_LEAVE' | 'SUSPENDED';
 export type InvitationStatus = 'PENDING' | 'ACCEPTED' | 'REVOKED' | 'EXPIRED';
 

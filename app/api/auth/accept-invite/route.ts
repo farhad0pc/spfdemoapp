@@ -1,198 +1,618 @@
 import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
+import type { EmailOtpType, User } from '@supabase/supabase-js';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import {
+  SESSION_MAX_AGE_SECONDS,
+  createSupabaseRouteClient,
+  setSessionStartCookie,
+  writeAuthAuditLog,
+} from '@/lib/authSession';
+import { ROLE_METADATA } from '@/lib/rbac';
+import {
+  AuthorityTier,
+  DepartmentCode,
+  RoleTier,
+} from '@/types/requisition';
 
-export async function GET(request: NextRequest) {
-  const token = request.nextUrl.searchParams.get('token');
-  if (!token) {
-    return NextResponse.json({ error: 'Davet belirteci (token) eksik.' }, { status: 400 });
-  }
-
-  const tokenHash = crypto.createHash('sha256').update(token.trim()).digest('hex');
-
-  const { data: invite, error } = await supabaseAdmin
-    .from('user_invitations')
-    .select('*')
-    .eq('token_hash', tokenHash)
-    .maybeSingle();
-
-  if (error || !invite) {
-    return NextResponse.json(
-      { error: 'Davet bağlantısı bulunamadı veya geçersiz.' },
-      { status: 404 }
-    );
-  }
-
-  if (invite.status !== 'PENDING') {
-    return NextResponse.json(
-      { 
-        error: invite.status === 'ACCEPTED' 
-          ? 'Bu davet zaten kabul edilmiş ve hesap aktifleştirilmiştir.' 
-          : 'Bu davet yöneticiniz tarafından iptal edilmiştir.' 
-      },
-      { status: 410 }
-    );
-  }
-
-  const now = new Date();
-  const expiresAt = new Date(invite.expires_at);
-  if (now > expiresAt) {
-    await supabaseAdmin
-      .from('user_invitations')
-      .update({ status: 'EXPIRED' })
-      .eq('invitation_id', invite.invitation_id);
-
-    return NextResponse.json(
-      { error: 'Bu davetin 48 saatlik geçerlilik süresi dolmuştur. Lütfen yöneticinizden yeni davet isteyiniz.' },
-      { status: 410 }
-    );
-  }
-
-  return NextResponse.json({
-    valid: true,
-    email: invite.email,
-    full_name: invite.full_name,
-    target_role: invite.target_role,
-    target_department: invite.target_department,
-    target_tier: invite.target_tier,
-    expires_at: invite.expires_at,
-  });
+interface InviteRecord {
+  invitation_id: string;
+  email: string;
+  full_name: string;
+  target_role: RoleTier;
+  target_department: DepartmentCode;
+  target_tier: AuthorityTier;
+  status: string;
+  expires_at: string;
 }
 
-export async function POST(request: NextRequest) {
-  try {
-    const { token, password } = await request.json();
+interface CorporateRow {
+  id: string;
+  auth_user_id?: string | null;
+  email: string;
+  full_name: string;
+  role: RoleTier;
+  department: DepartmentCode;
+  authority_tier: number;
+  account_status: string;
+}
 
-    if (!token || !password) {
-      return NextResponse.json(
-        { error: 'Token ve yeni şifre alanları zorunludur.' },
-        { status: 400 }
-      );
-    }
+function bilingualError(en: string, tr: string, status: number) {
+  return NextResponse.json(
+    {
+      error: `${en} / ${tr}`,
+      error_en: en,
+      error_tr: tr,
+    },
+    { status }
+  );
+}
 
-    if (password.length < 6) {
-      return NextResponse.json(
-        { error: 'Şifre en az 6 karakter uzunluğunda olmalıdır.' },
-        { status: 400 }
-      );
-    }
+async function resolveAuthUserByEmail(email: string): Promise<User | null> {
+  const cleanEmail = email.trim().toLowerCase();
+  const { data: profile } = await supabaseAdmin
+    .from('corporate_users')
+    .select('auth_user_id')
+    .ilike('email', cleanEmail)
+    .maybeSingle();
 
-    const tokenHash = crypto.createHash('sha256').update(token.trim()).digest('hex');
+  if (profile?.auth_user_id) {
+    const { data } = await supabaseAdmin.auth.admin.getUserById(
+      String(profile.auth_user_id)
+    );
+    if (data?.user) return data.user;
+  }
 
-    const { data: invite, error: fetchError } = await supabaseAdmin
+  const { data: listData } = await supabaseAdmin.auth.admin.listUsers({
+    page: 1,
+    perPage: 1000,
+  });
+  return (
+    listData?.users.find(
+      (u) => u.email?.trim().toLowerCase() === cleanEmail
+    ) || null
+  );
+}
+
+async function findPendingCorporateAndInvite(email: string): Promise<{
+  corporateRow: CorporateRow | null;
+  inviteRow: InviteRecord | null;
+}> {
+  const cleanEmail = email.trim().toLowerCase();
+  const [{ data: corpData }, { data: invData }] = await Promise.all([
+    supabaseAdmin
+      .from('corporate_users')
+      .select(
+        'id, auth_user_id, email, full_name, role, department, authority_tier, account_status'
+      )
+      .ilike('email', cleanEmail)
+      .maybeSingle(),
+    supabaseAdmin
+      .from('user_invitations')
+      .select('*')
+      .ilike('email', cleanEmail)
+      .eq('status', 'PENDING')
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+  ]);
+
+  return {
+    corporateRow: (corpData as CorporateRow | null) || null,
+    inviteRow: (invData as InviteRecord | null) || null,
+  };
+}
+
+export async function GET(request: NextRequest) {
+  const token = request.nextUrl.searchParams.get('token')?.trim() || '';
+  const code = request.nextUrl.searchParams.get('code')?.trim() || '';
+  const tokenHashParam =
+    request.nextUrl.searchParams.get('token_hash')?.trim() || '';
+  const typeParam = (request.nextUrl.searchParams.get('type')?.trim() ||
+    'invite') as EmailOtpType;
+  const isInviteHashMode =
+    request.nextUrl.searchParams.get('invite_hash')?.trim() === '1';
+
+  // Mode 1: Direct copy-link token in user_invitations
+  if (token) {
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+
+    const { data: invite, error } = await supabaseAdmin
       .from('user_invitations')
       .select('*')
       .eq('token_hash', tokenHash)
       .maybeSingle();
 
-    if (fetchError || !invite) {
-      return NextResponse.json({ error: 'Geçersiz veya bulunamayan davet bağlantısı.' }, { status: 404 });
+    if (error || !invite) {
+      return bilingualError(
+        'Invitation link not found or invalid.',
+        'Davet bağlantısı bulunamadı veya geçersiz.',
+        404
+      );
     }
 
     if (invite.status !== 'PENDING') {
-      return NextResponse.json(
-        { error: 'Bu davet aktif değil (kullanılmış veya iptal edilmiş).' },
-        { status: 410 }
+      return invite.status === 'ACCEPTED'
+        ? bilingualError(
+            'This invitation has already been accepted and activated.',
+            'Bu davet zaten kabul edilmiş ve hesap aktifleştirilmiştir.',
+            410
+          )
+        : bilingualError(
+            'This invitation has been revoked by an administrator.',
+            'Bu davet yöneticiniz tarafından iptal edilmiştir.',
+            410
+          );
+    }
+
+    if (new Date() > new Date(invite.expires_at)) {
+      await supabaseAdmin
+        .from('user_invitations')
+        .update({ status: 'EXPIRED' })
+        .eq('invitation_id', invite.invitation_id);
+
+      return bilingualError(
+        'This invitation has expired (48-hour limit). Please request a new invite.',
+        'Bu davetin 48 saatlik geçerlilik süresi dolmuştur. Lütfen yöneticinizden yeni davet isteyiniz.',
+        410
       );
     }
 
-    const now = new Date();
-    if (now > new Date(invite.expires_at)) {
-      return NextResponse.json(
-        { error: 'Davetin geçerlilik süresi (48 saat) dolmuştur.' },
-        { status: 410 }
-      );
-    }
-
-    // 1. Create or update user in Supabase Auth
-    let authUserId: string;
-
-    const { data: authCreated, error: authCreateError } = await supabaseAdmin.auth.admin.createUser({
+    return NextResponse.json({
+      valid: true,
+      mode: 'token',
       email: invite.email,
-      password: password,
-      email_confirm: true,
-      user_metadata: {
-        full_name: invite.full_name,
-        role: invite.target_role,
-        department: invite.target_department,
-      },
+      full_name: invite.full_name,
+      target_role: invite.target_role,
+      target_department: invite.target_department,
+      target_tier: invite.target_tier,
+      expires_at: invite.expires_at,
     });
+  }
 
-    if (authCreateError) {
-      // If user already exists in auth.users, update their password and confirm email
-      const { data: listData } = await supabaseAdmin.auth.admin.listUsers();
-      const existingAuthUser = listData?.users.find((u) => u.email?.toLowerCase() === invite.email.toLowerCase());
+  // Mode 2: Explicit Supabase Auth invite callback (PKCE code, OTP token_hash, or explicit Bearer invite_hash)
+  // NEVER resolve an invitee from a pre-existing Admin session cookie.
+  const authHeader = request.headers.get('authorization') || '';
+  const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+    ? authHeader.slice(7).trim()
+    : '';
+
+  if (!code && !tokenHashParam && !(isInviteHashMode && bearerToken)) {
+    return bilingualError(
+      'Invitation token is missing or invalid.',
+      'Davet belirteci (token) eksik veya geçersiz.',
+      400
+    );
+  }
+
+  const { supabase, applyCookies } = createSupabaseRouteClient(request);
+  let authUser: User | null = null;
+
+  if (code) {
+    const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+    if (!error && data.user) {
+      authUser = data.user;
+    }
+  } else if (tokenHashParam) {
+    const { data, error } = await supabase.auth.verifyOtp({
+      token_hash: tokenHashParam,
+      type: typeParam,
+    });
+    if (!error && data.user) {
+      authUser = data.user;
+    }
+  } else if (isInviteHashMode && bearerToken) {
+    const { data, error } = await supabaseAdmin.auth.getUser(bearerToken);
+    if (!error && data.user) {
+      authUser = data.user;
+    }
+  }
+
+  if (!authUser || !authUser.email) {
+    return bilingualError(
+      'Invitation token is invalid or has expired.',
+      'Davet belirteci (token) geçersiz veya süresi dolmuş.',
+      400
+    );
+  }
+
+  const cleanEmail = authUser.email.trim().toLowerCase();
+  const { corporateRow, inviteRow } =
+    await findPendingCorporateAndInvite(cleanEmail);
+
+  if (corporateRow?.account_status === 'SUSPENDED') {
+    const res = bilingualError(
+      'This invitation or account has been revoked by an administrator.',
+      'Bu davet veya hesap yöneticiniz tarafından iptal edilmiştir.',
+      410
+    );
+    return applyCookies(res);
+  }
+
+  if (corporateRow?.account_status === 'ACTIVE' && !inviteRow) {
+    const res = bilingualError(
+      'This invitation has already been accepted and activated.',
+      'Bu davet zaten kabul edilmiş ve hesap aktifleştirilmiştir.',
+      410
+    );
+    return applyCookies(res);
+  }
+
+  if (inviteRow && new Date() > new Date(inviteRow.expires_at)) {
+    await supabaseAdmin
+      .from('user_invitations')
+      .update({ status: 'EXPIRED' })
+      .eq('invitation_id', inviteRow.invitation_id);
+    const res = bilingualError(
+      'This invitation has expired (48-hour limit). Please request a new invite.',
+      'Bu davetin 48 saatlik geçerlilik süresi dolmuştur. Lütfen yöneticinizden yeni davet isteyiniz.',
+      410
+    );
+    return applyCookies(res);
+  }
+
+  const meta = authUser.user_metadata || {};
+  const targetRole = (inviteRow?.target_role ||
+    corporateRow?.role ||
+    (meta.role as RoleTier | undefined) ||
+    'TECH_OFFICE_USER') as RoleTier;
+  const roleMeta = ROLE_METADATA[targetRole];
+  const targetDepartment =
+    inviteRow?.target_department ||
+    corporateRow?.department ||
+    (meta.department as DepartmentCode | undefined) ||
+    roleMeta.department;
+  const targetTier = (inviteRow?.target_tier ??
+    corporateRow?.authority_tier ??
+    roleMeta.tier) as AuthorityTier;
+  const fullName =
+    inviteRow?.full_name ||
+    corporateRow?.full_name ||
+    String(meta.full_name || cleanEmail);
+  const expiresAt =
+    inviteRow?.expires_at ||
+    new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000).toISOString();
+
+  const res = NextResponse.json({
+    valid: true,
+    mode: 'supabase',
+    email: cleanEmail,
+    full_name: fullName,
+    target_role: targetRole,
+    target_department: targetDepartment,
+    target_tier: targetTier,
+    expires_at: expiresAt,
+  });
+  return applyCookies(res);
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    const body = (await request.json()) as {
+      token?: string;
+      password?: string;
+      access_token?: string;
+      refresh_token?: string;
+    };
+
+    const rawToken = typeof body.token === 'string' ? body.token.trim() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+
+    if (!password) {
+      return bilingualError(
+        'New password is required.',
+        'Yeni parola alanı zorunludur.',
+        400
+      );
+    }
+
+    if (password.length < 8) {
+      return bilingualError(
+        'Password must be at least 8 characters long.',
+        'Parola en az 8 karakter uzunluğunda olmalıdır.',
+        400
+      );
+    }
+
+    const { supabase, applyCookies } = createSupabaseRouteClient(request);
+
+    let email = '';
+    let fullName = '';
+    let targetRole: RoleTier = 'TECH_OFFICE_USER';
+    let targetDepartment: DepartmentCode = 'TECH_OFFICE';
+    let targetTier: AuthorityTier = 3;
+    let authUserId = '';
+    let invitationId: string | null = null;
+
+    if (rawToken) {
+      // Mode 1: Direct ?token= invite activation
+      const tokenHash = crypto
+        .createHash('sha256')
+        .update(rawToken)
+        .digest('hex');
+
+      const { data: invite, error: fetchError } = await supabaseAdmin
+        .from('user_invitations')
+        .select('*')
+        .eq('token_hash', tokenHash)
+        .maybeSingle();
+
+      if (fetchError || !invite) {
+        return bilingualError(
+          'Invalid or missing invitation link.',
+          'Geçersiz veya bulunamayan davet bağlantısı.',
+          404
+        );
+      }
+
+      if (invite.status !== 'PENDING') {
+        return bilingualError(
+          'This invitation is no longer active (already accepted or revoked).',
+          'Bu davet aktif değil (kullanılmış veya iptal edilmiş).',
+          410
+        );
+      }
+
+      if (new Date() > new Date(invite.expires_at)) {
+        await supabaseAdmin
+          .from('user_invitations')
+          .update({ status: 'EXPIRED' })
+          .eq('invitation_id', invite.invitation_id);
+        return bilingualError(
+          'Invitation validity window (48 hours) has expired.',
+          'Davetin geçerlilik süresi (48 saat) dolmuştur.',
+          410
+        );
+      }
+
+      email = String(invite.email).trim().toLowerCase();
+      fullName = String(invite.full_name).trim();
+      targetRole = invite.target_role as RoleTier;
+      targetDepartment = invite.target_department as DepartmentCode;
+      targetTier = Number(invite.target_tier) as AuthorityTier;
+      invitationId = invite.invitation_id;
+
+      if (targetRole === 'SYSTEM_ADMIN' || targetTier === 0) {
+        return bilingualError(
+          'Forbidden: Tier 0 accounts cannot be created via invitations.',
+          'Yetkisiz işlem: Davet yoluyla Tier 0 hesabı oluşturulamaz.',
+          403
+        );
+      }
+
+      const existingAuthUser = await resolveAuthUserByEmail(email);
+      const userMetadata = {
+        full_name: fullName,
+        role: targetRole,
+        department: targetDepartment,
+        authority_tier: targetTier,
+      };
 
       if (existingAuthUser) {
         authUserId = existingAuthUser.id;
-        await supabaseAdmin.auth.admin.updateUserById(authUserId, {
-          password: password,
-          email_confirm: true,
-          user_metadata: {
-            full_name: invite.full_name,
-            role: invite.target_role,
-            department: invite.target_department,
-          },
-        });
+        const { error: updateErr } =
+          await supabaseAdmin.auth.admin.updateUserById(authUserId, {
+            password,
+            email_confirm: true,
+            user_metadata: userMetadata,
+          });
+        if (updateErr) {
+          return bilingualError(
+            `Failed to update Auth account: ${updateErr.message}`,
+            `Auth hesabı güncellenemedi: ${updateErr.message}`,
+            500
+          );
+        }
       } else {
-        return NextResponse.json(
-          { error: 'Auth hesabı oluşturulamadı: ' + authCreateError.message },
-          { status: 500 }
-        );
+        const { data: created, error: createErr } =
+          await supabaseAdmin.auth.admin.createUser({
+            email,
+            password,
+            email_confirm: true,
+            user_metadata: userMetadata,
+          });
+        if (createErr || !created.user) {
+          return bilingualError(
+            `Failed to create Auth account: ${createErr?.message || 'Unknown error'}`,
+            `Auth hesabı oluşturulamadı: ${createErr?.message || 'Bilinmeyen hata'}`,
+            500
+          );
+        }
+        authUserId = created.user.id;
       }
     } else {
-      authUserId = authCreated.user.id;
+      // Mode 2: Explicit Supabase Auth invite callback
+      let user: User | null = null;
+      if (body.access_token) {
+        const { data, error } = await supabaseAdmin.auth.getUser(
+          body.access_token
+        );
+        if (!error && data.user) {
+          user = data.user;
+        }
+      } else {
+        const { data, error } = await supabase.auth.getUser();
+        if (!error && data.user) {
+          user = data.user;
+        }
+      }
+
+      if (!user || !user.email) {
+        return bilingualError(
+          'No valid invitation session found. Please reopen your invite link.',
+          'Geçerli davet oturumu bulunamadı. Lütfen davet bağlantısını yeniden açın.',
+          401
+        );
+      }
+
+      email = user.email.trim().toLowerCase();
+      authUserId = user.id;
+
+      const { corporateRow, inviteRow } =
+        await findPendingCorporateAndInvite(email);
+
+      if (corporateRow?.account_status === 'SUSPENDED') {
+        return bilingualError(
+          'This invitation or account has been suspended.',
+          'Bu davet veya hesap askıya alınmıştır.',
+          403
+        );
+      }
+
+      if (corporateRow?.account_status === 'ACTIVE' && !inviteRow) {
+        return bilingualError(
+          'Account is already active. Please sign in normally.',
+          'Hesap zaten aktif. Lütfen normal giriş sayfasından oturum açın.',
+          410
+        );
+      }
+
+      if (inviteRow && new Date() > new Date(inviteRow.expires_at)) {
+        await supabaseAdmin
+          .from('user_invitations')
+          .update({ status: 'EXPIRED' })
+          .eq('invitation_id', inviteRow.invitation_id);
+        return bilingualError(
+          'Invitation validity window (48 hours) has expired.',
+          'Davetin geçerlilik süresi (48 saat) dolmuştur.',
+          410
+        );
+      }
+
+      const meta = user.user_metadata || {};
+      targetRole = (inviteRow?.target_role ||
+        corporateRow?.role ||
+        (meta.role as RoleTier | undefined) ||
+        'TECH_OFFICE_USER') as RoleTier;
+      const roleMeta = ROLE_METADATA[targetRole];
+      targetDepartment =
+        inviteRow?.target_department ||
+        corporateRow?.department ||
+        (meta.department as DepartmentCode | undefined) ||
+        roleMeta.department;
+      targetTier = Number(
+        inviteRow?.target_tier ?? corporateRow?.authority_tier ?? roleMeta.tier
+      ) as AuthorityTier;
+      fullName =
+        inviteRow?.full_name ||
+        corporateRow?.full_name ||
+        String(meta.full_name || email);
+      invitationId = inviteRow?.invitation_id || null;
+
+      if (targetRole === 'SYSTEM_ADMIN' || targetTier === 0) {
+        return bilingualError(
+          'Forbidden: Tier 0 accounts cannot be activated via invitations.',
+          'Yetkisiz işlem: Davet yoluyla Tier 0 hesabı aktifleştirilemez.',
+          403
+        );
+      }
+
+      const { error: pwdErr } = await supabaseAdmin.auth.admin.updateUserById(
+        authUserId,
+        {
+          password,
+          email_confirm: true,
+          user_metadata: {
+            full_name: fullName,
+            role: targetRole,
+            department: targetDepartment,
+            authority_tier: targetTier,
+          },
+        }
+      );
+
+      if (pwdErr) {
+        return bilingualError(
+          `Failed to save password: ${pwdErr.message}`,
+          `Parola kaydedilemedi: ${pwdErr.message}`,
+          500
+        );
+      }
     }
 
-    // 2. Activate or upsert public.corporate_users profile
-    const { error: profileError } = await supabaseAdmin
+    const nowIso = new Date().toISOString();
+
+    // Activate corporate_users profile bound to auth_user_id
+    const { data: activatedProfile, error: profileError } = await supabaseAdmin
       .from('corporate_users')
       .upsert(
         [
           {
-            email: invite.email,
-            full_name: invite.full_name,
-            role: invite.target_role,
-            department: invite.target_department,
-            authority_tier: invite.target_tier,
+            email,
+            full_name: fullName,
+            role: targetRole,
+            department: targetDepartment,
+            authority_tier: targetTier,
             auth_user_id: authUserId,
             account_status: 'ACTIVE',
-            last_login_at: new Date().toISOString(),
+            last_login_at: nowIso,
+            updated_at: nowIso,
           },
         ],
         { onConflict: 'email' }
-      );
+      )
+      .select('id')
+      .maybeSingle();
 
     if (profileError) {
-      // Fallback update
-      await supabaseAdmin
-        .from('corporate_users')
-        .update({
-          auth_user_id: authUserId,
-          account_status: 'ACTIVE',
-          role: invite.target_role,
-          department: invite.target_department,
-          authority_tier: invite.target_tier,
-          last_login_at: new Date().toISOString(),
-        })
-        .eq('email', invite.email);
+      return bilingualError(
+        `Failed to activate corporate profile: ${profileError.message}`,
+        `Kullanıcı profili aktifleştirilemedi: ${profileError.message}`,
+        500
+      );
     }
 
-    // 3. Mark Invitation ACCEPTED
+    // Mark ALL matching PENDING rows in user_invitations as ACCEPTED (invitation_id + case-insensitive email)
     await supabaseAdmin
       .from('user_invitations')
-      .update({
-        status: 'ACCEPTED',
-        accepted_at: new Date().toISOString(),
-      })
-      .eq('invitation_id', invite.invitation_id);
+      .update({ status: 'ACCEPTED', accepted_at: nowIso })
+      .ilike('email', email)
+      .eq('status', 'PENDING');
 
-    return NextResponse.json({
-      success: true,
-      message: 'Hesabınız başarıyla aktifleştirildi. Şimdi giriş yapabilirsiniz.',
-      email: invite.email,
-      role: invite.target_role,
+    if (invitationId) {
+      await supabaseAdmin
+        .from('user_invitations')
+        .update({ status: 'ACCEPTED', accepted_at: nowIso })
+        .eq('invitation_id', invitationId);
+    }
+
+    // Sign in via @supabase/ssr so the invitee receives a clean 48h session
+    const { error: signInErr } = await supabase.auth.signInWithPassword({
+      email,
+      password,
     });
+
+    await writeAuthAuditLog({
+      actorUserId: (activatedProfile?.id as string | undefined) || null,
+      actorEmail: email,
+      eventType: 'INVITE_ACCEPTED',
+      authMethod: 'INVITE',
+      targetRef: authUserId,
+      request,
+      metadata: {
+        invitation_id: invitationId,
+        role: targetRole,
+        department: targetDepartment,
+        authority_tier: targetTier,
+      },
+    });
+
+    const response = NextResponse.json({
+      success: true,
+      authenticated: !signInErr,
+      email,
+      role: targetRole,
+      message:
+        'Your account has been activated. / Hesabınız başarıyla aktifleştirildi.',
+      message_en: 'Your account has been activated.',
+      message_tr: 'Hesabınız başarıyla aktifleştirildi.',
+    });
+
+    applyCookies(response);
+    if (!signInErr) {
+      setSessionStartCookie(response);
+    }
+    return response;
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: message }, { status: 500 });

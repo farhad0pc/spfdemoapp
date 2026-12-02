@@ -266,10 +266,15 @@ export function canEditUserDetails(
 
 /**
  * Checks if the caller role is authorized to invite/delegate the target role.
+ * Strictly forbids inviting or creating additional Tier 0 (SYSTEM_ADMIN) accounts.
  */
 export function canInviteRole(actorRole: RoleTier, targetRole: RoleTier): boolean {
+  if (targetRole === 'SYSTEM_ADMIN') {
+    return false;
+  }
+
   if (actorRole === 'SYSTEM_ADMIN') {
-    return true; // God-tier root can invite any role
+    return true; // Protected root can invite any non-Tier-0 role (Tiers 1-4)
   }
 
   const actor = ROLE_METADATA[actorRole];
