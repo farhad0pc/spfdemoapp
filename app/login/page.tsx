@@ -329,7 +329,7 @@ export default function LoginPage() {
       const { error } = await supabase.auth.resetPasswordForEmail(
         forgotEmail.trim().toLowerCase(),
         {
-          redirectTo: `${window.location.origin}/login`,
+          redirectTo: `${window.location.origin}/auth/accept-invite?type=recovery`,
         }
       );
 
@@ -338,8 +338,8 @@ export default function LoginPage() {
       } else {
         setForgotMessage(
           lang === 'tr'
-            ? 'Şifre sıfırlama talimatları e-posta adresinize gönderildi.'
-            : 'Password reset instructions have been sent to your email.'
+            ? 'Şifre sıfırlama bağlantısı e-posta adresinize gönderildi. Lütfen gelen kutunuzu kontrol ediniz.'
+            : 'Password reset link has been sent to your email. Please check your inbox.'
         );
       }
     } catch (err: unknown) {

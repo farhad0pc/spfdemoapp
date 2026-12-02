@@ -81,6 +81,7 @@ function UserDetailDrawerContent({
   const [generatedRecoveryLink, setGeneratedRecoveryLink] = useState<
     string | null
   >(null);
+  const [copiedRecoveryLink, setCopiedRecoveryLink] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -100,10 +101,11 @@ function UserDetailDrawerContent({
   const isPendingInvite =
     user.account_status === 'PENDING_INVITE' ||
     user.account_status === 'INVITED';
+  const hasMissingAuthIdentity = !user.auth_user_id;
   const canAdminActivate =
     (currentRole === 'SYSTEM_ADMIN' || currentRole === 'EXECUTIVE') &&
     !isRootTarget &&
-    isPendingInvite;
+    (isPendingInvite || hasMissingAuthIdentity);
   const canAdminResetPassword =
     currentRole === 'SYSTEM_ADMIN' ||
     (currentRole === 'EXECUTIVE' && !isRootTarget && (meta?.tier ?? 4) >= 2);
@@ -355,6 +357,7 @@ function UserDetailDrawerContent({
     setAdminBusy(true);
     setFeedback(null);
     setGeneratedRecoveryLink(null);
+    setCopiedRecoveryLink(false);
 
     try {
       const res = await fetch('/api/auth/admin-reset-password', {
@@ -845,13 +848,13 @@ function UserDetailDrawerContent({
                   <div className="min-w-0">
                     <span className="text-xs font-bold text-amber-900 dark:text-amber-200 block">
                       {lang === 'tr'
-                        ? 'Bekleyen Daveti Aktifleştir'
-                        : 'Activate Pending Invitation'}
+                        ? 'Hesap Aktivasyonu & Auth Sağlama'
+                        : 'Account Activation & Auth Provisioning'}
                     </span>
                     <span className="text-[11px] font-light text-amber-800 dark:text-amber-300">
                       {lang === 'tr'
-                        ? 'Kullanıcı adına hesabı AKTİF duruma getirir.'
-                        : 'Activates account to ACTIVE on behalf of user.'}
+                        ? 'Auth kimliği bağlar ve hesabı AKTİF duruma getirir.'
+                        : 'Provisions Auth identity and activates account to ACTIVE.'}
                     </span>
                   </div>
                   <button
@@ -860,7 +863,9 @@ function UserDetailDrawerContent({
                     onClick={handleAdminActivateUser}
                     className="h-10 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
                   >
-                    {lang === 'tr' ? 'Hesabı Aktifleştir' : 'Activate Account'}
+                    {lang === 'tr'
+                      ? 'Hesabı Aktifleştir'
+                      : 'Activate & Provision Account'}
                   </button>
                 </div>
               )}
@@ -886,8 +891,33 @@ function UserDetailDrawerContent({
                   </div>
 
                   {generatedRecoveryLink && (
-                    <div className="p-2.5 rounded-xl bg-white dark:bg-slate-950 border border-blue-200 dark:border-blue-900 text-[10px] font-mono text-slate-600 dark:text-slate-300 break-all">
-                      {generatedRecoveryLink}
+                    <div className="p-2.5 rounded-xl bg-white dark:bg-slate-950 border border-blue-200 dark:border-blue-900 space-y-2">
+                      <div className="text-[10px] font-mono text-slate-600 dark:text-slate-300 break-all">
+                        {generatedRecoveryLink}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(
+                              generatedRecoveryLink
+                            );
+                            setCopiedRecoveryLink(true);
+                            setTimeout(() => setCopiedRecoveryLink(false), 2000);
+                          } catch {
+                            // Ignore clipboard denial
+                          }
+                        }}
+                        className="h-10 w-full px-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition-colors cursor-pointer"
+                      >
+                        {copiedRecoveryLink
+                          ? lang === 'tr'
+                            ? '✓ Bağlantı Kopyalandı'
+                            : '✓ Link Copied'
+                          : lang === 'tr'
+                          ? 'Bağlantıyı Kopyala'
+                          : 'Copy Link'}
+                      </button>
                     </div>
                   )}
 

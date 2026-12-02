@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { getSessionFromRequest, writeAuthAuditLog } from '@/lib/authSession';
@@ -151,6 +152,14 @@ export async function POST(request: NextRequest) {
     };
 
     let authUserId = corpRow?.auth_user_id || '';
+    if (authUserId) {
+      const { data: authLookup, error: lookupErr } =
+        await supabaseAdmin.auth.admin.getUserById(authUserId);
+      if (lookupErr || !authLookup?.user) {
+        authUserId = '';
+      }
+    }
+
     if (!authUserId) {
       const { data: listData } = await supabaseAdmin.auth.admin.listUsers({
         page: 1,
@@ -181,6 +190,7 @@ export async function POST(request: NextRequest) {
       const { data: createdAuth, error: createAuthErr } =
         await supabaseAdmin.auth.admin.createUser({
           email: cleanEmail,
+          password: `${crypto.randomUUID()}Aa1!`,
           email_confirm: true,
           user_metadata: userMetadata,
         });

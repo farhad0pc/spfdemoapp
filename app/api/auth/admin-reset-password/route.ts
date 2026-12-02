@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { getSessionFromRequest, writeAuthAuditLog } from '@/lib/authSession';
@@ -112,7 +113,10 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    if (targetIsRoot && (session.authorityTier !== 0 || !session.isProtectedRoot)) {
+    if (
+      targetIsRoot &&
+      (session.authorityTier !== 0 || !session.isProtectedRoot)
+    ) {
       return bilingualError(
         'Forbidden (403): Only Protected Tier 0 Root may reset the root account password.',
         'Yetkisiz işlem (403): Root hesabının parolasını yalnızca Korumalı Tier 0 Root sıfırlayabilir.',
@@ -121,8 +125,21 @@ export async function POST(request: NextRequest) {
     }
 
     const cleanEmail = targetUser.email.trim().toLowerCase();
-    let authUserId = targetUser.auth_user_id || '';
+    let authUserId = targetUser.auth_user_id
+      ? String(targetUser.auth_user_id)
+      : '';
+    let freshlyCreatedWithTempPassword = false;
 
+    // 1. Verify existing auth_user_id actually exists in auth.users
+    if (authUserId) {
+      const { data: authLookup, error: lookupErr } =
+        await supabaseAdmin.auth.admin.getUserById(authUserId);
+      if (lookupErr || !authLookup?.user) {
+        authUserId = '';
+      }
+    }
+
+    // 2. If missing/unlinked, look up by email in auth.users
     if (!authUserId) {
       const { data: listData } = await supabaseAdmin.auth.admin.listUsers({
         page: 1,
@@ -133,19 +150,50 @@ export async function POST(request: NextRequest) {
       );
       if (existingAuth) {
         authUserId = existingAuth.id;
-        await supabaseAdmin
-          .from('corporate_users')
-          .update({ auth_user_id: authUserId })
-          .eq('id', targetUser.id);
       }
     }
 
+    // 3. If still absent in auth.users, auto-provision it transparently
     if (!authUserId) {
-      return bilingualError(
-        'User does not have a provisioned Auth identity yet. Activate or resend invite first.',
-        'Kullanıcının henüz Auth kimliği oluşturulmamış. Önce hesabı aktifleştirin veya daveti yenileyin.',
-        404
-      );
+      const initialPassword =
+        mode === 'temp_password' && tempPassword
+          ? tempPassword
+          : `${crypto.randomUUID()}Aa1!`;
+
+      const { data: createdAuth, error: createErr } =
+        await supabaseAdmin.auth.admin.createUser({
+          email: cleanEmail,
+          password: initialPassword,
+          email_confirm: true,
+          user_metadata: {
+            full_name: targetUser.full_name,
+            role: targetUser.role,
+            department: targetUser.department,
+            authority_tier: targetTier,
+          },
+        });
+
+      if (createErr || !createdAuth.user) {
+        return bilingualError(
+          `Failed to auto-provision Auth identity: ${createErr?.message || 'Unknown error'}`,
+          `Auth kimliği otomatik oluşturulamadı: ${createErr?.message || 'Bilinmeyen hata'}`,
+          500
+        );
+      }
+
+      authUserId = createdAuth.user.id;
+      freshlyCreatedWithTempPassword = mode === 'temp_password';
+    }
+
+    // Persist linked auth_user_id back to public.corporate_users if unlinked/changed
+    if (targetUser.auth_user_id !== authUserId) {
+      await supabaseAdmin
+        .from('corporate_users')
+        .update({
+          auth_user_id: authUserId,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', targetUser.id);
     }
 
     let actionLink: string | null = null;
@@ -157,7 +205,7 @@ export async function POST(request: NextRequest) {
           type: 'recovery',
           email: cleanEmail,
           options: {
-            redirectTo: `${baseUrl}/login`,
+            redirectTo: `${baseUrl}/auth/accept-invite?type=recovery`,
           },
         });
 
@@ -170,7 +218,7 @@ export async function POST(request: NextRequest) {
       }
 
       actionLink = linkData?.properties?.action_link || null;
-    } else {
+    } else if (!freshlyCreatedWithTempPassword) {
       const { error: pwdErr } = await supabaseAdmin.auth.admin.updateUserById(
         authUserId,
         {
@@ -200,6 +248,7 @@ export async function POST(request: NextRequest) {
         mode,
         target_user_id: targetUser.id,
         target_email: cleanEmail,
+        auth_user_id: authUserId,
       },
     });
 
@@ -207,6 +256,7 @@ export async function POST(request: NextRequest) {
       success: true,
       mode,
       action_link: actionLink,
+      auth_user_id: authUserId,
       message:
         mode === 'recovery_link'
           ? 'Recovery link generated. / Parola sıfırlama bağlantısı oluşturuldu.'

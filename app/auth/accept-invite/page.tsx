@@ -10,7 +10,7 @@ import { RoleTier, DepartmentCode, AuthorityTier } from '@/types/requisition';
 
 interface InviteMeta {
   valid: boolean;
-  mode: 'token' | 'supabase';
+  mode: 'token' | 'supabase' | 'recovery';
   email: string;
   full_name: string;
   target_role: RoleTier;
@@ -28,9 +28,13 @@ function AcceptInviteContent() {
   const code = searchParams.get('code')?.trim() || '';
   const tokenHash = searchParams.get('token_hash')?.trim() || '';
   const otpType = searchParams.get('type')?.trim() || 'invite';
+  const recoveryParam = searchParams.get('recovery')?.trim() === '1';
 
   const [loading, setLoading] = useState<boolean>(true);
   const [inviteMeta, setInviteMeta] = useState<InviteMeta | null>(null);
+  const [isRecoveryMode, setIsRecoveryMode] = useState<boolean>(
+    otpType === 'recovery' || recoveryParam
+  );
   const [hashTokens, setHashTokens] = useState<{
     access_token: string;
     refresh_token: string;
@@ -43,20 +47,41 @@ function AcceptInviteContent() {
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   const t = {
-    verifying:
-      lang === 'tr'
-        ? 'Davet bağlantısı doğrulanıyor...'
-        : 'Verifying invitation link...',
-    heading:
-      lang === 'tr'
-        ? 'HESAP AKTİVASYONU & PAROLA BELİRLEME'
-        : 'ACCOUNT ACTIVATION & PASSWORD SETUP',
-    sub:
-      lang === 'tr'
-        ? 'Caesar Satın Alma & Operasyon Platformu • 2D RBAC Katılım'
-        : 'Caesar Operations & Purchasing Platform • 2D RBAC Onboarding',
-    invitedUser: lang === 'tr' ? 'Davet Edilen Kullanıcı' : 'Invited Personnel',
-    verifiedBadge: lang === 'tr' ? 'DOĞRULANDI' : 'VERIFIED',
+    verifying: isRecoveryMode
+      ? lang === 'tr'
+        ? 'Parola sıfırlama bağlantısı doğrulanıyor...'
+        : 'Verifying password reset link...'
+      : lang === 'tr'
+      ? 'Davet bağlantısı doğrulanıyor...'
+      : 'Verifying invitation link...',
+    heading: isRecoveryMode
+      ? lang === 'tr'
+        ? 'PAROLA SIFIRLAMA & YENİ ŞİFRE BELİRLEME'
+        : 'PASSWORD RECOVERY & RESET'
+      : lang === 'tr'
+      ? 'HESAP AKTİVASYONU & PAROLA BELİRLEME'
+      : 'ACCOUNT ACTIVATION & PASSWORD SETUP',
+    sub: isRecoveryMode
+      ? lang === 'tr'
+        ? 'Caesar Central Hub • Güvenli Parola Yenileme'
+        : 'Caesar Central Hub • Secure Password Recovery'
+      : lang === 'tr'
+      ? 'Caesar Satın Alma & Operasyon Platformu • 2D RBAC Katılım'
+      : 'Caesar Operations & Purchasing Platform • 2D RBAC Onboarding',
+    invitedUser: isRecoveryMode
+      ? lang === 'tr'
+        ? 'Hesap Sahibi'
+        : 'Account Holder'
+      : lang === 'tr'
+      ? 'Davet Edilen Kullanıcı'
+      : 'Invited Personnel',
+    verifiedBadge: isRecoveryMode
+      ? lang === 'tr'
+        ? 'GÜVENLİ SIFIRLAMA'
+        : 'VERIFIED RECOVERY'
+      : lang === 'tr'
+      ? 'DOĞRULANDI'
+      : 'VERIFIED',
     assignedRole: lang === 'tr' ? 'Atanan Rol' : 'Assigned Role',
     deptTier: lang === 'tr' ? 'Departman / Kademe' : 'Department / Tier',
     newPasswordLbl:
@@ -67,18 +92,29 @@ function AcceptInviteContent() {
       lang === 'tr' ? 'Parolayı Yeniden Girin *' : 'Confirm Password *',
     confirmPasswordPh:
       lang === 'tr' ? 'Parolayı onaylayın' : 'Re-enter password',
-    submitIdle:
-      lang === 'tr'
-        ? 'Parolayı Kaydet & Hesabı Aç'
-        : 'Save Password & Activate Account',
-    submitBusy:
-      lang === 'tr' ? 'Hesap Aktifleştiriliyor...' : 'Activating Account...',
+    submitIdle: isRecoveryMode
+      ? lang === 'tr'
+        ? 'Yeni Parolayı Kaydet & Giriş Yap'
+        : 'Save New Password & Sign In'
+      : lang === 'tr'
+      ? 'Parolayı Kaydet & Hesabı Aç'
+      : 'Save Password & Activate Account',
+    submitBusy: isRecoveryMode
+      ? lang === 'tr'
+        ? 'Parola Güncelleniyor...'
+        : 'Updating Password...'
+      : lang === 'tr'
+      ? 'Hesap Aktifleştiriliyor...'
+      : 'Activating Account...',
     backToLogin:
       lang === 'tr' ? 'Giriş Sayfasına Git' : 'Go to Sign In',
-    invalidInvite:
-      lang === 'tr'
-        ? 'Davet belirteci eksik veya geçersiz.'
-        : 'Invitation token is missing or invalid.',
+    invalidInvite: isRecoveryMode
+      ? lang === 'tr'
+        ? 'Parola sıfırlama belirteci eksik veya süresi dolmuş.'
+        : 'Password reset token is missing or has expired.'
+      : lang === 'tr'
+      ? 'Davet belirteci eksik veya geçersiz.'
+      : 'Invitation token is missing or invalid.',
     pwdMinErr:
       lang === 'tr'
         ? 'Parolanız en az 8 karakter uzunluğunda olmalıdır.'
@@ -87,10 +123,13 @@ function AcceptInviteContent() {
       lang === 'tr'
         ? 'Parolalar birbiriyle eşleşmiyor.'
         : 'Passwords do not match.',
-    activatedMsg:
-      lang === 'tr'
-        ? 'Hesabınız AKTİF! Çalışma alanına yönlendiriliyorsunuz...'
-        : 'Account ACTIVE! Redirecting to workspace...',
+    activatedMsg: isRecoveryMode
+      ? lang === 'tr'
+        ? 'Parolanız güncellendi! Yönlendiriliyorsunuz...'
+        : 'Password updated! Redirecting...'
+      : lang === 'tr'
+      ? 'Hesabınız AKTİF! Çalışma alanına yönlendiriliyorsunuz...'
+      : 'Account ACTIVE! Redirecting to workspace...',
   };
 
   useEffect(() => {
@@ -100,6 +139,7 @@ function AcceptInviteContent() {
       try {
         let accessTokenFromHash = '';
         let refreshTokenFromHash = '';
+        let hashType = '';
 
         if (typeof window !== 'undefined' && window.location.hash) {
           const hashParams = new URLSearchParams(
@@ -107,11 +147,23 @@ function AcceptInviteContent() {
           );
           accessTokenFromHash = hashParams.get('access_token') || '';
           refreshTokenFromHash = hashParams.get('refresh_token') || '';
+          hashType = hashParams.get('type') || '';
+        }
+
+        const effectiveRecovery =
+          otpType === 'recovery' || recoveryParam || hashType === 'recovery';
+
+        if (!ignore && effectiveRecovery) {
+          setIsRecoveryMode(true);
         }
 
         const hasInviteCredential = Boolean(
           token || code || tokenHash || accessTokenFromHash
         );
+
+        // Isolate onboarding/recovery: clear any pre-existing Admin/User browser session
+        // before applying the token or verifying the callback.
+        await supabase.auth.signOut({ scope: 'local' });
 
         if (!hasInviteCredential) {
           if (!ignore) {
@@ -120,10 +172,6 @@ function AcceptInviteContent() {
           }
           return;
         }
-
-        // Isolate invite onboarding: clear any pre-existing Admin/User browser session
-        // before applying the invite token or verifying the invite callback.
-        await supabase.auth.signOut({ scope: 'local' });
 
         if (accessTokenFromHash && refreshTokenFromHash) {
           await supabase.auth.setSession({
@@ -145,11 +193,13 @@ function AcceptInviteContent() {
           query.set('token', token);
         } else if (code) {
           query.set('code', code);
+          if (effectiveRecovery) query.set('type', 'recovery');
         } else if (tokenHash) {
           query.set('token_hash', tokenHash);
-          query.set('type', otpType);
+          query.set('type', effectiveRecovery ? 'recovery' : otpType);
         } else if (accessTokenFromHash) {
           query.set('invite_hash', '1');
+          if (effectiveRecovery) query.set('type', 'recovery');
           headers.Authorization = `Bearer ${accessTokenFromHash}`;
         }
 
@@ -171,7 +221,11 @@ function AcceptInviteContent() {
           return;
         }
 
-        setInviteMeta(data as InviteMeta);
+        const meta = data as InviteMeta;
+        if (meta.mode === 'recovery') {
+          setIsRecoveryMode(true);
+        }
+        setInviteMeta(meta);
       } catch (err: unknown) {
         if (ignore) return;
         const msg = err instanceof Error ? err.message : String(err);
@@ -187,7 +241,7 @@ function AcceptInviteContent() {
     return () => {
       ignore = true;
     };
-  }, [token, code, tokenHash, otpType, lang, t.invalidInvite]);
+  }, [token, code, tokenHash, otpType, recoveryParam, lang, t.invalidInvite]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -215,6 +269,7 @@ function AcceptInviteContent() {
           password,
           access_token: hashTokens?.access_token,
           refresh_token: hashTokens?.refresh_token,
+          flow: isRecoveryMode ? 'recovery' : 'invite',
         }),
       });
 
@@ -226,7 +281,7 @@ function AcceptInviteContent() {
             : data.error_en || data.error;
         setErrorMessage(
           localizedErr ||
-            (lang === 'tr' ? 'Aktivasyon başarısız oldu.' : 'Activation failed.')
+            (lang === 'tr' ? 'İşlem başarısız oldu.' : 'Operation failed.')
         );
         setSubmitting(false);
         return;
@@ -234,7 +289,11 @@ function AcceptInviteContent() {
 
       setSuccessMessage(t.activatedMsg);
       setTimeout(() => {
-        router.replace(data.authenticated ? '/?activated=1' : '/login?activated=1');
+        if (isRecoveryMode) {
+          router.replace(data.authenticated ? '/' : '/login');
+        } else {
+          router.replace(data.authenticated ? '/?activated=1' : '/login?activated=1');
+        }
       }, 900);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);

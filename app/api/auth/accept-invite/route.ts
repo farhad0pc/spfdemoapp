@@ -112,6 +112,9 @@ export async function GET(request: NextRequest) {
     'invite') as EmailOtpType;
   const isInviteHashMode =
     request.nextUrl.searchParams.get('invite_hash')?.trim() === '1';
+  const isRecoveryFlow =
+    typeParam === 'recovery' ||
+    request.nextUrl.searchParams.get('recovery')?.trim() === '1';
 
   // Mode 1: Direct copy-link token in user_invitations
   if (token) {
@@ -170,7 +173,7 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  // Mode 2: Explicit Supabase Auth invite callback (PKCE code, OTP token_hash, or explicit Bearer invite_hash)
+  // Mode 2: Explicit Supabase Auth callback (invite OR password recovery)
   // NEVER resolve an invitee from a pre-existing Admin session cookie.
   const authHeader = request.headers.get('authorization') || '';
   const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
@@ -179,8 +182,8 @@ export async function GET(request: NextRequest) {
 
   if (!code && !tokenHashParam && !(isInviteHashMode && bearerToken)) {
     return bilingualError(
-      'Invitation token is missing or invalid.',
-      'Davet belirteci (token) eksik veya geçersiz.',
+      'Invitation or recovery token is missing or invalid.',
+      'Davet veya parola sıfırlama belirteci (token) eksik ya da geçersiz.',
       400
     );
   }
@@ -210,8 +213,8 @@ export async function GET(request: NextRequest) {
 
   if (!authUser || !authUser.email) {
     return bilingualError(
-      'Invitation token is invalid or has expired.',
-      'Davet belirteci (token) geçersiz veya süresi dolmuş.',
+      'Verification token is invalid or has expired.',
+      'Doğrulama belirteci (token) geçersiz veya süresi dolmuş.',
       400
     );
   }
@@ -222,14 +225,14 @@ export async function GET(request: NextRequest) {
 
   if (corporateRow?.account_status === 'SUSPENDED') {
     const res = bilingualError(
-      'This invitation or account has been revoked by an administrator.',
-      'Bu davet veya hesap yöneticiniz tarafından iptal edilmiştir.',
+      'This account has been suspended by an administrator.',
+      'Bu hesap yöneticiniz tarafından askıya alınmıştır.',
       410
     );
     return applyCookies(res);
   }
 
-  if (corporateRow?.account_status === 'ACTIVE' && !inviteRow) {
+  if (!isRecoveryFlow && corporateRow?.account_status === 'ACTIVE' && !inviteRow) {
     const res = bilingualError(
       'This invitation has already been accepted and activated.',
       'Bu davet zaten kabul edilmiş ve hesap aktifleştirilmiştir.',
@@ -238,7 +241,7 @@ export async function GET(request: NextRequest) {
     return applyCookies(res);
   }
 
-  if (inviteRow && new Date() > new Date(inviteRow.expires_at)) {
+  if (!isRecoveryFlow && inviteRow && new Date() > new Date(inviteRow.expires_at)) {
     await supabaseAdmin
       .from('user_invitations')
       .update({ status: 'EXPIRED' })
@@ -252,22 +255,22 @@ export async function GET(request: NextRequest) {
   }
 
   const meta = authUser.user_metadata || {};
-  const targetRole = (inviteRow?.target_role ||
-    corporateRow?.role ||
+  const targetRole = (corporateRow?.role ||
+    inviteRow?.target_role ||
     (meta.role as RoleTier | undefined) ||
     'TECH_OFFICE_USER') as RoleTier;
   const roleMeta = ROLE_METADATA[targetRole];
   const targetDepartment =
-    inviteRow?.target_department ||
     corporateRow?.department ||
+    inviteRow?.target_department ||
     (meta.department as DepartmentCode | undefined) ||
     roleMeta.department;
-  const targetTier = (inviteRow?.target_tier ??
-    corporateRow?.authority_tier ??
+  const targetTier = (corporateRow?.authority_tier ??
+    inviteRow?.target_tier ??
     roleMeta.tier) as AuthorityTier;
   const fullName =
-    inviteRow?.full_name ||
     corporateRow?.full_name ||
+    inviteRow?.full_name ||
     String(meta.full_name || cleanEmail);
   const expiresAt =
     inviteRow?.expires_at ||
@@ -275,7 +278,7 @@ export async function GET(request: NextRequest) {
 
   const res = NextResponse.json({
     valid: true,
-    mode: 'supabase',
+    mode: isRecoveryFlow ? 'recovery' : 'supabase',
     email: cleanEmail,
     full_name: fullName,
     target_role: targetRole,
@@ -293,10 +296,14 @@ export async function POST(request: NextRequest) {
       password?: string;
       access_token?: string;
       refresh_token?: string;
+      flow?: 'invite' | 'recovery';
+      type?: string;
     };
 
     const rawToken = typeof body.token === 'string' ? body.token.trim() : '';
     const password = typeof body.password === 'string' ? body.password : '';
+    const isRecoveryFlow =
+      !rawToken && (body.flow === 'recovery' || body.type === 'recovery');
 
     if (!password) {
       return bilingualError(
@@ -323,6 +330,7 @@ export async function POST(request: NextRequest) {
     let targetTier: AuthorityTier = 3;
     let authUserId = '';
     let invitationId: string | null = null;
+    let wasAlreadyActive = false;
 
     if (rawToken) {
       // Mode 1: Direct ?token= invite activation
@@ -421,7 +429,7 @@ export async function POST(request: NextRequest) {
         authUserId = created.user.id;
       }
     } else {
-      // Mode 2: Explicit Supabase Auth invite callback
+      // Mode 2: Explicit Supabase Auth callback (invite OR password recovery)
       let user: User | null = null;
       if (body.access_token) {
         const { data, error } = await supabaseAdmin.auth.getUser(
@@ -439,8 +447,8 @@ export async function POST(request: NextRequest) {
 
       if (!user || !user.email) {
         return bilingualError(
-          'No valid invitation session found. Please reopen your invite link.',
-          'Geçerli davet oturumu bulunamadı. Lütfen davet bağlantısını yeniden açın.',
+          'No valid invitation or recovery session found. Please reopen your link.',
+          'Geçerli davet veya parola sıfırlama oturumu bulunamadı. Lütfen bağlantıyı yeniden açın.',
           401
         );
       }
@@ -453,13 +461,15 @@ export async function POST(request: NextRequest) {
 
       if (corporateRow?.account_status === 'SUSPENDED') {
         return bilingualError(
-          'This invitation or account has been suspended.',
-          'Bu davet veya hesap askıya alınmıştır.',
+          'This account has been suspended.',
+          'Bu hesap askıya alınmıştır.',
           403
         );
       }
 
-      if (corporateRow?.account_status === 'ACTIVE' && !inviteRow) {
+      wasAlreadyActive = corporateRow?.account_status === 'ACTIVE';
+
+      if (!isRecoveryFlow && wasAlreadyActive && !inviteRow) {
         return bilingualError(
           'Account is already active. Please sign in normally.',
           'Hesap zaten aktif. Lütfen normal giriş sayfasından oturum açın.',
@@ -467,7 +477,7 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      if (inviteRow && new Date() > new Date(inviteRow.expires_at)) {
+      if (!isRecoveryFlow && inviteRow && new Date() > new Date(inviteRow.expires_at)) {
         await supabaseAdmin
           .from('user_invitations')
           .update({ status: 'EXPIRED' })
@@ -480,26 +490,26 @@ export async function POST(request: NextRequest) {
       }
 
       const meta = user.user_metadata || {};
-      targetRole = (inviteRow?.target_role ||
-        corporateRow?.role ||
+      targetRole = (corporateRow?.role ||
+        inviteRow?.target_role ||
         (meta.role as RoleTier | undefined) ||
         'TECH_OFFICE_USER') as RoleTier;
       const roleMeta = ROLE_METADATA[targetRole];
       targetDepartment =
-        inviteRow?.target_department ||
         corporateRow?.department ||
+        inviteRow?.target_department ||
         (meta.department as DepartmentCode | undefined) ||
         roleMeta.department;
       targetTier = Number(
-        inviteRow?.target_tier ?? corporateRow?.authority_tier ?? roleMeta.tier
+        corporateRow?.authority_tier ?? inviteRow?.target_tier ?? roleMeta.tier
       ) as AuthorityTier;
       fullName =
-        inviteRow?.full_name ||
         corporateRow?.full_name ||
+        inviteRow?.full_name ||
         String(meta.full_name || email);
       invitationId = inviteRow?.invitation_id || null;
 
-      if (targetRole === 'SYSTEM_ADMIN' || targetTier === 0) {
+      if (!isRecoveryFlow && (targetRole === 'SYSTEM_ADMIN' || targetTier === 0)) {
         return bilingualError(
           'Forbidden: Tier 0 accounts cannot be activated via invitations.',
           'Yetkisiz işlem: Davet yoluyla Tier 0 hesabı aktifleştirilemez.',
@@ -531,38 +541,64 @@ export async function POST(request: NextRequest) {
     }
 
     const nowIso = new Date().toISOString();
+    let corporateUserId: string | null = null;
 
-    // Activate corporate_users profile bound to auth_user_id
-    const { data: activatedProfile, error: profileError } = await supabaseAdmin
-      .from('corporate_users')
-      .upsert(
-        [
-          {
-            email,
-            full_name: fullName,
-            role: targetRole,
-            department: targetDepartment,
-            authority_tier: targetTier,
-            auth_user_id: authUserId,
-            account_status: 'ACTIVE',
-            last_login_at: nowIso,
-            updated_at: nowIso,
-          },
-        ],
-        { onConflict: 'email' }
-      )
-      .select('id')
-      .maybeSingle();
+    if (isRecoveryFlow && wasAlreadyActive) {
+      // Preserve existing active profile; only refresh auth_user_id & last_login_at
+      const { data: updatedRow, error: updErr } = await supabaseAdmin
+        .from('corporate_users')
+        .update({
+          auth_user_id: authUserId,
+          last_login_at: nowIso,
+          updated_at: nowIso,
+        })
+        .ilike('email', email)
+        .select('id')
+        .maybeSingle();
 
-    if (profileError) {
-      return bilingualError(
-        `Failed to activate corporate profile: ${profileError.message}`,
-        `Kullanıcı profili aktifleştirilemedi: ${profileError.message}`,
-        500
-      );
+      if (updErr) {
+        return bilingualError(
+          `Failed to update user login timestamp: ${updErr.message}`,
+          `Kullanıcı oturum zamanı güncellenemedi: ${updErr.message}`,
+          500
+        );
+      }
+      corporateUserId = (updatedRow?.id as string | undefined) || null;
+    } else {
+      // Activate corporate_users profile bound to auth_user_id
+      const { data: activatedProfile, error: profileError } =
+        await supabaseAdmin
+          .from('corporate_users')
+          .upsert(
+            [
+              {
+                email,
+                full_name: fullName,
+                role: targetRole,
+                department: targetDepartment,
+                authority_tier: targetTier,
+                auth_user_id: authUserId,
+                account_status: 'ACTIVE',
+                last_login_at: nowIso,
+                updated_at: nowIso,
+              },
+            ],
+            { onConflict: 'email' }
+          )
+          .select('id')
+          .maybeSingle();
+
+      if (profileError) {
+        return bilingualError(
+          `Failed to activate corporate profile: ${profileError.message}`,
+          `Kullanıcı profili aktifleştirilemedi: ${profileError.message}`,
+          500
+        );
+      }
+      corporateUserId = (activatedProfile?.id as string | undefined) || null;
     }
 
-    // Mark ALL matching PENDING rows in user_invitations as ACCEPTED (invitation_id + case-insensitive email)
+    // Mark ALL matching PENDING rows in user_invitations as ACCEPTED
     await supabaseAdmin
       .from('user_invitations')
       .update({ status: 'ACCEPTED', accepted_at: nowIso })
@@ -576,21 +612,23 @@ export async function POST(request: NextRequest) {
         .eq('invitation_id', invitationId);
     }
 
-    // Sign in via @supabase/ssr so the invitee receives a clean 48h session
+    // Sign in via @supabase/ssr so the user receives a clean 48h session
     const { error: signInErr } = await supabase.auth.signInWithPassword({
       email,
       password,
     });
 
     await writeAuthAuditLog({
-      actorUserId: (activatedProfile?.id as string | undefined) || null,
+      actorUserId: corporateUserId,
       actorEmail: email,
-      eventType: 'INVITE_ACCEPTED',
-      authMethod: 'INVITE',
+      eventType: isRecoveryFlow ? 'LOGIN_SUCCESS' : 'INVITE_ACCEPTED',
+      authMethod: isRecoveryFlow ? 'PASSWORD' : 'INVITE',
       targetRef: authUserId,
       request,
       metadata: {
-        invitation_id: invitationId,
+        ...(isRecoveryFlow
+          ? { action: 'SELF_PASSWORD_RESET' }
+          : { invitation_id: invitationId }),
         role: targetRole,
         department: targetDepartment,
         authority_tier: targetTier,
@@ -600,12 +638,18 @@ export async function POST(request: NextRequest) {
     const response = NextResponse.json({
       success: true,
       authenticated: !signInErr,
+      flow: isRecoveryFlow ? 'recovery' : 'invite',
       email,
       role: targetRole,
-      message:
-        'Your account has been activated. / Hesabınız başarıyla aktifleştirildi.',
-      message_en: 'Your account has been activated.',
-      message_tr: 'Hesabınız başarıyla aktifleştirildi.',
+      message: isRecoveryFlow
+        ? 'Password updated successfully. / Parolanız başarıyla güncellendi.'
+        : 'Your account has been activated. / Hesabınız başarıyla aktifleştirildi.',
+      message_en: isRecoveryFlow
+        ? 'Password updated successfully.'
+        : 'Your account has been activated.',
+      message_tr: isRecoveryFlow
+        ? 'Parolanız başarıyla güncellendi.'
+        : 'Hesabınız başarıyla aktifleştirildi.',
     });
 
     applyCookies(response);
