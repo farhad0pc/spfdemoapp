@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { getSessionFromRequest } from '@/lib/authSession';
 
 export interface BarcodeLookupResult {
   found: boolean;
@@ -72,10 +73,22 @@ function isEligibleForExternalLookup(rawCode: string): boolean {
 }
 
 /**
- * Read-only public barcode lookup proxy.
+ * Read-only barcode lookup proxy for authenticated personnel.
  * NEVER writes to or mutates Supabase tables.
  */
 export async function GET(request: NextRequest) {
+  const session = await getSessionFromRequest(request);
+  if (!session) {
+    return NextResponse.json(
+      {
+        error: 'Authentication required. / Oturum doğrulanamadı.',
+        error_en: 'Authentication required.',
+        error_tr: 'Oturum doğrulanamadı.',
+      },
+      { status: 401 }
+    );
+  }
+
   const rawCode = request.nextUrl.searchParams.get('code') || '';
   const code = rawCode.trim();
 

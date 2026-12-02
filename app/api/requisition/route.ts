@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { sendApprovalEmail } from '@/lib/emailService';
+import { getSessionFromRequest } from '@/lib/authSession';
 
 const clampNumeric = (num: number, max = 9999999.99) =>
   Math.min(Math.max(Number(num) || 0, 0), max);
@@ -26,6 +27,32 @@ const materialSlugToCode: Record<string, string> = {
 
 export async function POST(request: NextRequest) {
   try {
+    const session = await getSessionFromRequest(request);
+    if (!session) {
+      return NextResponse.json(
+        {
+          error: 'Authentication required. / Oturum doğrulanamadı.',
+          error_en: 'Authentication required.',
+          error_tr: 'Oturum doğrulanamadı.',
+        },
+        { status: 401 }
+      );
+    }
+
+    if (session.authorityTier >= 4) {
+      return NextResponse.json(
+        {
+          error:
+            'Forbidden (403): Read-only Tier 4 accounts cannot create purchase requisitions. / Yetkisiz işlem (403): Yalnızca okuma yetkisine sahip Kademe 4 hesaplar satın alma talebi oluşturamaz.',
+          error_en:
+            'Forbidden (403): Read-only Tier 4 accounts cannot create purchase requisitions.',
+          error_tr:
+            'Yetkisiz işlem (403): Yalnızca okuma yetkisine sahip Kademe 4 hesaplar satın alma talebi oluşturamaz.',
+        },
+        { status: 403 }
+      );
+    }
+
     const body = await request.json();
     const {
       ticket_id,

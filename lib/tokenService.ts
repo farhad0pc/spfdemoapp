@@ -7,34 +7,49 @@ export interface ApprovalTokenPayload {
   exp: number;
 }
 
-const TOKEN_SECRET = process.env.APPROVAL_TOKEN_SECRET || 'caesar-purchasing-hmac-secret-key-2026';
+function getApprovalTokenSecret(): string {
+  const secret = process.env.APPROVAL_TOKEN_SECRET;
+  if (!secret || !secret.trim()) {
+    throw new Error(
+      'Server configuration error: APPROVAL_TOKEN_SECRET environment variable is not set.'
+    );
+  }
+  return secret;
+}
 
 export function generateApprovalToken(
   payload: Omit<ApprovalTokenPayload, 'exp'>,
   expiresInSeconds: number = 259200
 ): string {
+  const tokenSecret = getApprovalTokenSecret();
   const fullPayload: ApprovalTokenPayload = {
     ...payload,
     exp: Math.floor(Date.now() / 1000) + expiresInSeconds,
   };
 
-  const encodedPayload = Buffer.from(JSON.stringify(fullPayload)).toString('base64url');
+  const encodedPayload = Buffer.from(JSON.stringify(fullPayload)).toString(
+    'base64url'
+  );
   const signature = crypto
-    .createHmac('sha256', TOKEN_SECRET)
+    .createHmac('sha256', tokenSecret)
     .update(encodedPayload)
     .digest('base64url');
 
   return `${encodedPayload}.${signature}`;
 }
 
-export function verifyApprovalToken(token: string): ApprovalTokenPayload | null {
+export function verifyApprovalToken(
+  token: string
+): ApprovalTokenPayload | null {
+  const tokenSecret = getApprovalTokenSecret();
+
   try {
     const parts = token.split('.');
     if (parts.length !== 2) return null;
 
     const [encodedPayload, signature] = parts;
     const expectedSignature = crypto
-      .createHmac('sha256', TOKEN_SECRET)
+      .createHmac('sha256', tokenSecret)
       .update(encodedPayload)
       .digest('base64url');
 
@@ -49,7 +64,9 @@ export function verifyApprovalToken(token: string): ApprovalTokenPayload | null 
       return null;
     }
 
-    const payloadText = Buffer.from(encodedPayload, 'base64url').toString('utf-8');
+    const payloadText = Buffer.from(encodedPayload, 'base64url').toString(
+      'utf-8'
+    );
     const payload: ApprovalTokenPayload = JSON.parse(payloadText);
 
     const now = Math.floor(Date.now() / 1000);
@@ -62,4 +79,3 @@ export function verifyApprovalToken(token: string): ApprovalTokenPayload | null 
     return null;
   }
 }
-
