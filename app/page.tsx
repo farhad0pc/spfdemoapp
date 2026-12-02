@@ -8,6 +8,9 @@ import {
   RoleTier,
   PortfolioProject,
   PortfolioBuilding,
+  DepotStockBalance,
+  AssetRegisterItem,
+  DepotLocation,
 } from '@/types/requisition';
 import {
   ROLE_METADATA,
@@ -36,6 +39,12 @@ import DepoManagementWorkspace from '@/components/DepoManagementWorkspace';
 import UserManagementWorkspace from '@/components/UserManagementWorkspace';
 import UserProfileModal from '@/components/UserProfileModal';
 import MandatoryMfaGateModal from '@/components/MandatoryMfaGateModal';
+import MobileBarcodeScannerModal from '@/components/MobileBarcodeScannerModal';
+import {
+  DEPOT_SCANNER_AVAILABILITY_EVENT,
+  DEPOT_SCANNER_OPEN_EVENT,
+  DEPOT_SCANNER_QUERY_EVENT,
+} from '@/components/GlobalUtilityFab';
 import Toast from '@/components/Toast';
 
 export default function PurchasingPortalPage() {
@@ -49,11 +58,18 @@ export default function PurchasingPortalPage() {
   const [authenticatedRole, setAuthenticatedRole] =
     useState<RoleTier>('TECH_OFFICE_USER');
   const [currentUserEmail, setCurrentUserEmail] = useState<string | null>(null);
+  const [currentUserFullName, setCurrentUserFullName] = useState<string | null>(
+    null
+  );
   const [currentUserAvatarUrl, setCurrentUserAvatarUrl] = useState<
     string | null
   >(null);
   const [isLoggedIn, setIsLoggedIn] = useState<boolean>(false);
   const [catalogItems, setCatalogItems] = useState<InventoryCatalogItem[]>([]);
+  const [depotBalances, setDepotBalances] = useState<DepotStockBalance[]>([]);
+  const [depotAssets, setDepotAssets] = useState<AssetRegisterItem[]>([]);
+  const [depotLocations, setDepotLocations] = useState<DepotLocation[]>([]);
+  const [isQuickScannerOpen, setIsQuickScannerOpen] = useState<boolean>(false);
   const [requisitions, setRequisitions] = useState<PurchaseRequisition[]>([]);
   const [portfolioProjects, setPortfolioProjects] = useState<
     PortfolioProject[]
@@ -129,15 +145,85 @@ export default function PurchasingPortalPage() {
     setLoading(false);
   }, []);
 
+  const fetchDepotScannerData = useCallback(async () => {
+    try {
+      const [depotsRes, balancesRes, assetsRes] = await Promise.all([
+        supabase
+          .from('depot_locations')
+          .select('*')
+          .order('depot_id', { ascending: true }),
+        supabase
+          .from('depot_stock_balances')
+          .select('*, catalog_item:inventory_catalog(*)')
+          .order('last_scanned_at', { ascending: false }),
+        supabase
+          .from('asset_register')
+          .select('*, catalog_item:inventory_catalog(*)')
+          .order('created_at', { ascending: false }),
+      ]);
+
+      if (depotsRes.data && depotsRes.data.length > 0) {
+        setDepotLocations(depotsRes.data as DepotLocation[]);
+      } else {
+        setDepotLocations([
+          {
+            depot_id: 'DEPOT-PRJ02-MAIN',
+            project_id: 'PRJ-02',
+            depot_name: 'Caesar Resort & Spa - Main Site Depot',
+            depot_category: 'CENTRAL_CONSTRUCTION_DEPOT',
+            is_active: true,
+          },
+        ]);
+      }
+
+      if (balancesRes.data) {
+        setDepotBalances(balancesRes.data as DepotStockBalance[]);
+      }
+      if (assetsRes.data) {
+        setDepotAssets(assetsRes.data as AssetRegisterItem[]);
+      }
+    } catch (err) {
+      console.error('Depot quick scanner hydration error:', err);
+    }
+  }, []);
+
   const checkSession = useCallback(async () => {
     try {
       // Primary server-verified @supabase/ssr + corporate_users session check
-      const res = await fetch('/api/auth/login', { method: 'GET' });
+      const [res, meRes] = await Promise.all([
+        fetch('/api/auth/login', { method: 'GET' }),
+        fetch('/api/users/me', { method: 'GET', credentials: 'include' }),
+      ]);
+
       if (res.ok) {
         const data = await res.json();
         if (data.authenticated && data.email) {
+          let hydratedFullName: string | null =
+            typeof data.full_name === 'string' && data.full_name.trim()
+              ? data.full_name.trim()
+              : null;
+          let hydratedAvatarUrl: string | null = data.avatar_url || null;
+
+          if (meRes.ok) {
+            try {
+              const meData = await meRes.json();
+              if (
+                typeof meData?.user?.full_name === 'string' &&
+                meData.user.full_name.trim()
+              ) {
+                hydratedFullName = meData.user.full_name.trim();
+              }
+              if (meData?.user?.avatar_url !== undefined) {
+                hydratedAvatarUrl = meData.user.avatar_url || hydratedAvatarUrl;
+              }
+            } catch {
+              // Fallback cleanly to login session payload
+            }
+          }
+
           setCurrentUserEmail(data.email);
-          setCurrentUserAvatarUrl(data.avatar_url || null);
+          setCurrentUserFullName(hydratedFullName);
+          setCurrentUserAvatarUrl(hydratedAvatarUrl);
           setIsLoggedIn(true);
           const resolvedRole =
             (data.role as RoleTier | undefined) || 'TECH_OFFICE_USER';
@@ -171,6 +257,7 @@ export default function PurchasingPortalPage() {
       console.error('Logout error:', err);
     } finally {
       setCurrentUserEmail(null);
+      setCurrentUserFullName(null);
       setCurrentUserAvatarUrl(null);
       setIsLoggedIn(false);
       setCurrentRole('TECH_OFFICE_USER');
@@ -234,6 +321,56 @@ export default function PurchasingPortalPage() {
       });
     }
   }, [lang]);
+
+  const canAccessDepotScanner =
+    isLoggedIn &&
+    hasModuleAccess(currentRole, 'depot') &&
+    !accessDeniedTarget &&
+    !mfaGateRequired;
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const broadcastAvailability = () => {
+      window.dispatchEvent(
+        new CustomEvent(DEPOT_SCANNER_AVAILABILITY_EVENT, {
+          detail: { available: canAccessDepotScanner },
+        })
+      );
+    };
+
+    const handleOpenRequest = () => {
+      if (!canAccessDepotScanner) return;
+      void fetchDepotScannerData();
+      setIsQuickScannerOpen(true);
+    };
+
+    broadcastAvailability();
+    window.addEventListener(
+      DEPOT_SCANNER_QUERY_EVENT,
+      broadcastAvailability as EventListener
+    );
+    window.addEventListener(
+      DEPOT_SCANNER_OPEN_EVENT,
+      handleOpenRequest as EventListener
+    );
+
+    return () => {
+      window.removeEventListener(
+        DEPOT_SCANNER_QUERY_EVENT,
+        broadcastAvailability as EventListener
+      );
+      window.removeEventListener(
+        DEPOT_SCANNER_OPEN_EVENT,
+        handleOpenRequest as EventListener
+      );
+      window.dispatchEvent(
+        new CustomEvent(DEPOT_SCANNER_AVAILABILITY_EVENT, {
+          detail: { available: false },
+        })
+      );
+    };
+  }, [canAccessDepotScanner, fetchDepotScannerData]);
 
   const handleSelectSidebarView = (nextView: PortalView) => {
     if (!hasViewAccess(currentRole, nextView)) {
@@ -587,6 +724,7 @@ export default function PurchasingPortalPage() {
           onOpenMobileDrawer={() => setIsMobileDrawerOpen(true)}
           onOpenProfile={() => setIsProfileModalOpen(true)}
           currentUserEmail={currentUserEmail}
+          currentUserFullName={currentUserFullName}
           avatarUrl={currentUserAvatarUrl}
           isLoggedIn={isLoggedIn}
           onLogout={handleLogout}
@@ -867,11 +1005,71 @@ export default function PurchasingPortalPage() {
         lang={lang}
         currentRole={currentRole}
         onProfileUpdated={(patch) => {
+          if (patch.fullName !== undefined) {
+            setCurrentUserFullName(patch.fullName.trim() || null);
+          }
           if (patch.avatarUrl !== undefined) {
             setCurrentUserAvatarUrl(patch.avatarUrl);
           }
         }}
       />
+
+      {/* Dashboard Quick-Trigger Depot Barcode Scanner Modal (RBAC Guarded) */}
+      {canAccessDepotScanner && (
+        <MobileBarcodeScannerModal
+          isOpen={isQuickScannerOpen}
+          onClose={() => setIsQuickScannerOpen(false)}
+          activeDepotId={depotLocations[0]?.depot_id || 'DEPOT-PRJ02-MAIN'}
+          catalogItems={catalogItems}
+          stockBalances={depotBalances}
+          assetRegister={depotAssets}
+          portfolioProjects={portfolioProjects}
+          depotLocations={depotLocations}
+          currentRole={currentRole}
+          lang={lang}
+          onQuickAction={(item, action) => {
+            setIsQuickScannerOpen(false);
+            handleSelectSidebarView('DEPOT_WORKSPACE');
+            const label =
+              (lang === 'tr' ? item.item_name_tr : item.item_name_en) ||
+              item.item_name_tr ||
+              item.item_name_en ||
+              item.item_id;
+            handleShowToast(
+              lang === 'tr'
+                ? 'Depo Modülü Açılıyor'
+                : 'Opening Depot Workspace',
+              `${label} (${action})`
+            );
+          }}
+          onViewExistingItem={(item) => {
+            setIsQuickScannerOpen(false);
+            handleSelectSidebarView('DEPOT_WORKSPACE');
+            const label =
+              (lang === 'tr' ? item.item_name_tr : item.item_name_en) ||
+              item.item_name_tr ||
+              item.item_name_en ||
+              item.item_id;
+            handleShowToast(
+              lang === 'tr'
+                ? 'Depo Envanteri Görüntüleniyor'
+                : 'Opening Depot Inventory',
+              label
+            );
+          }}
+          onItemRegistered={(newCatalogItem, newBalance, _tx, newAsset) => {
+            setCatalogItems((prev) => [newCatalogItem, ...prev]);
+            setDepotBalances((prev) => [newBalance, ...prev]);
+            if (newAsset) {
+              setDepotAssets((prev) => [newAsset, ...prev]);
+            }
+          }}
+          onCatalogRefresh={async () => {
+            await Promise.all([fetchData(), fetchDepotScannerData()]);
+          }}
+          onShowToast={handleShowToast}
+        />
+      )}
 
       {/* Mandatory Tier 0–1 MFA Gate Modal */}
       <MandatoryMfaGateModal

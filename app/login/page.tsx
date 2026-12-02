@@ -326,10 +326,14 @@ export default function LoginPage() {
     setForgotMessage(null);
 
     try {
+      const resetBaseUrl = (
+        process.env.NEXT_PUBLIC_SITE_URL?.trim() ||
+        window.location.origin
+      ).replace(/\/+$/, '');
       const { error } = await supabase.auth.resetPasswordForEmail(
         forgotEmail.trim().toLowerCase(),
         {
-          redirectTo: `${window.location.origin}/auth/accept-invite?type=recovery`,
+          redirectTo: `${resetBaseUrl}/auth/accept-invite?type=recovery`,
         }
       );
 

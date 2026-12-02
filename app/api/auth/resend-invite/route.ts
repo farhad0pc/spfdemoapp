@@ -11,16 +11,11 @@ import {
 } from '@/lib/authSession';
 
 function resolveBaseUrl(request: NextRequest): string {
-  if (
-    process.env.APP_BASE_URL &&
-    !process.env.APP_BASE_URL.includes('supabase.co')
-  ) {
-    return process.env.APP_BASE_URL.replace(/\/+$/, '');
-  }
-  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
-    return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`;
-  }
-  return request.nextUrl.origin;
+  return (
+    process.env.NEXT_PUBLIC_SITE_URL?.trim() ||
+    process.env.WEBAUTHN_ORIGIN?.trim() ||
+    request.nextUrl.origin
+  ).replace(/\/+$/, '');
 }
 
 export async function POST(request: NextRequest) {
@@ -74,16 +69,22 @@ export async function POST(request: NextRequest) {
       authority_tier: invite.target_tier,
     };
 
-    // Re-trigger Supabase invite or link rotation
+    // Generate single-use Supabase cryptographic link WITHOUT sending a duplicate default email
     let authUserId: string | null = null;
-    const { data: reInviteData, error: reInviteErr } =
-      await supabaseAdmin.auth.admin.inviteUserByEmail(cleanEmail, {
-        data: userMetadata,
-        redirectTo,
+    let actionLink: string | null = null;
+    const { data: linkData, error: linkError } =
+      await supabaseAdmin.auth.admin.generateLink({
+        type: 'invite',
+        email: cleanEmail,
+        options: {
+          data: userMetadata,
+          redirectTo,
+        },
       });
 
-    if (!reInviteErr && reInviteData.user) {
-      authUserId = reInviteData.user.id;
+    if (!linkError && linkData?.user) {
+      authUserId = linkData.user.id;
+      actionLink = linkData.properties?.action_link || null;
     } else {
       const { data: listData } = await supabaseAdmin.auth.admin.listUsers({
         page: 1,
@@ -97,14 +98,16 @@ export async function POST(request: NextRequest) {
         await supabaseAdmin.auth.admin.updateUserById(authUserId, {
           user_metadata: userMetadata,
         });
-        await supabaseAdmin.auth.admin.generateLink({
-          type: 'invite',
-          email: cleanEmail,
-          options: {
-            data: userMetadata,
-            redirectTo,
-          },
-        });
+        const { data: retryData } =
+          await supabaseAdmin.auth.admin.generateLink({
+            type: 'invite',
+            email: cleanEmail,
+            options: {
+              data: userMetadata,
+              redirectTo,
+            },
+          });
+        actionLink = retryData?.properties?.action_link || null;
       }
     }
 
@@ -176,15 +179,16 @@ export async function POST(request: NextRequest) {
     }
 
     const inviteUrl = `${baseUrl}/auth/accept-invite?token=${rawToken}`;
+    const emailInviteUrl = actionLink || inviteUrl;
 
-    void sendUserInvitationEmail({
+    await sendUserInvitationEmail({
       recipientEmail: cleanEmail,
       recipientName: invite.full_name,
       targetRole: invite.target_role as RoleTier,
       targetDepartment: invite.target_department as DepartmentCode,
       inviterName: session.fullName || session.email,
       inviterRole: session.role,
-      inviteUrl,
+      inviteUrl: emailInviteUrl,
       expiresAt,
     });
 

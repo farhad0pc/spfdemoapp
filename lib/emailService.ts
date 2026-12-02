@@ -149,6 +149,18 @@ export async function sendApprovalEmail(params: RequisitionNotificationParams) {
   });
 }
 
+const CAESAR_HUB_EMBLEM_URL =
+  'https://res.cloudinary.com/iczztnnz/image/upload/v1796022626/caesar_hub_B_no_BG.png';
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export interface UserInvitationNotificationParams {
   recipientEmail: string;
   recipientName: string;
@@ -160,7 +172,9 @@ export interface UserInvitationNotificationParams {
   expiresAt: string;
 }
 
-export async function sendUserInvitationEmail(params: UserInvitationNotificationParams) {
+export async function sendUserInvitationEmail(
+  params: UserInvitationNotificationParams
+) {
   const {
     recipientEmail,
     recipientName,
@@ -172,92 +186,203 @@ export async function sendUserInvitationEmail(params: UserInvitationNotification
   } = params;
 
   const roleMeta = ROLE_METADATA[targetRole];
-  const roleTitle = roleMeta ? roleMeta.titleTr : targetRole;
-  const expiryDateFormatted = new Date(expiresAt).toLocaleString('tr-TR', {
+  const roleTitleTr = roleMeta ? roleMeta.titleTr : targetRole;
+  const roleTitleEn = roleMeta ? roleMeta.titleEn : targetRole;
+  const roleTierNum = roleMeta?.tier ?? 4;
+
+  const expiryDateObj = new Date(expiresAt);
+  const expiryDateTr = expiryDateObj.toLocaleString('tr-TR', {
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
   });
+  const expiryDateEn = expiryDateObj.toLocaleString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+  const safeRecipientName = escapeHtml(recipientName);
+  const safeInviterName = escapeHtml(inviterName);
+  const safeRoleTr = escapeHtml(roleTitleTr);
+  const safeRoleEn = escapeHtml(roleTitleEn);
+  const safeDepartment = escapeHtml(targetDepartment);
+  const safeInviteUrl = escapeHtml(inviteUrl);
+
+  const mfaNoticeTr =
+    roleTierNum <= 1
+      ? 'MFA Güvenlik Politikası: Kademe 0–1 (Tier 0–1) yetkili hesaplar için ilk oturum açılışında Passkey (WebAuthn) veya Doğrulayıcı Uygulama (TOTP) kurulumu zorunludur.'
+      : 'MFA Güvenlik Politikası: Aktivasyon sonrası Profilim panelinden Passkey (WebAuthn) veya TOTP iki adımlı doğrulama ekleyerek hesabınızı güçlendirebilirsiniz.';
+  const mfaNoticeEn =
+    roleTierNum <= 1
+      ? 'MFA Security Policy: Tier 0–1 executive accounts require mandatory Passkey (WebAuthn) or Authenticator App (TOTP) enrollment upon first sign-in.'
+      : 'MFA Security Policy: After activation, you may strengthen account security anytime with Passkey (WebAuthn) or TOTP two-factor authentication in My Profile.';
 
   const htmlContent = `<!DOCTYPE html>
 <html lang="tr">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Kullanıcı Daveti - Caesar Governance</title>
+  <title>Caesar Central Hub v3.0.0 — Kurumsal Davet / Corporate Invitation</title>
 </head>
-<body style="margin: 0; padding: 0; background-color: #05080f; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #f8fafc;">
-  <div style="width: 100%; max-width: 600px; margin: 30px auto; background-color: #090d16; border: 1px solid #3b82f6; border-radius: 18px; overflow: hidden; box-shadow: 0 20px 40px rgba(0,0,0,0.8);">
-    
-    <div style="background: linear-gradient(135deg, rgba(59, 130, 246, 0.25) 0%, rgba(9, 13, 22, 0.95) 100%); padding: 28px 24px; text-align: center; border-bottom: 1px solid rgba(59, 130, 246, 0.3);">
-      <div style="display: inline-block; background-color: rgba(59, 130, 246, 0.15); border: 1px solid rgba(59, 130, 246, 0.4); padding: 4px 12px; border-radius: 9999px; font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.1em; color: #60a5fa; margin-bottom: 10px;">
-        AFIK GROUP &bull; CAESAR PURCHASING SUB-LEDGER
-      </div>
-      <h1 style="margin: 0; font-size: 20px; font-weight: 900; color: #ffffff; letter-spacing: 0.05em; text-transform: uppercase;">
-        EKİP DAVETİ &amp; ERİŞİM AKTİVASYONU
-      </h1>
-      <div style="font-size: 12px; font-weight: 700; color: #94a3b8; margin-top: 4px; text-transform: uppercase; letter-spacing: 0.05em;">
-        INVITATION TO CAESAR GOVERNANCE PLATFORM
-      </div>
-    </div>
+<body style="margin: 0; padding: 0; background-color: #060913; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #f8fafc;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color: #060913; padding: 32px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width: 620px; background-color: #0B1120; border: 1px solid #1e293b; border-radius: 16px; overflow: hidden; box-shadow: 0 24px 48px rgba(0, 0, 0, 0.75);">
+          <!-- Header -->
+          <tr>
+            <td style="padding: 28px 28px 24px 28px; background: linear-gradient(135deg, rgba(37, 99, 235, 0.16) 0%, #0B1120 65%, rgba(168, 85, 247, 0.14) 100%); border-bottom: 1px solid #1e293b; text-align: center;">
+              <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin: 0 auto 14px auto;">
+                <tr>
+                  <td align="center" style="width: 60px; height: 60px; background-color: #060913; border: 1px solid rgba(245, 158, 11, 0.45); border-radius: 14px; padding: 8px;">
+                    <img src="${CAESAR_HUB_EMBLEM_URL}" alt="Caesar Central Hub" width="44" height="44" style="display: block; width: 44px; height: 44px; object-fit: contain;" />
+                  </td>
+                </tr>
+              </table>
 
-    <div style="padding: 28px 24px;">
-      <p style="margin-top: 0; font-size: 14px; color: #cbd5e1; line-height: 1.6;">
-        Merhaba <strong>${recipientName}</strong>,<br>
-        <strong>${inviterName}</strong> tarafından Caesar Satın Alma ve Saha Yönetimi sistemine katılmanız için davet edildiniz.
-      </p>
+              <div style="margin-bottom: 12px;">
+                <span style="display: inline-block; background-color: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.45); color: #fbbf24; padding: 3px 10px; border-radius: 9999px; font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; margin-right: 6px;">
+                  v3.0.0
+                </span>
+                <span style="display: inline-block; background-color: rgba(168, 85, 247, 0.16); border: 1px solid rgba(168, 85, 247, 0.45); color: #c084fc; padding: 3px 10px; border-radius: 9999px; font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase;">
+                  TIER ${roleTierNum}
+                </span>
+              </div>
 
-      <table style="width: 100%; border-collapse: separate; border-spacing: 0; margin: 20px 0; font-size: 13px; background-color: #0d1322; border: 1px solid rgba(255,255,255,0.08); border-radius: 12px;">
-        <tr>
-          <td style="padding: 12px 16px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #94a3b8;">Atanan Rol / Role</td>
-          <td style="padding: 12px 16px; border-bottom: 1px solid rgba(255,255,255,0.06); font-weight: 700; color: #38bdf8; text-align: right;">${roleTitle}</td>
-        </tr>
-        <tr>
-          <td style="padding: 12px 16px; border-bottom: 1px solid rgba(255,255,255,0.06); color: #94a3b8;">Departman / Division</td>
-          <td style="padding: 12px 16px; border-bottom: 1px solid rgba(255,255,255,0.06); font-weight: 700; color: #ffffff; text-align: right; text-transform: uppercase;">${targetDepartment}</td>
-        </tr>
-        <tr>
-          <td style="padding: 12px 16px; color: #94a3b8;">Bağlantı Geçerlilik Süresi</td>
-          <td style="padding: 12px 16px; font-weight: 700; color: #f59e0b; text-align: right;">48 Saat (${expiryDateFormatted} kadar)</td>
-        </tr>
-      </table>
+              <div style="font-size: 11px; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase; color: #94a3b8; margin-bottom: 6px;">
+                CAESAR CENTRAL HUB &bull; INTERNAL OPERATIONS PORTAL
+              </div>
+              <h1 style="margin: 0; font-size: 20px; font-weight: 900; color: #ffffff; letter-spacing: 0.04em; text-transform: uppercase;">
+                KURUMSAL DAVET &amp; ERİŞİM AKTİVASYONU
+              </h1>
+              <div style="margin-top: 4px; font-size: 12px; font-weight: 700; color: #93c5fd; letter-spacing: 0.06em; text-transform: uppercase;">
+                CORPORATE INVITATION &amp; ACCESS ACTIVATION
+              </div>
+            </td>
+          </tr>
 
-      <div style="margin: 32px 0 20px 0; text-align: center;">
-        <a href="${inviteUrl}" style="display: inline-block; background-color: #2563eb; color: #ffffff; text-decoration: none; font-size: 13px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em; padding: 14px 28px; border-radius: 10px; box-shadow: 0 4px 14px rgba(37, 99, 235, 0.4);">
-          HESABI AKTİVE ET &amp; ŞİFRE BELİRLE
-        </a>
-      </div>
+          <!-- Body -->
+          <tr>
+            <td style="padding: 28px;">
+              <p style="margin: 0 0 10px 0; font-size: 14px; line-height: 1.65; color: #e2e8f0;">
+                Merhaba <strong style="color: #ffffff;">${safeRecipientName}</strong>,<br />
+                <strong style="color: #ffffff;">${safeInviterName}</strong> tarafından <strong style="color: #fbbf24;">Caesar Central Hub v3.0.0</strong> kurumsal operasyon platformuna katılmanız için davet edildiniz.
+              </p>
+              <p style="margin: 0 0 22px 0; font-size: 13px; line-height: 1.6; color: #94a3b8;">
+                Hello <strong style="color: #e2e8f0;">${safeRecipientName}</strong>, you have been invited by <strong style="color: #e2e8f0;">${safeInviterName}</strong> to activate your access on the <strong style="color: #fbbf24;">Caesar Central Hub v3.0.0</strong> portal.
+              </p>
 
-      <p style="text-align: center; font-size: 11px; color: #64748b; margin-top: 16px;">
-        Bu davet tek kullanımlıktır ve SHA-256 dijital imzasıyla korunmaktadır.<br>
-        Butona tıklayarak parolanızı belirleyebilir ve sisteme anında giriş yapabilirsiniz.
-      </p>
-    </div>
+              <!-- Metadata Card -->
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color: #060913; border: 1px solid #1e293b; border-radius: 12px; font-size: 13px; margin-bottom: 24px;">
+                <tr>
+                  <td style="padding: 12px 16px; border-bottom: 1px solid #1e293b; color: #94a3b8;">
+                    Atanan Rol / Assigned Role
+                  </td>
+                  <td style="padding: 12px 16px; border-bottom: 1px solid #1e293b; text-align: right; font-weight: 700; color: #f8fafc;">
+                    ${safeRoleTr}<br />
+                    <span style="font-size: 11px; font-weight: 500; color: #94a3b8;">${safeRoleEn}</span>
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding: 12px 16px; border-bottom: 1px solid #1e293b; color: #94a3b8;">
+                    Departman &amp; Kademe / Division &amp; Tier
+                  </td>
+                  <td style="padding: 12px 16px; border-bottom: 1px solid #1e293b; text-align: right; font-weight: 700; color: #c084fc; text-transform: uppercase;">
+                    ${safeDepartment} &bull; TIER ${roleTierNum}
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding: 12px 16px; border-bottom: 1px solid #1e293b; color: #94a3b8;">
+                    Davet Eden / Invited By
+                  </td>
+                  <td style="padding: 12px 16px; border-bottom: 1px solid #1e293b; text-align: right; font-weight: 600; color: #e2e8f0;">
+                    ${safeInviterName}
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding: 12px 16px; color: #94a3b8;">
+                    Geçerlilik Süresi / Expires At
+                  </td>
+                  <td style="padding: 12px 16px; text-align: right; font-weight: 700; color: #fbbf24;">
+                    48 Saat (${escapeHtml(expiryDateTr)})<br />
+                    <span style="font-size: 11px; font-weight: 500; color: #94a3b8;">48 Hours (${escapeHtml(expiryDateEn)})</span>
+                  </td>
+                </tr>
+              </table>
 
-    <div style="background-color: #05080f; padding: 14px 24px; border-top: 1px solid rgba(255, 255, 255, 0.08); text-align: center; font-size: 11px; color: #475569;">
-      Caesar Resort &amp; Spa Sub-Ledger System &bull; 2D RBAC Delegation Engine
-    </div>
-  </div>
+              <!-- Primary CTA -->
+              <div style="text-align: center; margin: 28px 0 24px 0;">
+                <a href="${safeInviteUrl}" style="display: inline-block; background-color: #2563EB; color: #ffffff; text-decoration: none; font-size: 13px; font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase; padding: 15px 28px; border-radius: 10px; box-shadow: 0 8px 20px rgba(37, 99, 235, 0.35);">
+                  HESABI AKTİFLEŞTİR &amp; PAROLA BELİRLE<br />
+                  <span style="font-size: 11px; font-weight: 700; opacity: 0.92;">ACTIVATE ACCOUNT &amp; SET PASSWORD</span>
+                </a>
+              </div>
+
+              <!-- MFA Policy Notice -->
+              <div style="background-color: rgba(168, 85, 247, 0.08); border: 1px solid rgba(168, 85, 247, 0.3); border-radius: 10px; padding: 14px 16px; margin-bottom: 20px;">
+                <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em; color: #c084fc; margin-bottom: 6px;">
+                  GÜVENLİK VE MFA POLİTİKASI / SECURITY &amp; MFA POLICY
+                </div>
+                <p style="margin: 0 0 6px 0; font-size: 12px; line-height: 1.55; color: #e2e8f0;">
+                  ${escapeHtml(mfaNoticeTr)}
+                </p>
+                <p style="margin: 0; font-size: 12px; line-height: 1.55; color: #94a3b8;">
+                  ${escapeHtml(mfaNoticeEn)}
+                </p>
+              </div>
+
+              <!-- Fallback URL -->
+              <div style="background-color: #060913; border: 1px solid #1e293b; border-radius: 10px; padding: 12px 14px;">
+                <div style="font-size: 11px; color: #94a3b8; margin-bottom: 6px; line-height: 1.5;">
+                  Buton çalışmazsa aşağıdaki tek kullanımlık doğrulama bağlantısını tarayıcınıza yapıştırın / If the button does not work, copy and paste this single-use link into your browser:
+                </div>
+                <a href="${safeInviteUrl}" style="display: block; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; color: #60a5fa; word-break: break-all; text-decoration: none;">
+                  ${safeInviteUrl}
+                </a>
+              </div>
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td style="padding: 16px 28px; background-color: #060913; border-top: 1px solid #1e293b; text-align: center; font-size: 11px; color: #64748b;">
+              Caesar Central Hub v3.0.0 &bull; 2D RBAC Governance &amp; Enterprise Security<br />
+              Bu bağlantı tek kullanımlıktır ve 48 saat içinde geçerliliğini yitirir. / Single-use cryptographic link valid for 48 hours.
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
 </body>
 </html>`;
 
   if (!process.env.GMAIL_USER || !process.env.GMAIL_APP_PASSWORD) {
     // In local development without SMTP credentials, log the URL safely
-    console.warn('[EMAIL SERVICE] SMTP credentials not configured. Activation link:', inviteUrl);
+    console.warn(
+      '[EMAIL SERVICE] SMTP credentials not configured. Activation link:',
+      inviteUrl
+    );
     return { devMode: true, inviteUrl };
   }
 
   try {
     return await transporter.sendMail({
-      from: `"Caesar Identity & Governance" <${process.env.GMAIL_USER}>`,
+      from: `"Caesar Central Hub v3.0.0" <${process.env.GMAIL_USER}>`,
       to: recipientEmail,
-      subject: `[DAVET] Caesar Satın Alma ve Yönetim Sistemine Davet Edildiniz (${roleTitle})`,
+      subject: `[CAESAR HUB v3.0.0] Kurumsal Davet & Aktivasyon / Account Invitation (${roleTitleTr})`,
       html: htmlContent,
     });
   } catch (err) {
-    console.warn('[EMAIL SERVICE] Failed to send email via SMTP, fallback to devMode:', err);
+    console.warn(
+      '[EMAIL SERVICE] Failed to send email via SMTP, fallback to devMode:',
+      err
+    );
     return { devMode: true, inviteUrl };
   }
 }

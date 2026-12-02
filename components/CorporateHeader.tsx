@@ -17,6 +17,7 @@ interface CorporateHeaderProps {
   onOpenMobileDrawer?: () => void;
   onOpenProfile?: () => void;
   currentUserEmail?: string | null;
+  currentUserFullName?: string | null;
   avatarUrl?: string | null;
   isLoggedIn?: boolean;
   onLogout?: () => void;
@@ -42,6 +43,7 @@ export default function CorporateHeader({
   onOpenMobileDrawer,
   onOpenProfile,
   currentUserEmail,
+  currentUserFullName,
   avatarUrl,
   isLoggedIn = false,
   onLogout,
@@ -52,10 +54,13 @@ export default function CorporateHeader({
     ? DEPT_BADGE_COLORS[activeMeta.department]
     : 'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200';
 
+  const trimmedFullName = currentUserFullName?.trim() || '';
+  const resolvedUserLabel =
+    trimmedFullName || currentUserEmail || t.activeUser;
+
   const displayIdentity =
     (lang === 'tr' ? activeMeta?.titleTr : activeMeta?.titleEn) ||
-    currentUserEmail ||
-    t.activeUser;
+    resolvedUserLabel;
 
   const profileTooltip = lang === 'tr' ? 'Profilim' : 'My Profile';
 
@@ -172,19 +177,17 @@ export default function CorporateHeader({
                   {avatarUrl ? (
                     <img
                       src={avatarUrl}
-                      alt={currentUserEmail || t.activeUser}
+                      alt={resolvedUserLabel}
                       className="w-9 h-9 rounded-full object-cover border border-slate-200 dark:border-slate-700 group-hover:ring-2 group-hover:ring-blue-500/50 shrink-0 bg-slate-100 dark:bg-slate-800 transition-all"
                     />
                   ) : (
                     <div className="w-9 h-9 rounded-full bg-blue-600/10 text-blue-600 dark:text-blue-400 font-bold flex items-center justify-center text-xs border border-blue-500/20 group-hover:ring-2 group-hover:ring-blue-500/50 shrink-0 transition-all">
-                      {currentUserEmail
-                        ? currentUserEmail.charAt(0).toUpperCase()
-                        : 'U'}
+                      {(resolvedUserLabel || 'U').charAt(0).toUpperCase()}
                     </div>
                   )}
                   <div className="hidden lg:flex flex-col text-left">
-                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200 max-w-[140px] truncate">
-                      {currentUserEmail || t.activeUser}
+                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200 max-w-[160px] truncate">
+                      {resolvedUserLabel}
                     </span>
                     <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400">
                       {profileTooltip}

@@ -17,16 +17,11 @@ function bilingualError(en: string, tr: string, status: number) {
 }
 
 function resolveBaseUrl(request: NextRequest): string {
-  if (
-    process.env.APP_BASE_URL &&
-    !process.env.APP_BASE_URL.includes('supabase.co')
-  ) {
-    return process.env.APP_BASE_URL.replace(/\/+$/, '');
-  }
-  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
-    return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`;
-  }
-  return request.nextUrl.origin;
+  return (
+    process.env.NEXT_PUBLIC_SITE_URL?.trim() ||
+    process.env.WEBAUTHN_ORIGIN?.trim() ||
+    request.nextUrl.origin
+  ).replace(/\/+$/, '');
 }
 
 export async function POST(request: NextRequest) {

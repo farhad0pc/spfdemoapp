@@ -15,16 +15,11 @@ import {
 } from '@/lib/authSession';
 
 function resolveBaseUrl(request: NextRequest): string {
-  if (
-    process.env.APP_BASE_URL &&
-    !process.env.APP_BASE_URL.includes('supabase.co')
-  ) {
-    return process.env.APP_BASE_URL.replace(/\/+$/, '');
-  }
-  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
-    return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`;
-  }
-  return request.nextUrl.origin;
+  return (
+    process.env.NEXT_PUBLIC_SITE_URL?.trim() ||
+    process.env.WEBAUTHN_ORIGIN?.trim() ||
+    request.nextUrl.origin
+  ).replace(/\/+$/, '');
 }
 
 async function provisionSupabaseInvite(params: {
@@ -35,7 +30,11 @@ async function provisionSupabaseInvite(params: {
   targetTier: AuthorityTier;
   existingAuthUserId?: string | null;
   redirectTo: string;
-}): Promise<{ authUserId: string | null; error?: string }> {
+}): Promise<{
+  authUserId: string | null;
+  actionLink: string | null;
+  error?: string;
+}> {
   const userMetadata = {
     full_name: params.fullName,
     role: params.targetRole,
@@ -43,17 +42,27 @@ async function provisionSupabaseInvite(params: {
     authority_tier: params.targetTier,
   };
 
-  const { data: inviteData, error: inviteError } =
-    await supabaseAdmin.auth.admin.inviteUserByEmail(params.email, {
-      data: userMetadata,
-      redirectTo: params.redirectTo,
+  // Use generateLink({ type: 'invite' }) instead of inviteUserByEmail so Supabase
+  // creates/resolves the auth.users identity and returns action_link WITHOUT sending
+  // a duplicate unstyled Supabase email alongside our branded Nodemailer dispatch.
+  const { data: linkData, error: linkError } =
+    await supabaseAdmin.auth.admin.generateLink({
+      type: 'invite',
+      email: params.email,
+      options: {
+        data: userMetadata,
+        redirectTo: params.redirectTo,
+      },
     });
 
-  if (!inviteError && inviteData.user) {
-    return { authUserId: inviteData.user.id };
+  if (!linkError && linkData?.user) {
+    return {
+      authUserId: linkData.user.id,
+      actionLink: linkData.properties?.action_link || null,
+    };
   }
 
-  // Handle existing auth.users record (e.g., unconfirmed re-invite)
+  // Handle existing auth.users record (e.g., unconfirmed re-invite or existing account)
   let resolvedAuthId = params.existingAuthUserId || null;
   if (!resolvedAuthId) {
     const { data: listData } = await supabaseAdmin.auth.admin.listUsers({
@@ -69,7 +78,8 @@ async function provisionSupabaseInvite(params: {
   if (!resolvedAuthId) {
     return {
       authUserId: null,
-      error: inviteError?.message || 'Supabase invite provisioning failed.',
+      actionLink: null,
+      error: linkError?.message || 'Supabase invite provisioning failed.',
     };
   }
 
@@ -77,7 +87,7 @@ async function provisionSupabaseInvite(params: {
     user_metadata: userMetadata,
   });
 
-  await supabaseAdmin.auth.admin.generateLink({
+  const { data: retryData } = await supabaseAdmin.auth.admin.generateLink({
     type: 'invite',
     email: params.email,
     options: {
@@ -86,7 +96,10 @@ async function provisionSupabaseInvite(params: {
     },
   });
 
-  return { authUserId: resolvedAuthId };
+  return {
+    authUserId: resolvedAuthId,
+    actionLink: retryData?.properties?.action_link || null,
+  };
 }
 
 async function upsertPendingCorporateProfile(params: {
@@ -228,7 +241,7 @@ export async function POST(request: NextRequest) {
     const baseUrl = resolveBaseUrl(request);
     const redirectTo = `${baseUrl}/auth/accept-invite`;
 
-    // 1. Provision invite-only auth identity via Supabase Admin inviteUserByEmail
+    // 1. Provision invite-only auth identity via Supabase Admin generateLink (no default Supabase email)
     const provisioned = await provisionSupabaseInvite({
       email: cleanEmail,
       fullName: cleanName,
@@ -308,15 +321,16 @@ export async function POST(request: NextRequest) {
     }
 
     const inviteUrl = `${baseUrl}/auth/accept-invite?token=${rawToken}`;
+    const emailInviteUrl = provisioned.actionLink || inviteUrl;
 
-    void sendUserInvitationEmail({
+    await sendUserInvitationEmail({
       recipientEmail: cleanEmail,
       recipientName: cleanName,
       targetRole,
       targetDepartment,
       inviterName: session.fullName || session.email,
       inviterRole: session.role,
-      inviteUrl,
+      inviteUrl: emailInviteUrl,
       expiresAt,
     });
 
