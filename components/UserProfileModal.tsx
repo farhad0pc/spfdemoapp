@@ -2,11 +2,54 @@
 
 /* eslint-disable @next/next/no-img-element */
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { startRegistration } from '@simplewebauthn/browser';
+import type { PublicKeyCredentialCreationOptionsJSON } from '@simplewebauthn/browser';
+import { supabase } from '@/lib/supabaseClient';
 import { CorporateUserProfile, RoleTier } from '@/types/requisition';
 import { ROLE_METADATA, isProtectedRootUser } from '@/lib/rbac';
 import { compressImageToWebP } from '@/lib/imageCompression';
 import WebcamCaptureModal from '@/components/WebcamCaptureModal';
+
+interface DepartmentSummary {
+  id: string;
+  code: string;
+  name_en: string;
+  name_tr: string;
+}
+
+interface TeamMembershipSummary {
+  id: string;
+  name: string;
+  department: string;
+  is_primary?: boolean;
+}
+
+interface SupervisorSummary {
+  id: string;
+  full_name: string;
+  email: string;
+  job_title?: string | null;
+  role: RoleTier;
+  department: string;
+}
+
+interface PasskeySummary {
+  id: string;
+  credential_id: string;
+  device_name: string | null;
+  rp_id: string;
+  last_used_at: string | null;
+  created_at: string;
+}
+
+interface TotpFactorSummary {
+  id: string;
+  friendly_name: string | null;
+  factor_type: string;
+  status: string;
+  created_at: string;
+}
 
 interface UserProfileModalProps {
   isOpen: boolean;
@@ -17,7 +60,6 @@ interface UserProfileModalProps {
     fullName?: string;
     avatarUrl?: string | null;
   }) => void;
-  onOpenDevVault?: () => void;
 }
 
 export default function UserProfileModal({
@@ -26,45 +68,111 @@ export default function UserProfileModal({
   lang,
   currentRole,
   onProfileUpdated,
-  onOpenDevVault,
 }: UserProfileModalProps) {
   const [profile, setProfile] = useState<CorporateUserProfile | null>(null);
+  const [departments, setDepartments] = useState<DepartmentSummary[]>([]);
+  const [teams, setTeams] = useState<TeamMembershipSummary[]>([]);
+  const [supervisor, setSupervisor] = useState<SupervisorSummary | null>(null);
+  const [rpId, setRpId] = useState<string>('');
+  const [mfaRequired, setMfaRequired] = useState<boolean>(false);
+  const [passkeys, setPasskeys] = useState<PasskeySummary[]>([]);
+  const [totpFactors, setTotpFactors] = useState<TotpFactorSummary[]>([]);
+
   const [fullName, setFullName] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
-  const [isDevElevated, setIsDevElevated] = useState(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [avatarBusy, setAvatarBusy] = useState(false);
+  const [mfaBusy, setMfaBusy] = useState(false);
   const [isWebcamOpen, setIsWebcamOpen] = useState(false);
+
+  // TOTP enrollment state inside My Profile
+  const [totpSetup, setTotpSetup] = useState<{
+    factorId: string;
+    qrCode: string;
+    secret: string;
+  } | null>(null);
+  const [totpVerifyCode, setTotpVerifyCode] = useState('');
+  const [passkeyLabel, setPasskeyLabel] = useState('MacBook Touch ID / Device');
+
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const loadProfileData = useCallback(async () => {
+    try {
+      const res = await fetch('/api/users/me', { method: 'GET' });
+      const data = await res.json();
+      if (res.ok && data.user) {
+        const u = data.user as CorporateUserProfile;
+        setProfile(u);
+        setFullName(u.full_name || '');
+        setPhoneNumber(u.phone_number || '');
+        if (data.organization) {
+          setDepartments(
+            (data.organization.departments || []) as DepartmentSummary[]
+          );
+          setTeams((data.organization.teams || []) as TeamMembershipSummary[]);
+          setSupervisor(
+            (data.organization.supervisor || null) as SupervisorSummary | null
+          );
+        }
+        if (data.security) {
+          setRpId(String(data.security.rp_id || ''));
+          setMfaRequired(Boolean(data.security.mfa_required));
+          setPasskeys((data.security.passkeys || []) as PasskeySummary[]);
+          setTotpFactors(
+            (data.security.totp_factors || []) as TotpFactorSummary[]
+          );
+        }
+      }
+    } catch {
+      // Ignore load errors
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (!isOpen) return;
     let ignore = false;
-    const fetchSelf = async () => {
-      try {
-        const res = await fetch('/api/users/me', { method: 'GET' });
-        const data = await res.json();
-        if (!ignore && res.ok && data.user) {
-          const u = data.user as CorporateUserProfile;
-          setProfile(u);
-          setFullName(u.full_name || '');
-          setPhoneNumber(u.phone_number || '');
-          setIsDevElevated(Boolean(data.isDevElevated));
+    fetch('/api/users/me', { method: 'GET' })
+      .then((res) => res.json().then((data) => ({ ok: res.ok, data })))
+      .then(({ ok, data }) => {
+        if (ignore || !ok || !data?.user) return;
+        const u = data.user as CorporateUserProfile;
+        setProfile(u);
+        setFullName(u.full_name || '');
+        setPhoneNumber(u.phone_number || '');
+        if (data.organization) {
+          setDepartments(
+            (data.organization.departments || []) as DepartmentSummary[]
+          );
+          setTeams((data.organization.teams || []) as TeamMembershipSummary[]);
+          setSupervisor(
+            (data.organization.supervisor || null) as SupervisorSummary | null
+          );
         }
-      } catch {
-        // Ignore initial load error
-      } finally {
+        if (data.security) {
+          setRpId(String(data.security.rp_id || ''));
+          setMfaRequired(Boolean(data.security.mfa_required));
+          setPasskeys((data.security.passkeys || []) as PasskeySummary[]);
+          setTotpFactors(
+            (data.security.totp_factors || []) as TotpFactorSummary[]
+          );
+        }
+      })
+      .catch(() => {
+        // Ignore load errors
+      })
+      .finally(() => {
         if (!ignore) {
           setLoading(false);
         }
-      }
-    };
-    void fetchSelf();
+      });
+
     return () => {
       ignore = true;
     };
@@ -74,6 +182,8 @@ export default function UserProfileModal({
 
   const roleMeta = ROLE_METADATA[profile?.role || currentRole];
   const isRoot = isProtectedRootUser(profile);
+  const verifiedTotp = totpFactors.filter((f) => f.status === 'verified');
+  const hasAnyMfa = passkeys.length > 0 || verifiedTotp.length > 0;
 
   const handleSaveSelfProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -222,10 +332,263 @@ export default function UserProfileModal({
     }
   };
 
+  const handleAddPasskey = async () => {
+    setMfaBusy(true);
+    setFeedback(null);
+
+    try {
+      const optRes = await fetch('/api/auth/passkey/register-options', {
+        method: 'POST',
+      });
+      const optData = await optRes.json();
+      if (!optRes.ok || !optData.options) {
+        setFeedback({
+          type: 'error',
+          text:
+            lang === 'tr'
+              ? optData.error_tr || optData.error || 'Passkey başlatılamadı.'
+              : optData.error_en ||
+                optData.error ||
+                'Failed to start Passkey registration.',
+        });
+        setMfaBusy(false);
+        return;
+      }
+
+      const registrationResponse = await startRegistration({
+        optionsJSON: optData.options as PublicKeyCredentialCreationOptionsJSON,
+      });
+
+      const verifyRes = await fetch('/api/auth/passkey/register-verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          response: registrationResponse,
+          device_name: passkeyLabel.trim() || 'Passkey (Touch ID / Face ID)',
+        }),
+      });
+      const verifyData = await verifyRes.json();
+      if (!verifyRes.ok) {
+        setFeedback({
+          type: 'error',
+          text:
+            lang === 'tr'
+              ? verifyData.error_tr ||
+                verifyData.error ||
+                'Passkey doğrulanamadı.'
+              : verifyData.error_en ||
+                verifyData.error ||
+                'Passkey verification failed.',
+        });
+        setMfaBusy(false);
+        return;
+      }
+
+      setFeedback({
+        type: 'success',
+        text:
+          lang === 'tr'
+            ? 'Yeni Passkey (biyometrik anahtar) eklendi.'
+            : 'New Passkey enrolled successfully.',
+      });
+      await loadProfileData();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setFeedback({ type: 'error', text: msg });
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
+  const handleRemovePasskey = async (passkeyId: string) => {
+    if (
+      mfaRequired &&
+      passkeys.length <= 1 &&
+      verifiedTotp.length === 0
+    ) {
+      setFeedback({
+        type: 'error',
+        text:
+          lang === 'tr'
+            ? 'Kademe 0–1 hesaplarında başka MFA yöntemi yokken son Passkey kaldırılamaz. Önce bir doğrulayıcı uygulama ekleyin.'
+            : 'Tier 0–1 accounts cannot remove their last Passkey without an active Authenticator App factor.',
+      });
+      return;
+    }
+
+    setMfaBusy(true);
+    setFeedback(null);
+
+    try {
+      const res = await fetch(`/api/auth/passkey/${passkeyId}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setFeedback({
+          type: 'error',
+          text:
+            lang === 'tr'
+              ? data.error_tr || data.error || 'Passkey kaldırılamadı.'
+              : data.error_en || data.error || 'Failed to remove passkey.',
+        });
+        return;
+      }
+      setFeedback({
+        type: 'success',
+        text:
+          lang === 'tr' ? 'Passkey kaldırıldı.' : 'Passkey removed.',
+      });
+      await loadProfileData();
+    } catch {
+      setFeedback({
+        type: 'error',
+        text: lang === 'tr' ? 'Bağlantı hatası.' : 'Network error.',
+      });
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
+  const handleStartTotpEnroll = async () => {
+    setMfaBusy(true);
+    setFeedback(null);
+
+    try {
+      const { data: existingFactors } = await supabase.auth.mfa.listFactors();
+      for (const f of existingFactors?.totp || []) {
+        if (f.status !== 'verified') {
+          await supabase.auth.mfa.unenroll({ factorId: f.id });
+        }
+      }
+
+      const { data, error } = await supabase.auth.mfa.enroll({
+        factorType: 'totp',
+        friendlyName: `Caesar Authenticator (${Date.now()})`,
+      });
+      if (error || !data) {
+        setFeedback({
+          type: 'error',
+          text:
+            error?.message ||
+            (lang === 'tr'
+              ? 'TOTP kurulumu başlatılamadı.'
+              : 'Failed to start TOTP setup.'),
+        });
+        return;
+      }
+
+      setTotpSetup({
+        factorId: data.id,
+        qrCode: data.totp.qr_code,
+        secret: data.totp.secret,
+      });
+      setTotpVerifyCode('');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setFeedback({ type: 'error', text: msg });
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
+  const handleConfirmTotpEnroll = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!totpSetup || totpVerifyCode.trim().length < 6) return;
+
+    setMfaBusy(true);
+    setFeedback(null);
+
+    try {
+      const { error: challengeErr } =
+        await supabase.auth.mfa.challengeAndVerify({
+          factorId: totpSetup.factorId,
+          code: totpVerifyCode.trim(),
+        });
+
+      if (challengeErr) {
+        setFeedback({
+          type: 'error',
+          text:
+            lang === 'tr'
+              ? 'Geçersiz 6 haneli doğrulama kodu.'
+              : 'Invalid 6-digit verification code.',
+        });
+        return;
+      }
+
+      await fetch('/api/auth/mfa/verify-totp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'enroll',
+          factor_id: totpSetup.factorId,
+        }),
+      });
+
+      setTotpSetup(null);
+      setTotpVerifyCode('');
+      setFeedback({
+        type: 'success',
+        text:
+          lang === 'tr'
+            ? 'Doğrulayıcı uygulama (TOTP) başarıyla etkinleştirildi.'
+            : 'Authenticator App (TOTP) enabled.',
+      });
+      await loadProfileData();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setFeedback({ type: 'error', text: msg });
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
+  const handleRemoveTotpFactor = async (factorId: string) => {
+    if (
+      mfaRequired &&
+      verifiedTotp.length <= 1 &&
+      passkeys.length === 0
+    ) {
+      setFeedback({
+        type: 'error',
+        text:
+          lang === 'tr'
+            ? 'Kademe 0–1 hesaplarında aktif Passkey yokken son TOTP faktörü kaldırılamaz.'
+            : 'Tier 0–1 accounts cannot disable their last TOTP factor without an active Passkey.',
+      });
+      return;
+    }
+
+    setMfaBusy(true);
+    setFeedback(null);
+
+    try {
+      const { error } = await supabase.auth.mfa.unenroll({ factorId });
+      if (error) {
+        setFeedback({ type: 'error', text: error.message });
+        return;
+      }
+      setFeedback({
+        type: 'success',
+        text:
+          lang === 'tr'
+            ? 'Doğrulayıcı uygulama bağlantısı kaldırıldı.'
+            : 'Authenticator App factor removed.',
+      });
+      await loadProfileData();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setFeedback({ type: 'error', text: msg });
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
   return (
     <>
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-3 sm:p-4 font-sans animate-fade-in">
-        <div className="bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 rounded-2xl w-[calc(100vw-1rem)] sm:w-full max-w-lg max-h-[90dvh] flex flex-col shadow-2xl overflow-hidden">
+        <div className="bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-800 rounded-2xl w-[calc(100vw-1rem)] sm:w-full max-w-xl max-h-[92dvh] flex flex-col shadow-2xl overflow-hidden">
           {/* Header */}
           <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
             <div>
@@ -235,13 +598,15 @@ export default function UserProfileModal({
                   : 'PERSONAL CORPORATE PROFILE'}
               </span>
               <h2 className="text-base font-bold text-slate-900 dark:text-white uppercase">
-                {lang === 'tr' ? 'Profilim & Hesap Kimliği' : 'My Profile & Identity'}
+                {lang === 'tr'
+                  ? 'Profilim, Organizasyon & Güvenlik'
+                  : 'My Profile, Organization & Security'}
               </h2>
             </div>
             <button
               type="button"
               onClick={onClose}
-              className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              className="w-10 h-10 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
               aria-label="Close"
             >
               ✕
@@ -251,14 +616,14 @@ export default function UserProfileModal({
           {/* Content */}
           <div className="p-5 overflow-y-auto space-y-5 flex-1">
             {loading && !profile ? (
-              <div className="py-12 text-center text-xs text-slate-500">
+              <div className="py-12 text-center text-xs text-slate-500 font-light">
                 {lang === 'tr' ? 'Profil yükleniyor...' : 'Loading profile...'}
               </div>
             ) : (
               <>
                 {/* Avatar & Identity Card */}
                 <div className="flex flex-col sm:flex-row items-center gap-4 p-4 rounded-2xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800">
-                  <div className="relative w-24 h-24 rounded-full overflow-hidden border-2 border-blue-500/30 bg-slate-200 dark:bg-slate-800 flex items-center justify-center shrink-0">
+                  <div className="relative w-20 h-20 rounded-full overflow-hidden border-2 border-blue-500/30 bg-slate-200 dark:bg-slate-800 flex items-center justify-center shrink-0">
                     {profile?.avatar_url ? (
                       <img
                         src={profile.avatar_url}
@@ -305,7 +670,7 @@ export default function UserProfileModal({
                         type="button"
                         disabled={avatarBusy || !profile}
                         onClick={() => setIsWebcamOpen(true)}
-                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-[11px] font-bold transition-colors cursor-pointer"
+                        className="h-10 px-3 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-[11px] font-bold transition-colors cursor-pointer"
                       >
                         {lang === 'tr' ? 'Kamera' : 'Camera'}
                       </button>
@@ -313,7 +678,7 @@ export default function UserProfileModal({
                         type="button"
                         disabled={avatarBusy || !profile}
                         onClick={() => fileInputRef.current?.click()}
-                        className="min-h-[36px] px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-bold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                        className="h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-bold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
                       >
                         {lang === 'tr' ? 'Cihazdan Yükle' : 'Upload Photo'}
                       </button>
@@ -322,7 +687,7 @@ export default function UserProfileModal({
                           type="button"
                           disabled={avatarBusy}
                           onClick={handleRemoveAvatar}
-                          className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-rose-200 dark:border-rose-800/60 text-rose-600 dark:text-rose-400 text-[11px] font-bold hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                          className="h-10 px-2.5 rounded-xl border border-rose-200 dark:border-rose-800/60 text-rose-600 dark:text-rose-400 text-[11px] font-bold hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
                         >
                           {lang === 'tr' ? 'Kaldır' : 'Remove'}
                         </button>
@@ -355,73 +720,356 @@ export default function UserProfileModal({
                     </span>
                     <span className="font-bold text-emerald-600 dark:text-emerald-400 block mt-0.5 truncate">
                       {profile?.team?.name ||
+                        teams[0]?.name ||
                         (lang === 'tr' ? 'Genel Merkez' : 'Central Hub')}{' '}
                       • {profile?.operational_status || 'ACTIVE'}
                     </span>
                   </div>
                 </div>
 
-                {/* Tier 0 Security Vault Quick Card */}
-                {currentRole === 'SYSTEM_ADMIN' && onOpenDevVault && (
-                  <div className="p-3.5 rounded-xl bg-purple-50 dark:bg-purple-950/40 border border-purple-300 dark:border-purple-800 flex items-center justify-between gap-3">
+                {/* Organization & Supervisor Hierarchy */}
+                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-3">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                    {lang === 'tr'
+                      ? 'Organizasyon & Bağlı Olduğu Yönetici'
+                      : 'Organization & Immediate Supervisor'}
+                  </span>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                     <div>
-                      <span className="text-xs font-bold text-purple-900 dark:text-purple-200 block">
-                        {lang === 'tr'
-                          ? 'Geliştirici Güvenlik Kasası (Tier 0)'
-                          : 'Developer Security Vault (Tier 0)'}
+                      <span className="text-[10px] font-bold uppercase text-slate-400 block mb-1">
+                        {lang === 'tr' ? 'Departmanlar' : 'Department(s)'}
                       </span>
-                      <span className="text-[11px] font-light text-purple-700 dark:text-purple-300">
-                        {isDevElevated
-                          ? lang === 'tr'
-                            ? 'Kasa şu anda açık (15 dk yetki aktif).'
-                            : 'Vault is currently unlocked (15m elevation active).'
-                          : lang === 'tr'
-                          ? 'Root işlemleri için PIN doğrulaması gerekir.'
-                          : 'PIN verification required for protected root mutations.'}
-                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {departments.length > 0 ? (
+                          departments.map((d) => (
+                            <span
+                              key={d.id}
+                              className="px-2 py-0.5 rounded-lg bg-blue-100/80 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 text-[11px] font-bold"
+                            >
+                              {lang === 'tr' ? d.name_tr : d.name_en}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="text-xs font-light text-slate-500">
+                            {roleMeta?.department}
+                          </span>
+                        )}
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={onOpenDevVault}
-                      className="min-h-[38px] px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
-                    >
-                      {isDevElevated
-                        ? lang === 'tr'
-                          ? 'Yenile'
-                          : 'Re-Verify'
-                        : lang === 'tr'
-                        ? 'Kasayı Aç'
-                        : 'Unlock Vault'}
-                    </button>
+
+                    <div>
+                      <span className="text-[10px] font-bold uppercase text-slate-400 block mb-1">
+                        {lang === 'tr' ? 'Ekipler' : 'Team(s)'}
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {teams.length > 0 ? (
+                          teams.map((tm) => (
+                            <span
+                              key={tm.id}
+                              className="px-2 py-0.5 rounded-lg bg-slate-200/80 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[11px] font-bold"
+                            >
+                              {tm.name}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="text-xs font-light text-slate-500 dark:text-slate-400">
+                            {lang === 'tr'
+                              ? 'Genel Merkez (Ekip Atanmamış)'
+                              : 'Central Hub (No Team Assigned)'}
+                          </span>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                )}
+
+                  <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800">
+                    <span className="text-[10px] font-bold uppercase text-slate-400 block mb-1">
+                      {lang === 'tr'
+                        ? 'Doğrudan Bağlı Yönetici (Supervisor)'
+                        : 'Immediate Supervisor'}
+                    </span>
+                    {supervisor ? (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="text-xs font-bold text-slate-900 dark:text-white block">
+                            {supervisor.full_name}
+                          </span>
+                          <span className="text-[11px] font-light text-slate-500 dark:text-slate-400">
+                            {supervisor.job_title ||
+                              (lang === 'tr'
+                                ? ROLE_METADATA[supervisor.role]?.titleTr
+                                : ROLE_METADATA[supervisor.role]?.titleEn) ||
+                              supervisor.role}
+                          </span>
+                        </div>
+                        <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                          {supervisor.email}
+                        </span>
+                      </div>
+                    ) : (
+                      <span className="text-xs font-light text-slate-500 dark:text-slate-400">
+                        {lang === 'tr'
+                          ? 'Üst Düzey / Yönetici Atanmamış'
+                          : 'Top-Level / None Assigned'}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Security & Biometric MFA (Passkeys + TOTP) */}
+                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                        {lang === 'tr'
+                          ? 'Güvenlik & Biyometrik MFA'
+                          : 'Security & Biometric MFA'}
+                      </span>
+                      {rpId && (
+                        <span className="text-[10px] font-mono font-light text-slate-400">
+                          RP ID: {rpId}
+                        </span>
+                      )}
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        hasAnyMfa
+                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
+                          : mfaRequired
+                          ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300'
+                          : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                      }`}
+                    >
+                      {hasAnyMfa
+                        ? lang === 'tr'
+                          ? 'MFA Etkin'
+                          : 'MFA Active'
+                        : mfaRequired
+                        ? lang === 'tr'
+                          ? 'Zorunlu (Eksik)'
+                          : 'Required'
+                        : lang === 'tr'
+                        ? 'İsteğe Bağlı'
+                        : 'Optional'}
+                    </span>
+                  </div>
+
+                  {/* Passkey List & Enrollment */}
+                  <div className="space-y-2">
+                    <span className="text-[11px] font-bold text-slate-800 dark:text-slate-200 block">
+                      {lang === 'tr'
+                        ? 'Passkey Anahtarları (Touch ID / Face ID)'
+                        : 'Passkeys (Touch ID / Face ID)'}
+                    </span>
+
+                    {passkeys.length > 0 ? (
+                      <div className="space-y-1.5">
+                        {passkeys.map((pk) => (
+                          <div
+                            key={pk.id}
+                            className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                          >
+                            <div className="min-w-0">
+                              <span className="text-xs font-bold text-slate-900 dark:text-white block truncate">
+                                🔐 {pk.device_name || 'Passkey'}
+                              </span>
+                              <span className="text-[10px] font-light text-slate-400">
+                                {pk.last_used_at
+                                  ? `${
+                                      lang === 'tr' ? 'Son kullanım:' : 'Last used:'
+                                    } ${new Date(
+                                      pk.last_used_at
+                                    ).toLocaleDateString()}`
+                                  : lang === 'tr'
+                                  ? 'Henüz kullanılmadı'
+                                  : 'Never used'}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={mfaBusy}
+                              onClick={() => handleRemovePasskey(pk.id)}
+                              className="h-10 px-3 rounded-xl border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-[11px] font-bold hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer shrink-0"
+                            >
+                              {lang === 'tr' ? 'Kaldır' : 'Remove'}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] font-light text-slate-500 dark:text-slate-400">
+                        {lang === 'tr'
+                          ? 'Bu alan adı için kayıtlı Passkey bulunmuyor.'
+                          : 'No Passkeys enrolled for this domain yet.'}
+                      </p>
+                    )}
+
+                    <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                      <input
+                        type="text"
+                        value={passkeyLabel}
+                        onChange={(e) => setPasskeyLabel(e.target.value)}
+                        placeholder={
+                          lang === 'tr'
+                            ? 'Cihaz etiketi (Örn: MacBook Touch ID)'
+                            : 'Device label (e.g. MacBook Touch ID)'
+                        }
+                        className="flex-1 h-10 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white"
+                      />
+                      <button
+                        type="button"
+                        disabled={mfaBusy}
+                        onClick={handleAddPasskey}
+                        className="h-10 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
+                      >
+                        {lang === 'tr' ? '+ Passkey Ekle' : '+ Add Passkey'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* TOTP Authenticator App Fallback */}
+                  <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-slate-800 dark:text-slate-200">
+                        {lang === 'tr'
+                          ? 'Doğrulayıcı Uygulama (TOTP)'
+                          : 'Authenticator App (TOTP)'}
+                      </span>
+                      {!totpSetup && (
+                        <button
+                          type="button"
+                          disabled={mfaBusy}
+                          onClick={handleStartTotpEnroll}
+                          className="h-10 px-3 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-xs font-bold transition-colors cursor-pointer"
+                        >
+                          {lang === 'tr'
+                            ? 'Doğrulayıcı Ekle'
+                            : 'Enable Authenticator App'}
+                        </button>
+                      )}
+                    </div>
+
+                    {verifiedTotp.length > 0 && (
+                      <div className="space-y-1.5">
+                        {verifiedTotp.map((tf) => (
+                          <div
+                            key={tf.id}
+                            className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                          >
+                            <div className="min-w-0">
+                              <span className="text-xs font-bold text-slate-900 dark:text-white block truncate">
+                                📱 {tf.friendly_name || 'Authenticator App'}
+                              </span>
+                              <span className="text-[10px] font-light text-emerald-600 dark:text-emerald-400">
+                                {lang === 'tr' ? 'Doğrulandı' : 'Verified'}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={mfaBusy}
+                              onClick={() => handleRemoveTotpFactor(tf.id)}
+                              className="h-10 px-3 rounded-xl border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-[11px] font-bold hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer shrink-0"
+                            >
+                              {lang === 'tr' ? 'Devre Dışı' : 'Disable'}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {totpSetup && (
+                      <form
+                        onSubmit={handleConfirmTotpEnroll}
+                        className="p-3 rounded-xl bg-white dark:bg-slate-950 border border-blue-200 dark:border-blue-900 space-y-3"
+                      >
+                        <div className="flex flex-col sm:flex-row items-center gap-3">
+                          <img
+                            src={totpSetup.qrCode}
+                            alt="TOTP QR"
+                            className="w-28 h-28 rounded-lg bg-white p-1.5 border border-slate-200 shrink-0"
+                          />
+                          <div className="min-w-0 flex-1 space-y-1.5 text-center sm:text-left">
+                            <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                              {lang === 'tr'
+                                ? 'Uygulama ile Okutun veya Kodu Girin'
+                                : 'Scan QR or Enter Secret'}
+                            </span>
+                            <span className="text-[11px] font-mono font-bold text-slate-800 dark:text-slate-200 break-all select-all block">
+                              {totpSetup.secret}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            pattern="[0-9]{6}"
+                            maxLength={6}
+                            required
+                            value={totpVerifyCode}
+                            onChange={(e) =>
+                              setTotpVerifyCode(
+                                e.target.value.replace(/\D/g, '').slice(0, 6)
+                              )
+                            }
+                            placeholder={
+                              lang === 'tr' ? '6 haneli kod' : '6-digit code'
+                            }
+                            className="flex-1 h-10 px-3 text-center tracking-[0.3em] font-mono text-xs font-bold rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white"
+                          />
+                          <button
+                            type="submit"
+                            disabled={mfaBusy || totpVerifyCode.length < 6}
+                            className="h-10 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold cursor-pointer shrink-0"
+                          >
+                            {lang === 'tr' ? 'Doğrula' : 'Verify'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTotpSetup(null);
+                              setTotpVerifyCode('');
+                            }}
+                            className="h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 cursor-pointer shrink-0"
+                          >
+                            {lang === 'tr' ? 'İptal' : 'Cancel'}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                  </div>
+                </div>
 
                 {/* Self-Service Editable Fields */}
                 <form onSubmit={handleSaveSelfProfile} className="space-y-4">
-                  <div>
-                    <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
-                      {lang === 'tr' ? 'Ad Soyad' : 'Full Name'}
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      className="w-full min-h-[44px] bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs font-bold text-slate-900 dark:text-white"
-                    />
-                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
+                        {lang === 'tr' ? 'Ad Soyad' : 'Full Name'}
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={fullName}
+                        onChange={(e) => setFullName(e.target.value)}
+                        className="w-full h-10 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 text-xs font-bold text-slate-900 dark:text-white"
+                      />
+                    </div>
 
-                  <div>
-                    <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
-                      {lang === 'tr' ? 'Telefon Numarası' : 'Phone Number'}
-                    </label>
-                    <input
-                      type="tel"
-                      value={phoneNumber}
-                      onChange={(e) => setPhoneNumber(e.target.value)}
-                      placeholder="+90 533 000 0000"
-                      className="w-full min-h-[44px] bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs font-mono text-slate-900 dark:text-white"
-                    />
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
+                        {lang === 'tr' ? 'Telefon Numarası' : 'Phone Number'}
+                      </label>
+                      <input
+                        type="tel"
+                        value={phoneNumber}
+                        onChange={(e) => setPhoneNumber(e.target.value)}
+                        placeholder="+90 533 000 0000"
+                        className="w-full h-10 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 text-xs font-mono text-slate-900 dark:text-white"
+                      />
+                    </div>
                   </div>
 
                   {feedback && (
@@ -440,14 +1088,14 @@ export default function UserProfileModal({
                     <button
                       type="button"
                       onClick={onClose}
-                      className="w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      className="w-full sm:w-auto h-10 px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                     >
                       {lang === 'tr' ? 'Kapat' : 'Close'}
                     </button>
                     <button
                       type="submit"
                       disabled={saving || !profile}
-                      className="w-full sm:w-auto min-h-[44px] px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-bold transition-colors shadow-md cursor-pointer"
+                      className="w-full sm:w-auto h-10 px-5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-bold transition-colors shadow-md cursor-pointer"
                     >
                       {saving
                         ? lang === 'tr'

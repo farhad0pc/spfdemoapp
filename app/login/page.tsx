@@ -3,6 +3,8 @@
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import Image from 'next/image';
+import { startAuthentication } from '@simplewebauthn/browser';
+import type { PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/browser';
 import { supabase } from '@/lib/supabaseClient';
 import { DICTIONARY, useCaesarLanguage } from '@/lib/i18n';
 import ModuleLauncher, {
@@ -24,8 +26,16 @@ export default function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  const [passkeyLoading, setPasskeyLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  // TOTP Step-Up Challenge State
+  const [mfaChallenge, setMfaChallenge] = useState<{
+    factorId: string;
+    email: string;
+  } | null>(null);
+  const [totpCode, setTotpCode] = useState('');
 
   // Forgot Password Modal State
   const [showForgotModal, setShowForgotModal] = useState(false);
@@ -33,7 +43,7 @@ export default function LoginPage() {
   const [forgotLoading, setForgotLoading] = useState(false);
   const [forgotMessage, setForgotMessage] = useState<string | null>(null);
 
-  // Pre-select module and surface session/lockout notices from URL query params
+  // Pre-select module and surface session/lockout/MFA notices from URL query params
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
@@ -56,6 +66,21 @@ export default function LoginPage() {
           ? 'Hesabınız aktif değil veya askıya alınmıştır. Sistem yöneticisi ile iletişime geçiniz.'
           : 'Your account is inactive or suspended. Please contact your system administrator.'
       );
+    } else if (reason === 'mfa_required') {
+      void (async () => {
+        const { data: userRes } = await supabase.auth.getUser();
+        const { data: factors } = await supabase.auth.mfa.listFactors();
+        const verifiedTotp = factors?.totp?.find(
+          (f) => f.status === 'verified'
+        );
+        if (verifiedTotp && userRes.user?.email) {
+          setSelectedModule((prev) => prev || 'purchasing');
+          setMfaChallenge({
+            factorId: verifiedTotp.id,
+            email: userRes.user.email,
+          });
+        }
+      })();
     }
 
     if (params.get('activated') === '1') {
@@ -80,6 +105,23 @@ export default function LoginPage() {
         : 'Corporate Email Address',
     lblPassword: lang === 'tr' ? 'Parola' : 'Password',
     btnLogin: lang === 'tr' ? 'Sisteme Giriş Yap' : 'Sign In to Portal',
+    btnPasskey:
+      lang === 'tr'
+        ? 'Passkey ile Giriş (Touch ID / Face ID)'
+        : 'Sign in with Passkey (Touch ID / Face ID)',
+    orDivider: lang === 'tr' ? 'veya biyometrik anahtar' : 'or biometric passkey',
+    totpTitle:
+      lang === 'tr'
+        ? '2 Adımlı Doğrulama (TOTP)'
+        : 'Two-Factor Verification (TOTP)',
+    totpDesc:
+      lang === 'tr'
+        ? 'Doğrulayıcı uygulamanızdaki 6 haneli tek kullanımlık kodu giriniz.'
+        : 'Enter the 6-digit code from your Authenticator App.',
+    btnVerifyTotp:
+      lang === 'tr' ? 'Doğrula ve Giriş Yap' : 'Verify & Complete Sign In',
+    btnBackToCreds:
+      lang === 'tr' ? '← Geri Dön' : '← Back to Sign In',
     forgotPassword: lang === 'tr' ? 'Şifremi Unuttum?' : 'Forgot Password?',
     forgotTitle:
       lang === 'tr'
@@ -115,12 +157,25 @@ export default function LoginPage() {
       const data = await res.json();
 
       if (!res.ok) {
+        const localizedErr =
+          lang === 'tr'
+            ? data.error_tr || data.error
+            : data.error_en || data.error;
         setErrorMessage(
-          data.error ||
+          localizedErr ||
             (lang === 'tr'
               ? 'Giriş yapılamadı. Bilgilerinizi kontrol ediniz.'
               : 'Authentication failed. Please check your credentials.')
         );
+        setLoading(false);
+        return;
+      }
+
+      if (data.mfa_required && data.factor_id) {
+        setMfaChallenge({
+          factorId: String(data.factor_id),
+          email: String(data.email || email.trim().toLowerCase()),
+        });
         setLoading(false);
         return;
       }
@@ -138,6 +193,129 @@ export default function LoginPage() {
       const msg = err instanceof Error ? err.message : String(err);
       setErrorMessage(msg);
       setLoading(false);
+    }
+  };
+
+  const handleTotpVerify = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mfaChallenge || totpCode.trim().length < 6) return;
+
+    setLoading(true);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    const targetModule: ActiveModuleKey = selectedModule || 'purchasing';
+
+    try {
+      const res = await fetch('/api/auth/mfa/verify-totp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'login',
+          factor_id: mfaChallenge.factorId,
+          code: totpCode.trim(),
+        }),
+      });
+      const data = await res.json();
+
+      if (!res.ok) {
+        const localizedErr =
+          lang === 'tr'
+            ? data.error_tr || data.error
+            : data.error_en || data.error;
+        setErrorMessage(
+          localizedErr ||
+            (lang === 'tr'
+              ? 'Doğrulama kodu geçersiz.'
+              : 'Invalid verification code.')
+        );
+        setLoading(false);
+        return;
+      }
+
+      setSuccessMessage(
+        lang === 'tr'
+          ? '2FA doğrulandı. Yönlendiriliyorsunuz...'
+          : '2FA verified. Redirecting...'
+      );
+      setTimeout(() => {
+        router.replace(`/?module=${encodeURIComponent(targetModule)}`);
+      }, 300);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMessage(msg);
+      setLoading(false);
+    }
+  };
+
+  const handlePasskeyLogin = async () => {
+    setPasskeyLoading(true);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    const targetModule: ActiveModuleKey = selectedModule || 'purchasing';
+
+    try {
+      const optRes = await fetch('/api/auth/passkey/login-options', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: email.trim() ? email.trim().toLowerCase() : undefined,
+        }),
+      });
+
+      const optData = await optRes.json();
+      if (!optRes.ok || !optData.options) {
+        const localizedErr =
+          lang === 'tr'
+            ? optData.error_tr || optData.error
+            : optData.error_en || optData.error;
+        setErrorMessage(
+          localizedErr ||
+            (lang === 'tr'
+              ? 'Passkey oturumu başlatılamadı.'
+              : 'Unable to start Passkey authentication.')
+        );
+        setPasskeyLoading(false);
+        return;
+      }
+
+      const assertion = await startAuthentication({
+        optionsJSON: optData.options as PublicKeyCredentialRequestOptionsJSON,
+      });
+
+      const verifyRes = await fetch('/api/auth/passkey/login-verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ response: assertion }),
+      });
+
+      const verifyData = await verifyRes.json();
+      if (!verifyRes.ok) {
+        const localizedErr =
+          lang === 'tr'
+            ? verifyData.error_tr || verifyData.error
+            : verifyData.error_en || verifyData.error;
+        setErrorMessage(
+          localizedErr ||
+            (lang === 'tr'
+              ? 'Passkey doğrulanamadı.'
+              : 'Passkey verification failed.')
+        );
+        setPasskeyLoading(false);
+        return;
+      }
+
+      setSuccessMessage(
+        lang === 'tr'
+          ? 'Biyometrik Passkey doğrulandı. Yönlendiriliyorsunuz...'
+          : 'Biometric Passkey verified. Redirecting...'
+      );
+      setTimeout(() => {
+        router.replace(`/?module=${encodeURIComponent(targetModule)}`);
+      }, 300);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMessage(msg);
+      setPasskeyLoading(false);
     }
   };
 
@@ -185,7 +363,7 @@ export default function LoginPage() {
           }}
         />
       ) : (
-        /* STEP 2: CREDENTIAL AUTHENTICATION FORM */
+        /* STEP 2: CREDENTIAL & PASSKEY / TOTP AUTHENTICATION FORM */
         <div className="w-full max-w-md mx-auto animate-fade-in">
           <div className="w-full text-center px-2">
             {/* Emblem */}
@@ -213,7 +391,7 @@ export default function LoginPage() {
 
           <div className="mt-5 w-full">
             <div className="w-full max-w-md mx-auto overflow-hidden bg-white dark:bg-[#0f172a] py-6 px-4 sm:py-7 sm:px-8 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-800 space-y-5">
-              {/* Target Module Banner & <- Change Module Action (Wraps Cleanly on Mobile) */}
+              {/* Target Module Banner & <- Change Module Action */}
               <div className="flex flex-wrap items-center justify-between gap-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800">
                 <div className="flex items-center space-x-2.5 min-w-0 flex-1">
                   <div className="w-9 h-9 rounded-xl bg-blue-600/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 flex items-center justify-center shrink-0">
@@ -236,9 +414,10 @@ export default function LoginPage() {
                   onClick={() => {
                     setErrorMessage(null);
                     setSuccessMessage(null);
+                    setMfaChallenge(null);
                     setSelectedModule(null);
                   }}
-                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-[11px] font-bold shrink-0 transition-colors cursor-pointer"
+                  className="h-10 px-3 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-[11px] font-bold shrink-0 transition-colors cursor-pointer"
                 >
                   {tl.changeModule}
                 </button>
@@ -283,56 +462,129 @@ export default function LoginPage() {
                 </div>
               )}
 
-              {/* Single Clean Credential Form */}
-              <form onSubmit={handleLogin} className="space-y-4">
-                <div>
-                  <label className="block text-[11px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
-                    {t.lblEmail}
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="name@caesar-projects.com"
-                    className="w-full min-h-[44px] h-11 sm:h-10 px-3.5 py-2 text-xs font-bold rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
+              {mfaChallenge ? (
+                /* TOTP 2FA CHALLENGE STEP */
+                <form onSubmit={handleTotpVerify} className="space-y-4">
+                  <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800">
+                    <div className="text-xs font-bold text-blue-900 dark:text-blue-200 uppercase">
+                      {t.totpTitle}
+                    </div>
+                    <p className="text-[11px] font-light text-blue-700 dark:text-blue-300 mt-0.5">
+                      {t.totpDesc}
+                    </p>
+                    <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-1">
+                      {mfaChallenge.email}
+                    </div>
+                  </div>
 
-                <div>
-                  <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
-                    <label className="block text-[11px] font-bold uppercase text-slate-500 dark:text-slate-400">
-                      {t.lblPassword}
-                    </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]{6}"
+                    maxLength={6}
+                    autoFocus
+                    required
+                    value={totpCode}
+                    onChange={(e) =>
+                      setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))
+                    }
+                    placeholder="123456"
+                    className="w-full h-10 px-3.5 text-center tracking-[0.45em] font-mono text-base font-bold rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                  />
+
+                  <div className="flex gap-2">
                     <button
                       type="button"
                       onClick={() => {
-                        setForgotEmail(email);
-                        setShowForgotModal(true);
+                        setMfaChallenge(null);
+                        setTotpCode('');
+                        setErrorMessage(null);
                       }}
-                      className="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                      className="h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
                     >
-                      {t.forgotPassword}
+                      {t.btnBackToCreds}
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={loading || totpCode.length < 6}
+                      className="flex-1 h-10 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-colors shadow-xs cursor-pointer"
+                    >
+                      {loading ? '...' : t.btnVerifyTotp}
                     </button>
                   </div>
-                  <input
-                    type="password"
-                    required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
-                    className="w-full min-h-[44px] h-11 sm:h-10 px-3.5 py-2 text-xs font-bold rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
+                </form>
+              ) : (
+                /* CREDENTIAL + PASSKEY AUTHENTICATION FORM */
+                <>
+                  <form onSubmit={handleLogin} className="space-y-4">
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
+                        {t.lblEmail}
+                      </label>
+                      <input
+                        type="email"
+                        required
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="name@caesar-projects.com"
+                        className="w-full h-10 px-3.5 text-xs font-bold rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
 
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="w-full min-h-[44px] h-11 sm:h-10 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-colors shadow-xs cursor-pointer"
-                >
-                  {loading ? '...' : t.btnLogin}
-                </button>
-              </form>
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
+                        <label className="block text-[11px] font-bold uppercase text-slate-500 dark:text-slate-400">
+                          {t.lblPassword}
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setForgotEmail(email);
+                            setShowForgotModal(true);
+                          }}
+                          className="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                        >
+                          {t.forgotPassword}
+                        </button>
+                      </div>
+                      <input
+                        type="password"
+                        required
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="••••••••"
+                        className="w-full h-10 px-3.5 text-xs font-bold rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={loading || passkeyLoading}
+                      className="w-full h-10 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-colors shadow-xs cursor-pointer"
+                    >
+                      {loading ? '...' : t.btnLogin}
+                    </button>
+                  </form>
+
+                  <div className="relative flex items-center py-1">
+                    <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
+                    <span className="shrink-0 mx-3 text-[10px] font-light uppercase tracking-wider text-slate-400">
+                      {t.orDivider}
+                    </span>
+                    <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={loading || passkeyLoading}
+                    onClick={handlePasskeyLogin}
+                    className="w-full h-10 bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-50 text-white rounded-xl border border-amber-500/40 text-xs font-bold uppercase tracking-wider transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <span>🔐</span>
+                    <span>{passkeyLoading ? '...' : t.btnPasskey}</span>
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -362,21 +614,21 @@ export default function LoginPage() {
                 value={forgotEmail}
                 onChange={(e) => setForgotEmail(e.target.value)}
                 placeholder="name@caesar-projects.com"
-                className="w-full min-h-[44px] h-11 sm:h-10 px-3.5 py-2 text-xs font-bold rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-hidden"
+                className="w-full h-10 px-3.5 text-xs font-bold rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-hidden"
               />
 
               <div className="flex justify-end space-x-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setShowForgotModal(false)}
-                  className="min-h-[44px] h-10 px-4 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-bold cursor-pointer"
+                  className="h-10 px-4 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-bold cursor-pointer"
                 >
                   {t.btnCancel}
                 </button>
                 <button
                   type="submit"
                   disabled={forgotLoading}
-                  className="min-h-[44px] h-10 px-4 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold cursor-pointer"
+                  className="h-10 px-4 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold cursor-pointer"
                 >
                   {forgotLoading ? '...' : t.btnSendReset}
                 </button>

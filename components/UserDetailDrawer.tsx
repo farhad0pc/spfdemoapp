@@ -107,6 +107,8 @@ function UserDetailDrawerContent({
   const canAdminResetPassword =
     currentRole === 'SYSTEM_ADMIN' ||
     (currentRole === 'EXECUTIVE' && !isRootTarget && (meta?.tier ?? 4) >= 2);
+  const canAdminResetMfa =
+    currentRole === 'SYSTEM_ADMIN' && !isRootTarget;
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -407,6 +409,59 @@ function UserDetailDrawerContent({
               : 'Temporary password assigned successfully.',
         });
       }
+    } catch {
+      setFeedback({
+        type: 'error',
+        text: lang === 'tr' ? 'Bağlantı hatası.' : 'Network error.',
+      });
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  const handleAdminResetMfa = async () => {
+    if (!canAdminResetMfa) return;
+    if (
+      !confirm(
+        lang === 'tr'
+          ? `${user.full_name} kullanıcısının tüm Passkey ve TOTP doğrulayıcı kayıtlarını sıfırlamak istediğinize emin misiniz?`
+          : `Reset all Passkey and TOTP MFA enrollments for ${user.full_name}?`
+      )
+    ) {
+      return;
+    }
+
+    setAdminBusy(true);
+    setFeedback(null);
+
+    try {
+      const res = await fetch('/api/auth/admin-reset-mfa', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: user.id }),
+      });
+      const data = (await res.json()) as Record<string, unknown>;
+      if (!res.ok) {
+        setFeedback({
+          type: 'error',
+          text: resolveApiError(
+            data,
+            lang,
+            'MFA sıfırlama başarısız oldu.',
+            'Failed to reset MFA enrollments.'
+          ),
+        });
+        return;
+      }
+
+      setFeedback({
+        type: 'success',
+        text:
+          lang === 'tr'
+            ? 'Tüm Passkey ve TOTP MFA kayıtları sıfırlandı (MFA_RESET kaydedildi).'
+            : 'All Passkey and TOTP MFA enrollments reset (MFA_RESET logged).',
+      });
+      onUpdated();
     } catch {
       setFeedback({
         type: 'error',
@@ -774,8 +829,8 @@ function UserDetailDrawerContent({
             )}
           </form>
 
-          {/* Tier 0-1 Admin Override Controls (Activate Pending Invite & Password Reset) */}
-          {(canAdminActivate || canAdminResetPassword) && (
+          {/* Tier 0-1 Admin Override Controls (Activate Pending Invite, Password Reset & Tier 0 MFA Reset) */}
+          {(canAdminActivate || canAdminResetPassword || canAdminResetMfa) && (
             <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-4">
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -859,6 +914,31 @@ function UserDetailDrawerContent({
                         : 'Set Temp Password'}
                     </button>
                   </div>
+                </div>
+              )}
+
+              {canAdminResetMfa && (
+                <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="text-xs font-bold text-rose-700 dark:text-rose-300 block">
+                      {lang === 'tr'
+                        ? 'MFA Sıfırlama (Passkey & TOTP)'
+                        : 'Reset User MFA (Passkeys & TOTP)'}
+                    </span>
+                    <span className="text-[11px] font-light text-slate-500 dark:text-slate-400">
+                      {lang === 'tr'
+                        ? 'Kullanıcının biyometrik ve TOTP kayıtlarını temizler (Tier 0).'
+                        : 'Clears enrolled Passkeys and TOTP factors (Tier 0 only).'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={adminBusy}
+                    onClick={handleAdminResetMfa}
+                    className="h-10 px-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
+                  >
+                    {lang === 'tr' ? 'MFA Sıfırla' : 'Reset MFA'}
+                  </button>
                 </div>
               )}
             </div>

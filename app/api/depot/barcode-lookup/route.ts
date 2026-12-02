@@ -94,7 +94,7 @@ export async function GET(request: NextRequest) {
         method: 'GET',
         headers: {
           Accept: 'application/json',
-          'User-Agent': 'CaesarOperationsDepotLookup/2.9.1',
+          'User-Agent': 'CaesarOperationsDepotLookup/3.0.0',
         },
         signal: AbortSignal.timeout(3000),
       }
@@ -134,7 +134,7 @@ export async function GET(request: NextRequest) {
         method: 'GET',
         headers: {
           Accept: 'application/json',
-          'User-Agent': 'CaesarOperationsDepotLookup/2.9.1',
+          'User-Agent': 'CaesarOperationsDepotLookup/3.0.0',
         },
         signal: AbortSignal.timeout(3000),
       }

@@ -2,7 +2,13 @@ import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { getSessionFromRequest } from '@/lib/authSession';
 import { isProtectedRootUser } from '@/lib/rbac';
+import { getUserMfaStatus, getWebAuthnConfig } from '@/lib/webauthn';
 import { CorporateUserProfile, OperationalStatus } from '@/types/requisition';
+
+interface ExtendedCorporateRow extends CorporateUserProfile {
+  supervisor_id?: string | null;
+  mfa_enforced?: boolean | null;
+}
 
 export async function GET(request: NextRequest) {
   try {
@@ -27,23 +33,118 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const profile = profileRaw as CorporateUserProfile | null;
-    let teamName: string | null = null;
+    const profile = profileRaw as ExtendedCorporateRow | null;
+    const targetUserId = profile?.id || session.userId;
+    const { rpID } = getWebAuthnConfig(request);
 
-    if (profile?.team_id) {
-      try {
-        const { data: teamRow } = await supabaseAdmin
-          .from('teams')
-          .select('*')
-          .eq('id', profile.team_id)
-          .maybeSingle();
-        if (teamRow) {
-          const rawTeam = teamRow as Record<string, unknown>;
-          teamName = String(rawTeam.name || rawTeam.team_name || '');
-        }
-      } catch {
-        teamName = null;
+    // Hydrate Team(s), Department(s), Supervisor, and MFA Status in parallel
+    const [
+      membershipsRes,
+      departmentsRes,
+      teamsRes,
+      supervisorRes,
+      mfaStatus,
+    ] = await Promise.all([
+      targetUserId
+        ? supabaseAdmin
+            .from('user_team_memberships')
+            .select('department_id, team_id, is_primary')
+            .eq('user_id', targetUserId)
+        : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+      supabaseAdmin
+        .from('departments')
+        .select('id, code, name_en, name_tr')
+        .eq('is_active', true),
+      supabaseAdmin.from('teams').select('*'),
+      profile?.supervisor_id
+        ? supabaseAdmin
+            .from('corporate_users')
+            .select('id, full_name, email, job_title, role, department')
+            .eq('id', profile.supervisor_id)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+      targetUserId
+        ? getUserMfaStatus(targetUserId, session.authUserId, rpID)
+        : Promise.resolve({
+            rpId: rpID,
+            passkeys: [],
+            totpFactors: [],
+            verifiedTotpFactors: [],
+            hasPasskey: false,
+            hasTotp: false,
+          }),
+    ]);
+
+    const deptRows = (departmentsRes.data || []) as {
+      id: string;
+      code: string;
+      name_en: string;
+      name_tr: string;
+    }[];
+    const deptById = new Map(deptRows.map((d) => [d.id, d]));
+
+    const teamRows = (teamsRes.data || []) as Record<string, unknown>[];
+    const teamById = new Map<string, { id: string; name: string; department: string }>();
+    for (const row of teamRows) {
+      const tid = String(row.id || row.team_id || '');
+      if (tid) {
+        teamById.set(tid, {
+          id: tid,
+          name: String(
+            row.name || row.name_en || row.team_name || row.code || 'Team'
+          ),
+          department: String(row.department || profile?.department || 'SYSTEM'),
+        });
       }
+    }
+
+    const memberships = (membershipsRes.data || []) as {
+      department_id?: string | null;
+      team_id?: string | null;
+      is_primary?: boolean | null;
+    }[];
+
+    const deptSet = new Map<
+      string,
+      { id: string; code: string; name_en: string; name_tr: string }
+    >();
+    const teamSet = new Map<
+      string,
+      { id: string; name: string; department: string; is_primary: boolean }
+    >();
+
+    for (const m of memberships) {
+      if (m.department_id && deptById.has(m.department_id)) {
+        const d = deptById.get(m.department_id)!;
+        deptSet.set(d.id, d);
+      }
+      if (m.team_id && teamById.has(m.team_id)) {
+        const t = teamById.get(m.team_id)!;
+        teamSet.set(t.id, {
+          ...t,
+          is_primary: Boolean(m.is_primary),
+        });
+      }
+    }
+
+    const primaryDeptCode = profile?.department || session.department;
+    const matchedPrimaryDept = deptRows.find(
+      (d) => d.code.toUpperCase() === String(primaryDeptCode).toUpperCase()
+    );
+    if (matchedPrimaryDept) {
+      deptSet.set(matchedPrimaryDept.id, matchedPrimaryDept);
+    }
+
+    let teamName: string | null = null;
+    if (profile?.team_id && teamById.has(profile.team_id)) {
+      const primaryTeam = teamById.get(profile.team_id)!;
+      teamName = primaryTeam.name;
+      if (!teamSet.has(primaryTeam.id)) {
+        teamSet.set(primaryTeam.id, { ...primaryTeam, is_primary: true });
+      }
+    } else if (teamSet.size > 0) {
+      const firstTeam = Array.from(teamSet.values())[0];
+      teamName = firstTeam.name;
     }
 
     const isRoot = profile
@@ -62,12 +163,12 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({
       user: {
-        id: profile?.id || session.userId || '',
+        id: targetUserId,
         email: profile?.email || session.email,
         full_name: profile?.full_name || session.fullName || session.email,
         role: profile?.role || session.role,
-        department: profile?.department || 'SYSTEM',
-        authority_tier: profile?.authority_tier ?? 0,
+        department: primaryDeptCode,
+        authority_tier: profile?.authority_tier ?? session.authorityTier,
         account_status: profile?.account_status || 'ACTIVE',
         operational_status: resolvedOpStatus,
         phone_number: profile?.phone_number ?? null,
@@ -77,6 +178,26 @@ export async function GET(request: NextRequest) {
         avatar_url: profile?.avatar_url ?? null,
         is_protected_root: isRoot,
         last_login_at: profile?.last_login_at ?? null,
+      },
+      organization: {
+        primary_department: matchedPrimaryDept || {
+          id: primaryDeptCode,
+          code: primaryDeptCode,
+          name_en: primaryDeptCode,
+          name_tr: primaryDeptCode,
+        },
+        departments: Array.from(deptSet.values()),
+        teams: Array.from(teamSet.values()),
+        supervisor: supervisorRes.data || null,
+      },
+      security: {
+        rp_id: rpID,
+        mfa_required: session.authorityTier <= 1,
+        mfa_enforced: Boolean(profile?.mfa_enforced),
+        has_passkey: mfaStatus.hasPasskey,
+        has_totp: mfaStatus.hasTotp,
+        passkeys: mfaStatus.passkeys,
+        totp_factors: mfaStatus.totpFactors,
       },
       isDevElevated,
     });

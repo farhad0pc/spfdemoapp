@@ -9,12 +9,15 @@ import {
   resolveActiveCorporateProfile,
   setSessionStartCookie,
 } from '@/lib/authSession';
+import { isPasskeyVerifiedSession } from '@/lib/webauthn';
 
 const PUBLIC_PAGE_PREFIXES = ['/login', '/auth/accept-invite'];
 const PUBLIC_API_PREFIXES = [
   '/api/auth/login',
   '/api/auth/logout',
   '/api/auth/accept-invite',
+  '/api/auth/passkey/login-options',
+  '/api/auth/passkey/login-verify',
 ];
 
 export async function proxy(request: NextRequest) {
@@ -38,6 +41,7 @@ export async function proxy(request: NextRequest) {
     pathname.startsWith(prefix)
   );
   const isAcceptInvitePage = pathname.startsWith('/auth/accept-invite');
+  const isMfaVerifyApi = pathname.startsWith('/api/auth/mfa/verify-totp');
   const isApiRoute = pathname.startsWith('/api/');
 
   // 3. Initialize @supabase/ssr server client and synchronize cookies onto BOTH
@@ -74,7 +78,6 @@ export async function proxy(request: NextRequest) {
 
   // 5. Public onboarding & login routes (/login, /auth/accept-invite)
   if (isAcceptInvitePage) {
-    // Never redirect away from /auth/accept-invite so invited users can set their password
     return response;
   }
 
@@ -86,8 +89,16 @@ export async function proxy(request: NextRequest) {
           user,
           ceiling.startedAt
         );
+        const { data: aalData } =
+          await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+        const needsTotpStep =
+          aalData?.currentLevel === 'aal1' &&
+          aalData?.nextLevel === 'aal2' &&
+          (!profile ||
+            !isPasskeyVerifiedSession(request, profile.userId, user.id));
+
         const hasReason = request.nextUrl.searchParams.has('reason');
-        if (profile && !hasReason) {
+        if (profile && !hasReason && !needsTotpStep) {
           const homeUrl = new URL('/', request.url);
           const redirectRes = NextResponse.redirect(homeUrl);
           for (const cookie of response.cookies.getAll()) {
@@ -152,6 +163,28 @@ export async function proxy(request: NextRequest) {
         );
     clearAllAuthCookies(request, lockRes);
     return lockRes;
+  }
+
+  // 9. Enforce pending TOTP challenge (aal1 -> aal2) unless authenticated via Passkey
+  if (!isMfaVerifyApi) {
+    const { data: aalData } =
+      await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+    const needsTotpStep =
+      aalData?.currentLevel === 'aal1' &&
+      aalData?.nextLevel === 'aal2' &&
+      !isPasskeyVerifiedSession(request, profile.userId, user.id);
+
+    if (needsTotpStep) {
+      if (isApiRoute) {
+        return NextResponse.json(
+          { error: 'MFA verification required (TOTP).' },
+          { status: 401 }
+        );
+      }
+      return NextResponse.redirect(
+        new URL('/login?reason=mfa_required', request.url)
+      );
+    }
   }
 
   // Ensure 48h session start cookie is present when session started from browser client

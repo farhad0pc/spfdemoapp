@@ -17,6 +17,8 @@ export const LEGACY_COOKIE_NAMES = [
   'caesar_session',
   'caesar_failsafe_session',
   'caesar_dev_elevated',
+  'caesar_passkey_verified',
+  'caesar_webauthn_challenge',
 ] as const;
 
 export interface VerifiedAuthSession {

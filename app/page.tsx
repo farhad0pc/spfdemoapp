@@ -35,6 +35,7 @@ import RequisitionWorkspace from '@/components/RequisitionWorkspace';
 import DepoManagementWorkspace from '@/components/DepoManagementWorkspace';
 import UserManagementWorkspace from '@/components/UserManagementWorkspace';
 import UserProfileModal from '@/components/UserProfileModal';
+import MandatoryMfaGateModal from '@/components/MandatoryMfaGateModal';
 import Toast from '@/components/Toast';
 
 export default function PurchasingPortalPage() {
@@ -64,6 +65,8 @@ export default function PurchasingPortalPage() {
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(false);
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState<boolean>(false);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState<boolean>(false);
+  const [mfaGateRequired, setMfaGateRequired] = useState<boolean>(false);
+  const [mfaRpId, setMfaRpId] = useState<string>('');
   const [toastState, setToastState] = useState<{
     message: string;
     subMessage?: string;
@@ -140,6 +143,8 @@ export default function PurchasingPortalPage() {
             (data.role as RoleTier | undefined) || 'TECH_OFFICE_USER';
           setCurrentRole(resolvedRole);
           setAuthenticatedRole(resolvedRole);
+          setMfaGateRequired(Boolean(data.mfa_status?.required));
+          setMfaRpId(String(data.mfa_status?.rp_id || ''));
           applyRequestedModuleRouting(resolvedRole);
           return;
         }
@@ -866,6 +871,24 @@ export default function PurchasingPortalPage() {
             setCurrentUserAvatarUrl(patch.avatarUrl);
           }
         }}
+      />
+
+      {/* Mandatory Tier 0–1 MFA Gate Modal */}
+      <MandatoryMfaGateModal
+        isOpen={isLoggedIn && mfaGateRequired}
+        lang={lang}
+        userEmail={currentUserEmail || ''}
+        roleTitle={
+          lang === 'tr'
+            ? ROLE_METADATA[authenticatedRole]?.titleTr || authenticatedRole
+            : ROLE_METADATA[authenticatedRole]?.titleEn || authenticatedRole
+        }
+        rpId={mfaRpId}
+        onEnrolled={() => {
+          setMfaGateRequired(false);
+          void checkSession();
+        }}
+        onLogout={handleLogout}
       />
 
       {/* Toast Notification */}

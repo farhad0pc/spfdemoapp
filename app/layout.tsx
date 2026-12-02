@@ -23,17 +23,17 @@ export const metadata: Metadata = {
   icons: {
     icon: [
       {
-        url: "https://res.cloudinary.com/iczztnnz/image/upload/v1796022626/caesar_hub_B_no_BG.png?v=2.9.9b",
+        url: "https://res.cloudinary.com/iczztnnz/image/upload/v1796022626/caesar_hub_B_no_BG.png?v=3.0.0",
       },
       {
-        url: "/icon-192.png?v=2.9.9b",
+        url: "/icon-192.png?v=3.0.0",
         sizes: "192x192",
         type: "image/png",
       },
     ],
     apple: [
       {
-        url: "/apple-touch-icon.png?v=2.9.9b",
+        url: "/apple-touch-icon.png?v=3.0.0",
         sizes: "180x180",
         type: "image/png",
       },

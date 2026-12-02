@@ -1,9 +1,9 @@
 # Caesar Purchasing Sub-Ledger & Procurement Ecosystem — Project Context
-**Version:** v2.9.7 (Technical Intake Catalog Picker & Reset Controls + Depot Hero Action Colors & Light Blue Table Header)  
-**Last Updated:** 2026-11-26  
+**Version:** v3.0.0 (Enterprise `@supabase/ssr` Auth, 48h Session Ceiling, WebAuthn Passkeys, TOTP Fallback & 3NF Org Hierarchy)  
+**Last Updated:** 2026-12-02  
 **Lead Systems Architect:** Farhad Mokhtari  
-**Stack:** Next.js 16 (App Router), React 19, Tailwind CSS v4, Supabase (PostgreSQL 15 + Supabase Storage `inventory-media`)  
-**Status:** Compilation Clean (Exit Code 0: 0 errors, 0 warnings) — Milestone 2.9.7 Production Ready  
+**Stack:** Next.js 16 (App Router), React 19, Tailwind CSS v4, Supabase (PostgreSQL 15 + Supabase SSR Auth + Supabase Storage `inventory-media`)  
+**Status:** Compilation Clean (Exit Code 0: 0 errors, 0 warnings) — Milestone v3.0.0 Production Ready  
 
 ---
 
@@ -258,6 +258,13 @@ Milestone v2.9.8 is completed and verified clean:
 
 ## Milestone v2.9.9 — Enterprise User Governance, Root Security Vault, Team Hierarchy & Personal Profile Window
 - **Immutable Protected Root (`farhadmokhtari22@gmail.com`)**: Locked permanently at Tier 0 (`SYSTEM_ADMIN`) via database trigger (`trg_protect_root_developer`) and application-layer guardrails (`isProtectedRootUser`, `canViewProtectedRoot`). Hidden from Tiers 1–4 rosters and safeguarded from suspension or demotion.
+
+---
+
+## Milestone v3.0.0 — Security Hardening, `@supabase/ssr` Auth, WebAuthn Passkeys & TOTP MFA
+- **Stage 1 (3NF Org Hierarchy & RLS)**: Applied `supabase/migrations/20261201_security_rbac_3nf_hardening.sql` (`auth_user_id`, `supervisor_id`, `mfa_enforced`, `departments`, `teams`, `user_team_memberships`, `department_module_access`, `user_passkeys` with domain-scoped `rp_id`, `auth_audit_logs`, and `SECURITY DEFINER` RLS helpers).
+- **Stage 2 (`@supabase/ssr` & 48h Session Ceiling)**: Replaced custom HMAC session cookies and runtime failsafe/dev-verify bypasses with `@supabase/ssr` server/browser clients, strict `48h` session lifetime enforcement in `proxy.ts` and `lib/authSession.ts`, isolated `/auth/accept-invite` onboarding, `LOGOUT` audit ordering, single Tier 0 enforcement, and Tier 0–1 admin override endpoints (`admin-activate`, `admin-reset-password`).
+- **Stage 3 (WebAuthn Passkeys, TOTP Fallback & Mandatory Tier 0–1 MFA Gate)**: Implemented domain-scoped `@simplewebauthn/server` / `@simplewebauthn/browser` passkey registration/login (`register-options`, `register-verify`, `login-options`, `login-verify`, `DELETE /api/auth/passkey/[id]`), Supabase TOTP 2FA fallback (`POST /api/auth/mfa/verify-totp`), Tier 0 MFA reset (`POST /api/auth/admin-reset-mfa`), blocking `MandatoryMfaGateModal` for Tiers 0–1, and Organization & Supervisor hierarchy visibility in `My Profile`.
 - **Developer Security Vault (`/api/auth/dev-verify` & `DevVaultModal.tsx`)**: Step-up PIN verification using `crypto.scryptSync` and `crypto.timingSafeEqual` against `DEV_SECURITY_PIN_HASH`, issuing a 15-minute `HttpOnly` `caesar_dev_elevated` cookie with 5-attempt rate limiting and `user_audit_logs` telemetry.
 - **Option 1 Status & Suspension Matrix**:
   - Account Access (`account_status`: `'ACTIVE' | 'SUSPENDED'`) is restricted strictly to Tier 0 (`SYSTEM_ADMIN`) and Tier 1 (`EXECUTIVE`).

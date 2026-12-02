@@ -8,6 +8,7 @@ import {
   setSessionStartCookie,
   writeAuthAuditLog,
 } from '@/lib/authSession';
+import { getUserMfaStatus, getWebAuthnConfig } from '@/lib/webauthn';
 
 export async function POST(request: NextRequest) {
   try {
@@ -20,6 +21,8 @@ export async function POST(request: NextRequest) {
         {
           error:
             'E-posta ve parola zorunludur. / Email and password are required.',
+          error_en: 'Email and password are required.',
+          error_tr: 'E-posta ve parola zorunludur.',
         },
         { status: 400 }
       );
@@ -49,6 +52,8 @@ export async function POST(request: NextRequest) {
         {
           error:
             'Giriş yapılamadı. E-posta veya parolanızı kontrol ediniz. / Invalid email or password.',
+          error_en: 'Invalid email or password.',
+          error_tr: 'Giriş yapılamadı. E-posta veya parolanızı kontrol ediniz.',
         },
         { status: 401 }
       );
@@ -73,18 +78,53 @@ export async function POST(request: NextRequest) {
         metadata: { reason: reason || 'account_not_active' },
       });
 
-      const lockMessage =
+      const lockEn =
         reason === 'NOT_FOUND'
-          ? 'Kurumsal personel kaydı bulunamadı. Sistem yöneticisi ile iletişime geçiniz. / Corporate user record not found.'
-          : 'Hesabınız aktif değil veya askıya alınmıştır. Sistem yöneticisi ile iletişime geçiniz. / Account is inactive or suspended.';
+          ? 'Corporate user record not found. Contact your system administrator.'
+          : 'Account is inactive or suspended. Contact your system administrator.';
+      const lockTr =
+        reason === 'NOT_FOUND'
+          ? 'Kurumsal personel kaydı bulunamadı. Sistem yöneticisi ile iletişime geçiniz.'
+          : 'Hesabınız aktif değil veya askıya alınmıştır. Sistem yöneticisi ile iletişime geçiniz.';
 
       const lockResponse = NextResponse.json(
-        { error: lockMessage },
+        {
+          error: `${lockEn} / ${lockTr}`,
+          error_en: lockEn,
+          error_tr: lockTr,
+        },
         { status: 403 }
       );
       applyCookies(lockResponse);
       clearAllAuthCookies(request, lockResponse);
       return lockResponse;
+    }
+
+    // Check if user has a verified TOTP factor requiring aal1 -> aal2 step-up challenge
+    const [{ data: aalData }, { data: factorsData }] = await Promise.all([
+      supabase.auth.mfa.getAuthenticatorAssuranceLevel(),
+      supabase.auth.mfa.listFactors(),
+    ]);
+
+    const verifiedTotp = factorsData?.totp?.find(
+      (f) => f.status === 'verified'
+    );
+
+    if (
+      aalData?.currentLevel === 'aal1' &&
+      aalData?.nextLevel === 'aal2' &&
+      verifiedTotp
+    ) {
+      const mfaResponse = NextResponse.json({
+        success: true,
+        mfa_required: true,
+        factor_id: verifiedTotp.id,
+        email: profile.email,
+        role: profile.role,
+      });
+      applyCookies(mfaResponse);
+      setSessionStartCookie(mfaResponse);
+      return mfaResponse;
     }
 
     const nowIso = new Date().toISOString();
@@ -110,6 +150,7 @@ export async function POST(request: NextRequest) {
 
     const response = NextResponse.json({
       success: true,
+      mfa_required: false,
       email: profile.email,
       role: profile.role,
       department: profile.department,
@@ -135,6 +176,16 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ authenticated: false }, { status: 401 });
     }
 
+    const { rpID } = getWebAuthnConfig(request);
+    const mfaStatus = await getUserMfaStatus(
+      session.userId,
+      session.authUserId,
+      rpID
+    );
+    const enforcedTier = session.authorityTier <= 1;
+    const gateRequired =
+      enforcedTier && !mfaStatus.hasPasskey && !mfaStatus.hasTotp;
+
     return NextResponse.json({
       authenticated: true,
       email: session.email,
@@ -144,6 +195,14 @@ export async function GET(request: NextRequest) {
       full_name: session.fullName,
       avatar_url: session.avatarUrl,
       is_protected_root: session.isProtectedRoot,
+      mfa_status: {
+        required: gateRequired,
+        enforced_tier: enforcedTier,
+        has_passkey: mfaStatus.hasPasskey,
+        has_totp: mfaStatus.hasTotp,
+        passkey_count: mfaStatus.passkeys.length,
+        rp_id: rpID,
+      },
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
