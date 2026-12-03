@@ -182,8 +182,12 @@ export async function GET(request: NextRequest) {
 
   if (!code && !tokenHashParam && !(isInviteHashMode && bearerToken)) {
     return bilingualError(
-      'Invitation or recovery token is missing or invalid.',
-      'Davet veya parola sıfırlama belirteci (token) eksik ya da geçersiz.',
+      isRecoveryFlow
+        ? 'Password recovery token is missing, already used, or was opened on a different device.'
+        : 'Invitation or recovery token is missing or invalid.',
+      isRecoveryFlow
+        ? 'Parola sıfırlama bağlantısı eksik, daha önce kullanılmış veya farklı bir cihazda açılmış.'
+        : 'Davet veya parola sıfırlama belirteci (token) eksik ya da geçersiz.',
       400
     );
   }

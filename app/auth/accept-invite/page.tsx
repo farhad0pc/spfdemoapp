@@ -49,6 +49,10 @@ function AcceptInviteContent() {
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   const t = {
+    recoveryPkceNotice:
+      lang === 'tr'
+        ? 'Bu parola sıfırlama bağlantısı farklı bir cihazda açıldı. Lütfen sıfırlama isteğini başlattığınız tarayıcıdan açın veya sistem yöneticisinden yeni bir sıfırlama bağlantısı/geçici parola talep ediniz.'
+        : 'This password recovery link was opened on a different device. Please open it in the browser where the reset was requested, or ask an administrator for a fresh reset link or temporary password.',
     verifying: isRecoveryMode
       ? lang === 'tr'
         ? 'Parola sıfırlama bağlantısı doğrulanıyor...'
@@ -187,6 +191,12 @@ function AcceptInviteContent() {
           if (!exchangeErr && exchanged?.session?.access_token) {
             exchangedAccessToken = exchanged.session.access_token;
             exchangedRefreshToken = exchanged.session.refresh_token || '';
+          } else if (effectiveRecovery) {
+            if (!ignore) {
+              setErrorMessage(t.recoveryPkceNotice);
+              setLoading(false);
+            }
+            return;
           }
         } else if (tokenHash && effectiveRecovery) {
           const { data: otpData, error: otpErr } =
@@ -268,7 +278,7 @@ function AcceptInviteContent() {
     return () => {
       ignore = true;
     };
-  }, [token, code, tokenHash, otpType, recoveryParam, lang, t.invalidInvite]);
+  }, [token, code, tokenHash, otpType, recoveryParam, lang, t.invalidInvite, t.recoveryPkceNotice]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
