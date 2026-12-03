@@ -78,9 +78,14 @@ function UserDetailDrawerContent({
   const [saving, setSaving] = useState(false);
   const [adminBusy, setAdminBusy] = useState(false);
   const [tempPassword, setTempPassword] = useState('');
+  const [resetTab, setResetTab] = useState<'link' | 'temp_password'>('link');
+  const [sendResetEmail, setSendResetEmail] = useState(false);
   const [generatedRecoveryLink, setGeneratedRecoveryLink] = useState<
     string | null
   >(null);
+  const [recoveryExpiresAt, setRecoveryExpiresAt] = useState<string | null>(
+    null
+  );
   const [copiedRecoveryLink, setCopiedRecoveryLink] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
@@ -340,7 +345,7 @@ function UserDetailDrawerContent({
   };
 
   const handleAdminResetPassword = async (
-    mode: 'recovery_link' | 'temp_password'
+    mode: 'link' | 'temp_password'
   ) => {
     if (!canAdminResetPassword) return;
     if (mode === 'temp_password' && tempPassword.length < 8) {
@@ -357,6 +362,7 @@ function UserDetailDrawerContent({
     setAdminBusy(true);
     setFeedback(null);
     setGeneratedRecoveryLink(null);
+    setRecoveryExpiresAt(null);
     setCopiedRecoveryLink(false);
 
     try {
@@ -366,6 +372,7 @@ function UserDetailDrawerContent({
         body: JSON.stringify({
           user_id: user.id,
           mode,
+          sendEmail: mode === 'link' ? sendResetEmail : false,
           temporary_password:
             mode === 'temp_password' ? tempPassword : undefined,
         }),
@@ -384,23 +391,35 @@ function UserDetailDrawerContent({
         return;
       }
 
-      if (
-        mode === 'recovery_link' &&
-        typeof data.action_link === 'string' &&
-        data.action_link
-      ) {
-        setGeneratedRecoveryLink(data.action_link);
+      const issuedUrl =
+        typeof data.recoveryUrl === 'string' && data.recoveryUrl
+          ? data.recoveryUrl
+          : typeof data.action_link === 'string' && data.action_link
+          ? data.action_link
+          : '';
+
+      if (mode === 'link' && issuedUrl) {
+        setGeneratedRecoveryLink(issuedUrl);
+        if (typeof data.expiresAt === 'string' && data.expiresAt) {
+          setRecoveryExpiresAt(data.expiresAt);
+        }
         try {
-          await navigator.clipboard.writeText(data.action_link);
+          await navigator.clipboard.writeText(issuedUrl);
+          setCopiedRecoveryLink(true);
+          setTimeout(() => setCopiedRecoveryLink(false), 2000);
         } catch {
           // Clipboard optional
         }
+        const emailDispatched = Boolean(data.emailSent);
         setFeedback({
           type: 'success',
-          text:
-            lang === 'tr'
-              ? 'Parola sıfırlama bağlantısı oluşturuldu ve panoya kopyalandı.'
-              : 'Password recovery link generated and copied to clipboard.',
+          text: emailDispatched
+            ? lang === 'tr'
+              ? '24 saatlik sıfırlama bağlantısı oluşturuldu, kopyalandı ve e-posta ile gönderildi.'
+              : '24-hour recovery link generated, copied, and emailed to user.'
+            : lang === 'tr'
+            ? '24 saatlik parola sıfırlama bağlantısı oluşturuldu ve panoya kopyalandı.'
+            : '24-hour password recovery link generated and copied to clipboard.',
         });
       } else {
         setTempPassword('');
@@ -871,79 +890,149 @@ function UserDetailDrawerContent({
               )}
 
               {canAdminResetPassword && (
-                <div className="space-y-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
                       {lang === 'tr'
-                        ? 'Yönetici Parola Sıfırlama'
-                        : 'Admin Password Reset'}
+                        ? 'Yönetici Parola Sıfırlama & Kurtarma'
+                        : 'Admin Password Recovery & Reset'}
                     </span>
-                    <button
-                      type="button"
-                      disabled={adminBusy}
-                      onClick={() => handleAdminResetPassword('recovery_link')}
-                      className="h-10 px-3 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-xs font-bold transition-colors cursor-pointer"
-                    >
-                      {lang === 'tr'
-                        ? 'Sıfırlama Bağlantısı Oluştur'
-                        : 'Generate Recovery Link'}
-                    </button>
-                  </div>
-
-                  {generatedRecoveryLink && (
-                    <div className="p-2.5 rounded-xl bg-white dark:bg-slate-950 border border-blue-200 dark:border-blue-900 space-y-2">
-                      <div className="text-[10px] font-mono text-slate-600 dark:text-slate-300 break-all">
-                        {generatedRecoveryLink}
-                      </div>
+                    <div className="inline-flex rounded-xl bg-slate-200/70 dark:bg-slate-800 p-0.5">
                       <button
                         type="button"
-                        onClick={async () => {
-                          try {
-                            await navigator.clipboard.writeText(
-                              generatedRecoveryLink
-                            );
-                            setCopiedRecoveryLink(true);
-                            setTimeout(() => setCopiedRecoveryLink(false), 2000);
-                          } catch {
-                            // Ignore clipboard denial
-                          }
-                        }}
-                        className="h-10 w-full px-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition-colors cursor-pointer"
+                        onClick={() => setResetTab('link')}
+                        className={`px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase transition-colors cursor-pointer ${
+                          resetTab === 'link'
+                            ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400'
+                        }`}
                       >
-                        {copiedRecoveryLink
+                        {lang === 'tr' ? '24s Bağlantı' : '24h Link'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setResetTab('temp_password')}
+                        className={`px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase transition-colors cursor-pointer ${
+                          resetTab === 'temp_password'
+                            ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
+                        {lang === 'tr' ? 'Geçici Parola' : 'Temp Password'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {resetTab === 'link' ? (
+                    <div className="space-y-2.5">
+                      <label className="flex items-center gap-2 text-[11px] font-bold text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={sendResetEmail}
+                          onChange={(e) => setSendResetEmail(e.target.checked)}
+                          className="w-4 h-4 rounded border-slate-300 dark:border-slate-700 text-blue-600"
+                        />
+                        <span>
+                          {lang === 'tr'
+                            ? 'Bağlantıyı kurumsal e-posta adresine de gönder'
+                            : 'Also dispatch link via corporate email'}
+                        </span>
+                      </label>
+
+                      <button
+                        type="button"
+                        disabled={adminBusy}
+                        onClick={() => handleAdminResetPassword('link')}
+                        className="w-full h-10 px-3 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-bold transition-colors cursor-pointer shadow-xs"
+                      >
+                        {adminBusy
                           ? lang === 'tr'
-                            ? '✓ Bağlantı Kopyalandı'
-                            : '✓ Link Copied'
+                            ? 'Oluşturuluyor...'
+                            : 'Generating...'
                           : lang === 'tr'
-                          ? 'Bağlantıyı Kopyala'
-                          : 'Copy Link'}
+                          ? '24 Saatlik Sıfırlama Bağlantısı Oluştur'
+                          : 'Generate 24h Recovery Link'}
+                      </button>
+
+                      {generatedRecoveryLink && (
+                        <div className="p-2.5 rounded-xl bg-white dark:bg-slate-950 border border-blue-200 dark:border-blue-900 space-y-2">
+                          <div className="flex items-center justify-between text-[10px] font-bold uppercase text-blue-600 dark:text-blue-400">
+                            <span>
+                              {lang === 'tr'
+                                ? 'Tek Kullanımlık Kurtarma Bağlantısı'
+                                : 'Single-Use Recovery URL'}
+                            </span>
+                            {recoveryExpiresAt && (
+                              <span className="font-mono font-normal text-slate-500 dark:text-slate-400">
+                                {new Date(recoveryExpiresAt).toLocaleString(
+                                  lang === 'tr' ? 'tr-TR' : 'en-GB',
+                                  {
+                                    day: '2-digit',
+                                    month: '2-digit',
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  }
+                                )}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] font-mono text-slate-600 dark:text-slate-300 break-all select-all">
+                            {generatedRecoveryLink}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(
+                                  generatedRecoveryLink
+                                );
+                                setCopiedRecoveryLink(true);
+                                setTimeout(
+                                  () => setCopiedRecoveryLink(false),
+                                  2000
+                                );
+                              } catch {
+                                // Ignore clipboard denial
+                              }
+                            }}
+                            className="h-10 w-full px-3 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-xs font-bold transition-colors cursor-pointer"
+                          >
+                            {copiedRecoveryLink
+                              ? lang === 'tr'
+                                ? '✓ Bağlantı Panoya Kopyalandı'
+                                : '✓ Link Copied to Clipboard'
+                              : lang === 'tr'
+                              ? 'Bağlantıyı Kopyala'
+                              : 'Copy Link'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="password"
+                        value={tempPassword}
+                        onChange={(e) => setTempPassword(e.target.value)}
+                        placeholder={
+                          lang === 'tr'
+                            ? 'Geçici parola (min 8 karakter)'
+                            : 'Temporary password (min 8 chars)'
+                        }
+                        className="flex-1 h-10 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white"
+                      />
+                      <button
+                        type="button"
+                        disabled={adminBusy || tempPassword.length < 8}
+                        onClick={() => handleAdminResetPassword('temp_password')}
+                        className="h-10 px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600 disabled:opacity-50 text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
+                      >
+                        {lang === 'tr'
+                          ? 'Geçici Parola Ata'
+                          : 'Set Temp Password'}
                       </button>
                     </div>
                   )}
-
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <input
-                      type="password"
-                      value={tempPassword}
-                      onChange={(e) => setTempPassword(e.target.value)}
-                      placeholder={
-                        lang === 'tr'
-                          ? 'Geçici parola (min 8 karakter)'
-                          : 'Temporary password (min 8 chars)'
-                      }
-                      className="flex-1 h-10 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-900 dark:text-white"
-                    />
-                    <button
-                      type="button"
-                      disabled={adminBusy || tempPassword.length < 8}
-                      onClick={() => handleAdminResetPassword('temp_password')}
-                      className="h-10 px-3.5 rounded-xl bg-slate-800 hover:bg-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600 disabled:opacity-50 text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
-                    >
-                      {lang === 'tr'
-                        ? 'Geçici Parola Ata'
-                        : 'Set Temp Password'}
-                    </button>
-                  </div>
                 </div>
               )}
 

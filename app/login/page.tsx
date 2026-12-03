@@ -338,29 +338,45 @@ export default function LoginPage() {
 
   const handleForgotPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!forgotEmail) return;
+    if (!forgotEmail.trim()) return;
     setForgotLoading(true);
     setForgotMessage(null);
 
     try {
-      const resetBaseUrl = (
-        process.env.NEXT_PUBLIC_SITE_URL?.trim() ||
-        window.location.origin
-      ).replace(/\/+$/, '');
-      const { error } = await supabase.auth.resetPasswordForEmail(
-        forgotEmail.trim().toLowerCase(),
-        {
-          redirectTo: `${resetBaseUrl}/auth/accept-invite?type=recovery`,
-        }
-      );
+      const res = await fetch('/api/auth/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: forgotEmail.trim().toLowerCase(),
+        }),
+      });
+      const data = (await res.json()) as Record<string, unknown>;
 
-      if (error) {
-        setForgotMessage(error.message);
-      } else {
-        setForgotMessage(
+      if (!res.ok) {
+        const localizedErr =
           lang === 'tr'
-            ? 'Şifre sıfırlama bağlantısı e-posta adresinize gönderildi. Lütfen gelen kutunuzu kontrol ediniz.'
-            : 'Password reset link has been sent to your email. Please check your inbox.'
+            ? (typeof data.error_tr === 'string' && data.error_tr) ||
+              (typeof data.error === 'string' && data.error)
+            : (typeof data.error_en === 'string' && data.error_en) ||
+              (typeof data.error === 'string' && data.error);
+        setForgotMessage(
+          localizedErr ||
+            (lang === 'tr'
+              ? 'Şifre sıfırlama bağlantısı gönderilemedi.'
+              : 'Unable to send password reset link.')
+        );
+      } else {
+        const localizedSuccess =
+          lang === 'tr'
+            ? (typeof data.message_tr === 'string' && data.message_tr) ||
+              (typeof data.message === 'string' && data.message)
+            : (typeof data.message_en === 'string' && data.message_en) ||
+              (typeof data.message === 'string' && data.message);
+        setForgotMessage(
+          localizedSuccess ||
+            (lang === 'tr'
+              ? 'Bu e-posta adresine kayıtlı aktif bir kurumsal hesap varsa, parola sıfırlama bağlantısı gönderilmiştir.'
+              : 'If an active corporate account matches this email, a password reset link has been sent.')
         );
       }
     } catch (err: unknown) {

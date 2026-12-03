@@ -2,33 +2,21 @@ import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { getSessionFromRequest, writeAuthAuditLog } from '@/lib/authSession';
+import { sendPasswordRecoveryEmail } from '@/lib/emailService';
+import {
+  bilingualAuthError,
+  hashResetToken,
+  resolveOrProvisionAuthUserId,
+  resolvePortalBaseUrl,
+} from '@/lib/passwordRecovery';
 import { isProtectedRootUser } from '@/lib/rbac';
 import { CorporateUserProfile } from '@/types/requisition';
-
-function bilingualError(en: string, tr: string, status: number) {
-  return NextResponse.json(
-    {
-      error: `${en} / ${tr}`,
-      error_en: en,
-      error_tr: tr,
-    },
-    { status }
-  );
-}
-
-function resolveBaseUrl(request: NextRequest): string {
-  return (
-    process.env.NEXT_PUBLIC_SITE_URL?.trim() ||
-    process.env.WEBAUTHN_ORIGIN?.trim() ||
-    request.nextUrl.origin
-  ).replace(/\/+$/, '');
-}
 
 export async function POST(request: NextRequest) {
   try {
     const session = await getSessionFromRequest(request);
     if (!session) {
-      return bilingualError(
+      return bilingualAuthError(
         'Authentication required.',
         'Oturum doğrulanamadı.',
         401
@@ -36,7 +24,7 @@ export async function POST(request: NextRequest) {
     }
 
     if (session.authorityTier > 1) {
-      return bilingualError(
+      return bilingualAuthError(
         'Forbidden (403): Admin password reset is restricted to Tier 0 and Tier 1.',
         'Yetkisiz işlem (403): Yönetici parola sıfırlama yetkisi yalnızca Kademe 0 ve Kademe 1 yöneticilerine aittir.',
         403
@@ -45,35 +33,38 @@ export async function POST(request: NextRequest) {
 
     const body = (await request.json()) as {
       user_id?: string;
-      mode?: 'recovery_link' | 'temp_password';
+      mode?: 'link' | 'recovery_link' | 'temp_password';
       temporary_password?: string;
+      sendEmail?: boolean;
     };
 
     const targetUserId = body.user_id?.trim() || '';
-    const mode = body.mode || 'recovery_link';
+    const rawMode = body.mode || 'temp_password';
+    const isLinkMode = rawMode === 'link' || rawMode === 'recovery_link';
+    const sendEmail = body.sendEmail === true;
     const tempPassword =
       typeof body.temporary_password === 'string'
         ? body.temporary_password
         : '';
 
     if (!targetUserId) {
-      return bilingualError(
+      return bilingualAuthError(
         'user_id is required.',
         'user_id alanı zorunludur.',
         400
       );
     }
 
-    if (mode !== 'recovery_link' && mode !== 'temp_password') {
-      return bilingualError(
+    if (!isLinkMode && rawMode !== 'temp_password') {
+      return bilingualAuthError(
         'Invalid reset mode.',
         'Geçersiz parola sıfırlama modu.',
         400
       );
     }
 
-    if (mode === 'temp_password' && tempPassword.length < 8) {
-      return bilingualError(
+    if (!isLinkMode && tempPassword.length < 8) {
+      return bilingualAuthError(
         'Temporary password must be at least 8 characters long.',
         'Geçici parola en az 8 karakter uzunluğunda olmalıdır.',
         400
@@ -87,7 +78,7 @@ export async function POST(request: NextRequest) {
       .single();
 
     if (fetchErr || !targetRaw) {
-      return bilingualError(
+      return bilingualAuthError(
         'Target user not found.',
         'Hedef kullanıcı bulunamadı.',
         404
@@ -100,7 +91,7 @@ export async function POST(request: NextRequest) {
 
     if (session.authorityTier === 1) {
       if (targetIsRoot || targetTier < 2) {
-        return bilingualError(
+        return bilingualAuthError(
           'Forbidden (403): Tier 1 Executive can only reset passwords for Tiers 2–4.',
           'Yetkisiz işlem (403): Kademe 1 yönetici yalnızca Kademe 2–4 kullanıcılarının parolasını sıfırlayabilir.',
           403
@@ -112,108 +103,135 @@ export async function POST(request: NextRequest) {
       targetIsRoot &&
       (session.authorityTier !== 0 || !session.isProtectedRoot)
     ) {
-      return bilingualError(
+      return bilingualAuthError(
         'Forbidden (403): Only Protected Tier 0 Root may reset the root account password.',
         'Yetkisiz işlem (403): Root hesabının parolasını yalnızca Korumalı Tier 0 Root sıfırlayabilir.',
         403
       );
     }
 
-    const cleanEmail = targetUser.email.trim().toLowerCase();
-    let authUserId = targetUser.auth_user_id
-      ? String(targetUser.auth_user_id)
-      : '';
-    let freshlyCreatedWithTempPassword = false;
-
-    // 1. Verify existing auth_user_id actually exists in auth.users
-    if (authUserId) {
-      const { data: authLookup, error: lookupErr } =
-        await supabaseAdmin.auth.admin.getUserById(authUserId);
-      if (lookupErr || !authLookup?.user) {
-        authUserId = '';
-      }
-    }
-
-    // 2. If missing/unlinked, look up by email in auth.users
-    if (!authUserId) {
-      const { data: listData } = await supabaseAdmin.auth.admin.listUsers({
-        page: 1,
-        perPage: 1000,
-      });
-      const existingAuth = listData?.users.find(
-        (u) => u.email?.trim().toLowerCase() === cleanEmail
+    if (targetUser.account_status === 'SUSPENDED') {
+      return bilingualAuthError(
+        'Cannot issue password reset for a suspended account.',
+        'Askıya alınmış bir hesap için parola sıfırlama işlemi yapılamaz.',
+        403
       );
-      if (existingAuth) {
-        authUserId = existingAuth.id;
-      }
     }
 
-    // 3. If still absent in auth.users, auto-provision it transparently
-    if (!authUserId) {
-      const initialPassword =
-        mode === 'temp_password' && tempPassword
-          ? tempPassword
-          : `${crypto.randomUUID()}Aa1!`;
+    const cleanEmail = targetUser.email.trim().toLowerCase();
+    const resolvedAuth = await resolveOrProvisionAuthUserId(targetUser, {
+      autoProvision: true,
+      initialPassword: !isLinkMode ? tempPassword : undefined,
+    });
 
-      const { data: createdAuth, error: createErr } =
-        await supabaseAdmin.auth.admin.createUser({
-          email: cleanEmail,
-          password: initialPassword,
-          email_confirm: true,
-          user_metadata: {
-            full_name: targetUser.full_name,
-            role: targetUser.role,
-            department: targetUser.department,
-            authority_tier: targetTier,
-          },
-        });
-
-      if (createErr || !createdAuth.user) {
-        return bilingualError(
-          `Failed to auto-provision Auth identity: ${createErr?.message || 'Unknown error'}`,
-          `Auth kimliği otomatik oluşturulamadı: ${createErr?.message || 'Bilinmeyen hata'}`,
-          500
-        );
-      }
-
-      authUserId = createdAuth.user.id;
-      freshlyCreatedWithTempPassword = mode === 'temp_password';
+    if (!resolvedAuth.authUserId) {
+      return bilingualAuthError(
+        `Failed to resolve Auth identity: ${resolvedAuth.error || 'Unknown error'}`,
+        `Auth kimliği çözümlenemedi: ${resolvedAuth.error || 'Bilinmeyen hata'}`,
+        500
+      );
     }
 
-    // Persist linked auth_user_id back to public.corporate_users if unlinked/changed
-    if (targetUser.auth_user_id !== authUserId) {
+    const authUserId = resolvedAuth.authUserId;
+
+    if (isLinkMode) {
+      const nowIso = new Date().toISOString();
+      const expiresAt = new Date(
+        Date.now() + 24 * 60 * 60 * 1000
+      ).toISOString(); // 24 hours
+
+      // Revoke open tokens previously issued for this user
       await supabaseAdmin
-        .from('corporate_users')
-        .update({
-          auth_user_id: authUserId,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', targetUser.id);
-    }
+        .from('password_reset_tokens')
+        .update({ revoked_at: nowIso })
+        .eq('corporate_user_id', targetUser.id)
+        .is('used_at', null)
+        .is('revoked_at', null);
 
-    let actionLink: string | null = null;
+      const rawToken = crypto.randomBytes(32).toString('base64url');
+      const tokenHash = hashResetToken(rawToken);
 
-    if (mode === 'recovery_link') {
-      const baseUrl = resolveBaseUrl(request);
-      const { data: linkData, error: linkErr } =
-        await supabaseAdmin.auth.admin.generateLink({
-          type: 'recovery',
-          email: cleanEmail,
-          options: {
-            redirectTo: `${baseUrl}/auth/accept-invite?type=recovery`,
+      const { error: insertErr } = await supabaseAdmin
+        .from('password_reset_tokens')
+        .insert([
+          {
+            corporate_user_id: targetUser.id,
+            auth_user_id: authUserId,
+            email: cleanEmail,
+            token_hash: tokenHash,
+            source: 'ADMIN_LINK',
+            issued_by_user_id: session.userId,
+            expires_at: expiresAt,
           },
-        });
+        ]);
 
-      if (linkErr) {
-        return bilingualError(
-          `Failed to generate recovery link: ${linkErr.message}`,
-          `Parola sıfırlama bağlantısı oluşturulamadı: ${linkErr.message}`,
+      if (insertErr) {
+        return bilingualAuthError(
+          `Failed to issue recovery link: ${insertErr.message}`,
+          `Sıfırlama bağlantısı oluşturulamadı: ${insertErr.message}`,
           500
         );
       }
 
-      actionLink = linkData?.properties?.action_link || null;
-    } else if (!freshlyCreatedWithTempPassword) {
+      const baseUrl = resolvePortalBaseUrl(request);
+      const recoveryUrl = `${baseUrl}/auth/accept-invite?reset_token=${encodeURIComponent(rawToken)}`;
+
+      let emailSent = false;
+      if (sendEmail) {
+        const mailResult = await sendPasswordRecoveryEmail({
+          recipientEmail: cleanEmail,
+          recipientName: targetUser.full_name || cleanEmail,
+          targetRole: targetUser.role,
+          targetDepartment: targetUser.department,
+          recoveryUrl,
+          expiresAt,
+          source: 'ADMIN_LINK',
+          issuedByName: session.fullName || session.email,
+        });
+        emailSent = Boolean(mailResult?.sent);
+      }
+
+      await writeAuthAuditLog({
+        actorUserId: session.userId,
+        actorEmail: session.email,
+        eventType: 'ADMIN_RECOVERY_LINK_ISSUED',
+        authMethod: 'SYSTEM',
+        targetRef: cleanEmail,
+        request,
+        metadata: {
+          mode: 'link',
+          source: 'ADMIN_LINK',
+          target_user_id: targetUser.id,
+          target_email: cleanEmail,
+          auth_user_id: authUserId,
+          send_email: sendEmail,
+          email_sent: emailSent,
+          expires_at: expiresAt,
+        },
+      });
+
+      return NextResponse.json({
+        success: true,
+        mode: rawMode,
+        recoveryUrl,
+        action_link: recoveryUrl,
+        expiresAt,
+        emailSent,
+        auth_user_id: authUserId,
+        message: emailSent
+          ? '24-hour recovery link generated and emailed. / 24 saatlik sıfırlama bağlantısı oluşturuldu ve e-posta ile gönderildi.'
+          : '24-hour recovery link generated. / 24 saatlik parola sıfırlama bağlantısı oluşturuldu.',
+        message_en: emailSent
+          ? '24-hour recovery link generated and emailed.'
+          : '24-hour recovery link generated.',
+        message_tr: emailSent
+          ? '24 saatlik sıfırlama bağlantısı oluşturuldu ve e-posta ile gönderildi.'
+          : '24 saatlik parola sıfırlama bağlantısı oluşturuldu.',
+      });
+    }
+
+    // mode === 'temp_password'
+    if (!resolvedAuth.freshlyCreatedWithInitialPassword) {
       const { error: pwdErr } = await supabaseAdmin.auth.admin.updateUserById(
         authUserId,
         {
@@ -223,7 +241,7 @@ export async function POST(request: NextRequest) {
       );
 
       if (pwdErr) {
-        return bilingualError(
+        return bilingualAuthError(
           `Failed to set temporary password: ${pwdErr.message}`,
           `Geçici parola atanamadı: ${pwdErr.message}`,
           500
@@ -234,13 +252,13 @@ export async function POST(request: NextRequest) {
     await writeAuthAuditLog({
       actorUserId: session.userId,
       actorEmail: session.email,
-      eventType: 'MFA_RESET',
+      eventType: 'PASSWORD_CHANGED',
       authMethod: 'SYSTEM',
       targetRef: cleanEmail,
       request,
       metadata: {
-        action: 'ADMIN_PASSWORD_RESET',
-        mode,
+        action: 'ADMIN_TEMP_PASSWORD_SET',
+        mode: 'temp_password',
         target_user_id: targetUser.id,
         target_email: cleanEmail,
         auth_user_id: authUserId,
@@ -249,21 +267,11 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      mode,
-      action_link: actionLink,
+      mode: 'temp_password',
       auth_user_id: authUserId,
-      message:
-        mode === 'recovery_link'
-          ? 'Recovery link generated. / Parola sıfırlama bağlantısı oluşturuldu.'
-          : 'Temporary password applied. / Geçici parola başarıyla atandı.',
-      message_en:
-        mode === 'recovery_link'
-          ? 'Recovery link generated.'
-          : 'Temporary password applied.',
-      message_tr:
-        mode === 'recovery_link'
-          ? 'Parola sıfırlama bağlantısı oluşturuldu.'
-          : 'Geçici parola başarıyla atandı.',
+      message: 'Temporary password applied. / Geçici parola başarıyla atandı.',
+      message_en: 'Temporary password applied.',
+      message_tr: 'Geçici parola başarıyla atandı.',
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);

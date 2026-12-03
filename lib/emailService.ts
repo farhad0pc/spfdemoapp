@@ -373,9 +373,9 @@ export async function sendUserInvitationEmail(
 
   try {
     return await transporter.sendMail({
-      from: `"Caesar Central Hub v3.0.0" <${process.env.GMAIL_USER}>`,
+      from: `"Caesar Central Hub v3.0.4" <${process.env.GMAIL_USER}>`,
       to: recipientEmail,
-      subject: `[CAESAR HUB v3.0.0] Kurumsal Davet & Aktivasyon / Account Invitation (${roleTitleTr})`,
+      subject: `[CAESAR HUB v3.0.4] Kurumsal Davet & Aktivasyon / Account Invitation (${roleTitleTr})`,
       html: htmlContent,
     });
   } catch (err) {
@@ -384,5 +384,227 @@ export async function sendUserInvitationEmail(
       err
     );
     return { devMode: true, inviteUrl };
+  }
+}
+
+export interface PasswordRecoveryEmailParams {
+  recipientEmail: string;
+  recipientName: string;
+  targetRole: RoleTier;
+  targetDepartment: DepartmentCode;
+  recoveryUrl: string;
+  expiresAt: string;
+  source: 'ADMIN_LINK' | 'SELF_EMAIL';
+  issuedByName?: string | null;
+}
+
+export async function sendPasswordRecoveryEmail(
+  params: PasswordRecoveryEmailParams
+) {
+  const {
+    recipientEmail,
+    recipientName,
+    targetRole,
+    targetDepartment,
+    recoveryUrl,
+    expiresAt,
+    source,
+    issuedByName,
+  } = params;
+
+  const roleMeta = ROLE_METADATA[targetRole];
+  const roleTitleTr = roleMeta ? roleMeta.titleTr : targetRole;
+  const roleTitleEn = roleMeta ? roleMeta.titleEn : targetRole;
+  const roleTierNum = roleMeta?.tier ?? 4;
+
+  const expiryDateObj = new Date(expiresAt);
+  const expiryDateTr = expiryDateObj.toLocaleString('tr-TR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const expiryDateEn = expiryDateObj.toLocaleString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+  const safeRecipientName = escapeHtml(recipientName);
+  const safeIssuer = escapeHtml(issuedByName || 'Caesar Central Hub');
+  const safeRoleTr = escapeHtml(roleTitleTr);
+  const safeRoleEn = escapeHtml(roleTitleEn);
+  const safeDepartment = escapeHtml(targetDepartment);
+  const safeRecoveryUrl = escapeHtml(recoveryUrl);
+
+  const ttlLabelTr = source === 'ADMIN_LINK' ? '24 Saat' : '1 Saat';
+  const ttlLabelEn = source === 'ADMIN_LINK' ? '24 Hours' : '1 Hour';
+
+  const introTr =
+    source === 'ADMIN_LINK'
+      ? `<strong>${safeIssuer}</strong> tarafından <strong>Caesar Central Hub v3.0.4</strong> hesabınız için güvenli parola sıfırlama bağlantısı oluşturuldu.`
+      : `<strong>Caesar Central Hub v3.0.4</strong> hesabınız için parola sıfırlama talebi alındı. Yeni bir parola belirlemek için aşağıdaki güvenli bağlantıyı kullanabilirsiniz.`;
+  const introEn =
+    source === 'ADMIN_LINK'
+      ? `A secure password recovery link has been issued for your <strong>Caesar Central Hub v3.0.4</strong> account by <strong>${safeIssuer}</strong>.`
+      : `We received a password reset request for your <strong>Caesar Central Hub v3.0.4</strong> account. Use the secure single-use link below to set a new password.`;
+
+  const htmlContent = `<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Caesar Central Hub v3.0.4 — Parola Sıfırlama / Password Recovery</title>
+</head>
+<body style="margin: 0; padding: 0; background-color: #060913; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #f8fafc;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color: #060913; padding: 32px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width: 620px; background-color: #0B1120; border: 1px solid #1e293b; border-radius: 16px; overflow: hidden; box-shadow: 0 24px 48px rgba(0, 0, 0, 0.75);">
+          <!-- Header -->
+          <tr>
+            <td style="padding: 28px 28px 24px 28px; background: linear-gradient(135deg, rgba(37, 99, 235, 0.18) 0%, #0B1120 65%, rgba(245, 158, 11, 0.14) 100%); border-bottom: 1px solid #1e293b; text-align: center;">
+              <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin: 0 auto 14px auto;">
+                <tr>
+                  <td align="center" style="width: 60px; height: 60px; background-color: #060913; border: 1px solid rgba(245, 158, 11, 0.45); border-radius: 14px; padding: 8px;">
+                    <img src="${CAESAR_HUB_EMBLEM_URL}" alt="Caesar Central Hub" width="44" height="44" style="display: block; width: 44px; height: 44px; object-fit: contain;" />
+                  </td>
+                </tr>
+              </table>
+
+              <div style="margin-bottom: 12px;">
+                <span style="display: inline-block; background-color: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.45); color: #fbbf24; padding: 3px 10px; border-radius: 9999px; font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; margin-right: 6px;">
+                  v3.0.4
+                </span>
+                <span style="display: inline-block; background-color: rgba(37, 99, 235, 0.18); border: 1px solid rgba(96, 165, 250, 0.45); color: #93c5fd; padding: 3px 10px; border-radius: 9999px; font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase;">
+                  TIER ${roleTierNum}
+                </span>
+              </div>
+
+              <div style="font-size: 11px; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase; color: #94a3b8; margin-bottom: 6px;">
+                CAESAR CENTRAL HUB &bull; ACCOUNT SECURITY
+              </div>
+              <h1 style="margin: 0; font-size: 20px; font-weight: 900; color: #ffffff; letter-spacing: 0.04em; text-transform: uppercase;">
+                PAROLA SIFIRLAMA &amp; GÜVENLİ ERİŞİM
+              </h1>
+              <div style="margin-top: 4px; font-size: 12px; font-weight: 700; color: #93c5fd; letter-spacing: 0.06em; text-transform: uppercase;">
+                PASSWORD RECOVERY &amp; RESET AUTHORIZATION
+              </div>
+            </td>
+          </tr>
+
+          <!-- Body -->
+          <tr>
+            <td style="padding: 28px;">
+              <p style="margin: 0 0 10px 0; font-size: 14px; line-height: 1.65; color: #e2e8f0;">
+                Merhaba <strong style="color: #ffffff;">${safeRecipientName}</strong>,<br />
+                ${introTr}
+              </p>
+              <p style="margin: 0 0 22px 0; font-size: 13px; line-height: 1.6; color: #94a3b8;">
+                Hello <strong style="color: #e2e8f0;">${safeRecipientName}</strong>, ${introEn}
+              </p>
+
+              <!-- Metadata Card -->
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color: #060913; border: 1px solid #1e293b; border-radius: 12px; font-size: 13px; margin-bottom: 24px;">
+                <tr>
+                  <td style="padding: 12px 16px; border-bottom: 1px solid #1e293b; color: #94a3b8;">
+                    Kurumsal Rol / Assigned Role
+                  </td>
+                  <td style="padding: 12px 16px; border-bottom: 1px solid #1e293b; text-align: right; font-weight: 700; color: #f8fafc;">
+                    ${safeRoleTr}<br />
+                    <span style="font-size: 11px; font-weight: 500; color: #94a3b8;">${safeRoleEn}</span>
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding: 12px 16px; border-bottom: 1px solid #1e293b; color: #94a3b8;">
+                    Departman &amp; Kademe / Division &amp; Tier
+                  </td>
+                  <td style="padding: 12px 16px; border-bottom: 1px solid #1e293b; text-align: right; font-weight: 700; color: #c084fc; text-transform: uppercase;">
+                    ${safeDepartment} &bull; TIER ${roleTierNum}
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding: 12px 16px; color: #94a3b8;">
+                    Geçerlilik Süresi / Expires At
+                  </td>
+                  <td style="padding: 12px 16px; text-align: right; font-weight: 700; color: #fbbf24;">
+                    ${ttlLabelTr} (${escapeHtml(expiryDateTr)})<br />
+                    <span style="font-size: 11px; font-weight: 500; color: #94a3b8;">${ttlLabelEn} (${escapeHtml(expiryDateEn)})</span>
+                  </td>
+                </tr>
+              </table>
+
+              <!-- Primary CTA -->
+              <div style="text-align: center; margin: 28px 0 24px 0;">
+                <a href="${safeRecoveryUrl}" style="display: inline-block; background-color: #2563EB; color: #ffffff; text-decoration: none; font-size: 13px; font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase; padding: 15px 28px; border-radius: 10px; box-shadow: 0 8px 20px rgba(37, 99, 235, 0.35);">
+                  YENİ PAROLA BELİRLE<br />
+                  <span style="font-size: 11px; font-weight: 700; opacity: 0.92;">RESET &amp; SET NEW PASSWORD</span>
+                </a>
+              </div>
+
+              <!-- Security Warning -->
+              <div style="background-color: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.3); border-radius: 10px; padding: 14px 16px; margin-bottom: 20px;">
+                <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em; color: #fbbf24; margin-bottom: 6px;">
+                  GÜVENLİK UYARISI / SECURITY NOTICE
+                </div>
+                <p style="margin: 0 0 6px 0; font-size: 12px; line-height: 1.55; color: #e2e8f0;">
+                  Bu işlemi siz talep etmediyseniz bağlantıya tıklamayınız; parolanız değişmeyecektir ve durumu Sistem Yöneticisine bildirebilirsiniz.
+                </p>
+                <p style="margin: 0; font-size: 12px; line-height: 1.55; color: #94a3b8;">
+                  If you did not request this reset, do not click the link — your password remains unchanged. Contact your System Administrator if unexpected.
+                </p>
+              </div>
+
+              <!-- Fallback URL -->
+              <div style="background-color: #060913; border: 1px solid #1e293b; border-radius: 10px; padding: 12px 14px;">
+                <div style="font-size: 11px; color: #94a3b8; margin-bottom: 6px; line-height: 1.5;">
+                  Buton çalışmazsa aşağıdaki tek kullanımlık sıfırlama bağlantısını tarayıcınıza yapıştırın / If the button does not work, copy and paste this single-use reset link:
+                </div>
+                <a href="${safeRecoveryUrl}" style="display: block; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; color: #60a5fa; word-break: break-all; text-decoration: none;">
+                  ${safeRecoveryUrl}
+                </a>
+              </div>
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td style="padding: 16px 28px; background-color: #060913; border-top: 1px solid #1e293b; text-align: center; font-size: 11px; color: #64748b;">
+              Caesar Central Hub v3.0.4 &bull; 2D RBAC Governance &amp; Enterprise Security<br />
+              Bu bağlantı tek kullanımlıktır (${ttlLabelTr}). / Single-use SHA-256 protected link (${ttlLabelEn}).
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  if (!process.env.GMAIL_USER || !process.env.GMAIL_APP_PASSWORD) {
+    console.warn(
+      '[EMAIL SERVICE] SMTP credentials not configured. Password recovery link:',
+      recoveryUrl
+    );
+    return { devMode: true, sent: false, recoveryUrl };
+  }
+
+  try {
+    await transporter.sendMail({
+      from: `"Caesar Central Hub v3.0.4" <${process.env.GMAIL_USER}>`,
+      to: recipientEmail,
+      subject: '[CAESAR HUB v3.0.4] Parola Sıfırlama Bağlantısı / Password Recovery',
+      html: htmlContent,
+    });
+    return { devMode: false, sent: true, recoveryUrl };
+  } catch (err) {
+    console.warn(
+      '[EMAIL SERVICE] Failed to send recovery email via SMTP, fallback to devMode:',
+      err
+    );
+    return { devMode: true, sent: false, recoveryUrl };
   }
 }

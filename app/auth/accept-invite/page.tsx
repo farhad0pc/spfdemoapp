@@ -25,6 +25,7 @@ function AcceptInviteContent() {
   const [lang] = useCaesarLanguage();
 
   const token = searchParams.get('token')?.trim() || '';
+  const resetToken = searchParams.get('reset_token')?.trim() || '';
   const code = searchParams.get('code')?.trim() || '';
   const tokenHash = searchParams.get('token_hash')?.trim() || '';
   const otpType = searchParams.get('type')?.trim() || 'invite';
@@ -33,7 +34,7 @@ function AcceptInviteContent() {
   const [loading, setLoading] = useState<boolean>(true);
   const [inviteMeta, setInviteMeta] = useState<InviteMeta | null>(null);
   const [isRecoveryMode, setIsRecoveryMode] = useState<boolean>(
-    otpType === 'recovery' || recoveryParam
+    Boolean(resetToken) || otpType === 'recovery' || recoveryParam
   );
   const [hashTokens, setHashTokens] = useState<{
     access_token: string;
@@ -131,8 +132,8 @@ function AcceptInviteContent() {
         : 'Passwords do not match.',
     activatedMsg: isRecoveryMode
       ? lang === 'tr'
-        ? 'Parolanız güncellendi! Yönlendiriliyorsunuz...'
-        : 'Password updated! Redirecting...'
+        ? 'Parolanız güncellendi! Giriş sayfasına yönlendiriliyorsunuz...'
+        : 'Password updated! Redirecting to sign in...'
       : lang === 'tr'
       ? 'Hesabınız AKTİF! Çalışma alanına yönlendiriliyorsunuz...'
       : 'Account ACTIVE! Redirecting to workspace...',
@@ -143,6 +144,33 @@ function AcceptInviteContent() {
 
     const verifyInvite = async () => {
       try {
+        // Track A/B Unified Bot-Proof Reset Token (?reset_token=<raw>)
+        if (resetToken) {
+          if (!ignore) {
+            setIsRecoveryMode(true);
+          }
+          await supabase.auth.signOut({ scope: 'local' });
+
+          const res = await fetch(
+            `/api/auth/reset-password?token=${encodeURIComponent(resetToken)}`
+          );
+          const data = await res.json();
+
+          if (ignore) return;
+
+          if (!res.ok) {
+            const localizedErr =
+              lang === 'tr'
+                ? data.error_tr || data.error
+                : data.error_en || data.error;
+            setErrorMessage(localizedErr || t.invalidInvite);
+            return;
+          }
+
+          setInviteMeta(data as InviteMeta);
+          return;
+        }
+
         let accessTokenFromHash = '';
         let refreshTokenFromHash = '';
         let hashType = '';
@@ -278,7 +306,17 @@ function AcceptInviteContent() {
     return () => {
       ignore = true;
     };
-  }, [token, code, tokenHash, otpType, recoveryParam, lang, t.invalidInvite, t.recoveryPkceNotice]);
+  }, [
+    token,
+    resetToken,
+    code,
+    tokenHash,
+    otpType,
+    recoveryParam,
+    lang,
+    t.invalidInvite,
+    t.recoveryPkceNotice,
+  ]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -298,6 +336,41 @@ function AcceptInviteContent() {
     setErrorMessage(null);
 
     try {
+      if (resetToken) {
+        const res = await fetch('/api/auth/reset-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            token: resetToken,
+            password,
+          }),
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+          const localizedErr =
+            lang === 'tr'
+              ? data.error_tr || data.error
+              : data.error_en || data.error;
+          setErrorMessage(
+            localizedErr ||
+              (lang === 'tr' ? 'Parola güncellenemedi.' : 'Password update failed.')
+          );
+          setSubmitting(false);
+          return;
+        }
+
+        const localizedSuccess =
+          lang === 'tr'
+            ? data.message_tr || t.activatedMsg
+            : data.message_en || t.activatedMsg;
+        setSuccessMessage(localizedSuccess);
+        setTimeout(() => {
+          router.replace('/login');
+        }, 1200);
+        return;
+      }
+
       const res = await fetch('/api/auth/accept-invite', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -381,8 +454,19 @@ function AcceptInviteContent() {
           )}
 
           {successMessage && (
-            <div className="p-3 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-800 rounded-xl text-xs font-bold text-emerald-700 dark:text-emerald-400">
-              {successMessage}
+            <div className="space-y-3">
+              <div className="p-3 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-800 rounded-xl text-xs font-bold text-emerald-700 dark:text-emerald-400">
+                {successMessage}
+              </div>
+              {isRecoveryMode && (
+                <button
+                  type="button"
+                  onClick={() => router.replace('/login')}
+                  className="w-full h-10 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold uppercase tracking-wider transition-colors shadow-xs cursor-pointer"
+                >
+                  {t.backToLogin}
+                </button>
+              )}
             </div>
           )}
 

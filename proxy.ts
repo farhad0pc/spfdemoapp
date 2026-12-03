@@ -24,6 +24,8 @@ const PUBLIC_API_PREFIXES = [
   '/api/auth/login',
   '/api/auth/logout',
   '/api/auth/accept-invite',
+  '/api/auth/reset-password',
+  '/api/auth/forgot-password',
   '/api/auth/passkey/login-options',
   '/api/auth/passkey/login-verify',
 ];

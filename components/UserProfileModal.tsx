@@ -75,8 +75,19 @@ export default function UserProfileModal({
   const [supervisor, setSupervisor] = useState<SupervisorSummary | null>(null);
   const [rpId, setRpId] = useState<string>('');
   const [mfaRequired, setMfaRequired] = useState<boolean>(false);
+  const [passkeyVerified, setPasskeyVerified] = useState<boolean>(false);
   const [passkeys, setPasskeys] = useState<PasskeySummary[]>([]);
   const [totpFactors, setTotpFactors] = useState<TotpFactorSummary[]>([]);
+
+  // In-app Account Password change state (Path C)
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const [passwordFeedback, setPasswordFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   const [fullName, setFullName] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
@@ -122,6 +133,7 @@ export default function UserProfileModal({
         if (data.security) {
           setRpId(String(data.security.rp_id || ''));
           setMfaRequired(Boolean(data.security.mfa_required));
+          setPasskeyVerified(Boolean(data.security.passkey_verified));
           setPasskeys((data.security.passkeys || []) as PasskeySummary[]);
           setTotpFactors(
             (data.security.totp_factors || []) as TotpFactorSummary[]
@@ -158,6 +170,7 @@ export default function UserProfileModal({
         if (data.security) {
           setRpId(String(data.security.rp_id || ''));
           setMfaRequired(Boolean(data.security.mfa_required));
+          setPasskeyVerified(Boolean(data.security.passkey_verified));
           setPasskeys((data.security.passkeys || []) as PasskeySummary[]);
           setTotpFactors(
             (data.security.totp_factors || []) as TotpFactorSummary[]
@@ -184,6 +197,96 @@ export default function UserProfileModal({
   const isRoot = isProtectedRootUser(profile);
   const verifiedTotp = totpFactors.filter((f) => f.status === 'verified');
   const hasAnyMfa = passkeys.length > 0 || verifiedTotp.length > 0;
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasswordFeedback(null);
+
+    if (!passkeyVerified && !currentPassword) {
+      setPasswordFeedback({
+        type: 'error',
+        text:
+          lang === 'tr'
+            ? 'Mevcut parolanızı giriniz.'
+            : 'Please enter your current password.',
+      });
+      return;
+    }
+
+    if (newPassword.length < 8) {
+      setPasswordFeedback({
+        type: 'error',
+        text:
+          lang === 'tr'
+            ? 'Yeni parola en az 8 karakter uzunluğunda olmalıdır.'
+            : 'New password must be at least 8 characters long.',
+      });
+      return;
+    }
+
+    if (newPassword !== confirmNewPassword) {
+      setPasswordFeedback({
+        type: 'error',
+        text:
+          lang === 'tr'
+            ? 'Yeni parolalar birbiriyle eşleşmiyor.'
+            : 'New passwords do not match.',
+      });
+      return;
+    }
+
+    setPasswordBusy(true);
+    try {
+      const res = await fetch('/api/auth/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          currentPassword: passkeyVerified ? undefined : currentPassword,
+          newPassword,
+        }),
+      });
+      const data = (await res.json()) as Record<string, unknown>;
+
+      if (!res.ok) {
+        const errMsg =
+          lang === 'tr'
+            ? (typeof data.error_tr === 'string' && data.error_tr) ||
+              (typeof data.error === 'string' && data.error)
+            : (typeof data.error_en === 'string' && data.error_en) ||
+              (typeof data.error === 'string' && data.error);
+        setPasswordFeedback({
+          type: 'error',
+          text:
+            errMsg ||
+            (lang === 'tr'
+              ? 'Parola güncellenemedi.'
+              : 'Failed to update password.'),
+        });
+        return;
+      }
+
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      const okMsg =
+        lang === 'tr'
+          ? (typeof data.message_tr === 'string' && data.message_tr) ||
+            'Parolanız başarıyla güncellendi.'
+          : (typeof data.message_en === 'string' && data.message_en) ||
+            'Your password has been updated.';
+      setPasswordFeedback({
+        type: 'success',
+        text: okMsg,
+      });
+    } catch {
+      setPasswordFeedback({
+        type: 'error',
+        text: lang === 'tr' ? 'Sunucu bağlantı hatası.' : 'Network error.',
+      });
+    } finally {
+      setPasswordBusy(false);
+    }
+  };
 
   const handleSaveSelfProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1041,6 +1144,125 @@ export default function UserProfileModal({
                     )}
                   </div>
                 </div>
+
+                {/* Account Password / Security (Path C) */}
+                <form
+                  onSubmit={handleChangePassword}
+                  className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      {lang === 'tr'
+                        ? 'Hesap Parolası / Güvenlik'
+                        : 'Account Password / Security'}
+                    </span>
+                    {passkeyVerified && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300">
+                        {lang === 'tr'
+                          ? 'Passkey Doğrulamalı Oturum'
+                          : 'Passkey-Verified Session'}
+                      </span>
+                    )}
+                  </div>
+
+                  {passkeyVerified && (
+                    <p className="text-[11px] font-light text-slate-500 dark:text-slate-400">
+                      {lang === 'tr'
+                        ? 'Bu oturum biyometrik Passkey ile doğrulandığı için mevcut parolanızı girmeden yeni hesap parolası belirleyebilirsiniz.'
+                        : 'Because this session was authenticated via Passkey, you may set or update your account password directly without entering a current password.'}
+                    </p>
+                  )}
+
+                  {!passkeyVerified && (
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
+                        {lang === 'tr' ? 'Mevcut Parola' : 'Current Password'}
+                      </label>
+                      <input
+                        type="password"
+                        required
+                        value={currentPassword}
+                        onChange={(e) => setCurrentPassword(e.target.value)}
+                        placeholder="••••••••"
+                        className="w-full h-10 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 text-xs font-bold text-slate-900 dark:text-white"
+                      />
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
+                        {lang === 'tr'
+                          ? 'Yeni Parola (Min 8)'
+                          : 'New Password (Min 8)'}
+                      </label>
+                      <input
+                        type="password"
+                        required
+                        minLength={8}
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        placeholder={
+                          lang === 'tr' ? 'En az 8 karakter' : 'At least 8 characters'
+                        }
+                        className="w-full h-10 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 text-xs font-bold text-slate-900 dark:text-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
+                        {lang === 'tr'
+                          ? 'Yeni Parolayı Onayla'
+                          : 'Confirm New Password'}
+                      </label>
+                      <input
+                        type="password"
+                        required
+                        minLength={8}
+                        value={confirmNewPassword}
+                        onChange={(e) => setConfirmNewPassword(e.target.value)}
+                        placeholder={
+                          lang === 'tr'
+                            ? 'Parolayı tekrar girin'
+                            : 'Re-enter new password'
+                        }
+                        className="w-full h-10 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 text-xs font-bold text-slate-900 dark:text-white"
+                      />
+                    </div>
+                  </div>
+
+                  {passwordFeedback && (
+                    <div
+                      className={`p-3 rounded-xl border text-xs font-bold ${
+                        passwordFeedback.type === 'success'
+                          ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                      }`}
+                    >
+                      {passwordFeedback.text}
+                    </div>
+                  )}
+
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={passwordBusy || !profile}
+                      className="w-full sm:w-auto h-10 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600 disabled:opacity-50 text-white text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      {passwordBusy
+                        ? lang === 'tr'
+                          ? 'Parola Güncelleniyor...'
+                          : 'Updating Password...'
+                        : passkeyVerified
+                        ? lang === 'tr'
+                          ? 'Parolayı Belirle / Güncelle'
+                          : 'Set / Update Password'
+                        : lang === 'tr'
+                        ? 'Parolayı Güncelle'
+                        : 'Update Password'}
+                    </button>
+                  </div>
+                </form>
 
                 {/* Self-Service Editable Fields */}
                 <form onSubmit={handleSaveSelfProfile} className="space-y-4">

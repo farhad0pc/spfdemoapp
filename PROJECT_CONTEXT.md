@@ -380,3 +380,28 @@ Milestone v2.9.8 is completed and verified clean:
   - Preserved `?module` and `?scan_bridge` query parameters across unauthenticated `/login` redirects and authenticated redirects in `proxy.ts`, as well as Password, TOTP, and Passkey login flows in `app/login/page.tsx`.
   - Validated incoming `?scan_bridge=` tokens on `app/page.tsx`, stripped `scan_bridge` from the address bar, and launched `MobileBarcodeScannerModal` in Remote Phone Camera mode.
   - Bumped application version to `v3.0.3` (`package.json`, `lib/i18n.ts`) and added symmetric EN/TR labels with UTF-8 Turkish diacritics.
+
+
+---
+
+### Milestone v3.0.4 — Unified 3-Path Password Recovery & In-App Password Change Architecture
+
+#### Schema & Database Migrations
+- **`supabase/migrations/20261203_password_reset_tokens.sql`**:
+  - Created `public.password_reset_tokens` storing strictly SHA-256 hashed single-use recovery tokens (`ADMIN_LINK` and `SELF_EMAIL`), `expires_at`, `used_at`, and `revoked_at` timestamps with RLS enabled exclusively for `service_role`.
+  - Expanded `public.auth_audit_logs.event_type` check constraint (`auth_audit_logs_event_type_check`) to allow `'ADMIN_RECOVERY_LINK_ISSUED'`, `'PASSWORD_RESET_REQUESTED'`, `'PASSWORD_RESET_COMPLETED'`, and `'PASSWORD_CHANGED'`.
+
+#### Implemented Changes
+- **Shared Recovery Engine & Public Proxy Allowlist (`lib/passwordRecovery.ts`, `app/api/auth/reset-password/route.ts`, `lib/authSession.ts`, `proxy.ts`)**:
+  - Added `/api/auth/reset-password` and `/api/auth/forgot-password` to `PUBLIC_API_PREFIXES` in `proxy.ts` and expanded `AuthAuditEventType` in `lib/authSession.ts`.
+  - Implemented `GET /api/auth/reset-password?token=` as a strictly read-only token check so link-preview bots and email security scanners never consume recovery tokens, plus `POST /api/auth/reset-password` to atomically claim the token, update `supabaseAdmin.auth.admin.updateUserById`, revoke prior open tokens, and record `PASSWORD_RESET_COMPLETED`.
+- **Path A — Admin 24h Recovery Link & Temp Password (`app/api/auth/admin-reset-password/route.ts`, `components/UserDetailDrawer.tsx`)**:
+  - Upgraded `POST /api/auth/admin-reset-password` (Tiers 0–1 + Single Root Tier 0 lockout) to issue 24-hour `ADMIN_LINK` tokens with optional branded corporate email delivery alongside temporary password assignment.
+  - Upgraded the Tier 0–1 drawer panel in `components/UserDetailDrawer.tsx` with tabbed `24h Link` (1-click Copy Link + optional email toggle) and `Temp Password` controls.
+- **Path B — Self-Service Forgot Password & Unified Landing (`app/api/auth/forgot-password/route.ts`, `lib/emailService.ts`, `app/login/page.tsx`, `app/auth/accept-invite/page.tsx`)**:
+  - Added `sendPasswordRecoveryEmail` in `lib/emailService.ts` using the bilingual dark-executive Caesar Central Hub card and wired `POST /api/auth/forgot-password` (with 15-minute / 3-request per-email rate limit and non-enumerating responses) to bypass Supabase's 2/hr built-in mailer cap.
+  - Updated `app/login/page.tsx` Forgot Password modal to call `/api/auth/forgot-password` and `app/auth/accept-invite/page.tsx` to validate and redeem `?reset_token=` on the branded recovery screen.
+- **Path C — Authenticated In-App Password Change (`app/api/auth/change-password/route.ts`, `app/api/users/me/route.ts`, `components/UserProfileModal.tsx`)**:
+  - Added `POST /api/auth/change-password` verifying `currentPassword` (or Passkey-verified session via `isPasskeyVerifiedSession`) without disturbing active 48h session cookies, and added an **Account Password / Security** section inside `components/UserProfileModal.tsx`.
+- **Version Sync (`package.json`, `lib/i18n.ts`)**:
+  - Bumped application version to `v3.0.4`.

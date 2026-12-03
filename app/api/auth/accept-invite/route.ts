@@ -469,8 +469,12 @@ export async function POST(request: NextRequest) {
 
       if (!user || !user.email) {
         return bilingualError(
-          'No valid invitation or recovery session found. Please reopen your link.',
-          'Geçerli davet veya parola sıfırlama oturumu bulunamadı. Lütfen bağlantıyı yeniden açın.',
+          isRecoveryFlow
+            ? 'No active recovery session found. If you opened this reset link on a second device, complete it in the requesting browser or ask an administrator for a temporary password/reset.'
+            : 'No valid invitation or recovery session found. Please reopen your link.',
+          isRecoveryFlow
+            ? 'Aktif parola sıfırlama oturumu bulunamadı. Bağlantıyı başka bir cihazda açtıysanız isteği başlattığınız tarayıcıda tamamlayın veya yöneticiden geçici parola/sıfırlama talep edin.'
+            : 'Geçerli davet veya parola sıfırlama oturumu bulunamadı. Lütfen bağlantıyı yeniden açın.',
           401
         );
       }

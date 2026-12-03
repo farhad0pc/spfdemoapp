@@ -2,7 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { getSessionFromRequest } from '@/lib/authSession';
 import { isProtectedRootUser } from '@/lib/rbac';
-import { getUserMfaStatus, getWebAuthnConfig } from '@/lib/webauthn';
+import {
+  getUserMfaStatus,
+  getWebAuthnConfig,
+  isPasskeyVerifiedSession,
+} from '@/lib/webauthn';
 import { CorporateUserProfile, OperationalStatus } from '@/types/requisition';
 
 interface ExtendedCorporateRow extends CorporateUserProfile {
@@ -194,6 +198,11 @@ export async function GET(request: NextRequest) {
         rp_id: rpID,
         mfa_required: session.authorityTier <= 1,
         mfa_enforced: Boolean(profile?.mfa_enforced),
+        passkey_verified: isPasskeyVerifiedSession(
+          request,
+          targetUserId,
+          session.authUserId
+        ),
         has_passkey: mfaStatus.hasPasskey,
         has_totp: mfaStatus.hasTotp,
         passkeys: mfaStatus.passkeys,
