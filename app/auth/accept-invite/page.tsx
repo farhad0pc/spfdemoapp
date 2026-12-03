@@ -39,6 +39,8 @@ function AcceptInviteContent() {
     access_token: string;
     refresh_token: string;
   } | null>(null);
+  const [recoveryCode, setRecoveryCode] = useState<string>('');
+  const [recoveryTokenHash, setRecoveryTokenHash] = useState<string>('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const [password, setPassword] = useState('');
@@ -161,11 +163,8 @@ function AcceptInviteContent() {
           token || code || tokenHash || accessTokenFromHash
         );
 
-        // Isolate onboarding/recovery: clear any pre-existing Admin/User browser session
-        // before applying the token or verifying the callback.
-        await supabase.auth.signOut({ scope: 'local' });
-
         if (!hasInviteCredential) {
+          await supabase.auth.signOut({ scope: 'local' });
           if (!ignore) {
             setErrorMessage(t.invalidInvite);
             setLoading(false);
@@ -173,17 +172,45 @@ function AcceptInviteContent() {
           return;
         }
 
+        let exchangedAccessToken = accessTokenFromHash;
+        let exchangedRefreshToken = refreshTokenFromHash;
+
         if (accessTokenFromHash && refreshTokenFromHash) {
+          await supabase.auth.signOut({ scope: 'local' });
           await supabase.auth.setSession({
             access_token: accessTokenFromHash,
             refresh_token: refreshTokenFromHash,
           });
-          if (!ignore) {
+        } else if (code) {
+          const { data: exchanged, error: exchangeErr } =
+            await supabase.auth.exchangeCodeForSession(code);
+          if (!exchangeErr && exchanged?.session?.access_token) {
+            exchangedAccessToken = exchanged.session.access_token;
+            exchangedRefreshToken = exchanged.session.refresh_token || '';
+          }
+        } else if (tokenHash && effectiveRecovery) {
+          const { data: otpData, error: otpErr } =
+            await supabase.auth.verifyOtp({
+              token_hash: tokenHash,
+              type: 'recovery',
+            });
+          if (!otpErr && otpData?.session?.access_token) {
+            exchangedAccessToken = otpData.session.access_token;
+            exchangedRefreshToken = otpData.session.refresh_token || '';
+          }
+        } else if (!effectiveRecovery) {
+          await supabase.auth.signOut({ scope: 'local' });
+        }
+
+        if (!ignore) {
+          if (exchangedAccessToken) {
             setHashTokens({
-              access_token: accessTokenFromHash,
-              refresh_token: refreshTokenFromHash,
+              access_token: exchangedAccessToken,
+              refresh_token: exchangedRefreshToken,
             });
           }
+          if (code) setRecoveryCode(code);
+          if (tokenHash) setRecoveryTokenHash(tokenHash);
         }
 
         const query = new URLSearchParams();
@@ -191,16 +218,16 @@ function AcceptInviteContent() {
 
         if (token) {
           query.set('token', token);
+        } else if (exchangedAccessToken) {
+          query.set('invite_hash', '1');
+          if (effectiveRecovery) query.set('type', 'recovery');
+          headers.Authorization = `Bearer ${exchangedAccessToken}`;
         } else if (code) {
           query.set('code', code);
           if (effectiveRecovery) query.set('type', 'recovery');
         } else if (tokenHash) {
           query.set('token_hash', tokenHash);
           query.set('type', effectiveRecovery ? 'recovery' : otpType);
-        } else if (accessTokenFromHash) {
-          query.set('invite_hash', '1');
-          if (effectiveRecovery) query.set('type', 'recovery');
-          headers.Authorization = `Bearer ${accessTokenFromHash}`;
         }
 
         const qs = query.toString();
@@ -266,10 +293,13 @@ function AcceptInviteContent() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           token: token || undefined,
+          code: recoveryCode || code || undefined,
+          token_hash: recoveryTokenHash || tokenHash || undefined,
           password,
           access_token: hashTokens?.access_token,
           refresh_token: hashTokens?.refresh_token,
           flow: isRecoveryMode ? 'recovery' : 'invite',
+          type: isRecoveryMode ? 'recovery' : undefined,
         }),
       });
 

@@ -293,6 +293,8 @@ export async function POST(request: NextRequest) {
   try {
     const body = (await request.json()) as {
       token?: string;
+      code?: string;
+      token_hash?: string;
       password?: string;
       access_token?: string;
       refresh_token?: string;
@@ -438,7 +440,23 @@ export async function POST(request: NextRequest) {
         if (!error && data.user) {
           user = data.user;
         }
-      } else {
+      }
+      if (!user && body.code) {
+        const { data, error } = await supabase.auth.exchangeCodeForSession(body.code);
+        if (!error && data.user) {
+          user = data.user;
+        }
+      }
+      if (!user && body.token_hash && isRecoveryFlow) {
+        const { data, error } = await supabase.auth.verifyOtp({
+          token_hash: body.token_hash,
+          type: 'recovery',
+        });
+        if (!error && data.user) {
+          user = data.user;
+        }
+      }
+      if (!user) {
         const { data, error } = await supabase.auth.getUser();
         if (!error && data.user) {
           user = data.user;
