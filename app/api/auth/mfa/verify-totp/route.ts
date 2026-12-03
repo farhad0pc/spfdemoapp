@@ -2,7 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import {
   createSupabaseRouteClient,
+  generateSessionId,
+  getSessionIdFromRequest,
+  getSessionStartedAtFromRequest,
   resolveActiveCorporateProfile,
+  setSessionIdCookie,
   setSessionStartCookie,
   writeAuthAuditLog,
 } from '@/lib/authSession';
@@ -84,7 +88,14 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      const sessionId =
+        getSessionIdFromRequest(request) || generateSessionId();
+      const startedAtSec =
+        getSessionStartedAtFromRequest(request) ||
+        Math.floor(Date.now() / 1000);
+      const loginAt = new Date(startedAtSec * 1000);
       const nowIso = new Date().toISOString();
+
       await supabaseAdmin
         .from('corporate_users')
         .update({
@@ -100,6 +111,8 @@ export async function POST(request: NextRequest) {
         authMethod: 'TOTP',
         targetRef: factorId,
         request,
+        sessionId,
+        loginAt,
         metadata: {
           role: profile.role,
           authority_tier: profile.authorityTier,
@@ -117,7 +130,8 @@ export async function POST(request: NextRequest) {
       });
 
       applyCookies(response);
-      setSessionStartCookie(response);
+      setSessionStartCookie(response, startedAtSec);
+      setSessionIdCookie(response, sessionId);
       return response;
     }
 
@@ -158,6 +172,7 @@ export async function POST(request: NextRequest) {
       authMethod: 'TOTP',
       targetRef: verifiedFactor.id,
       request,
+      sessionId: getSessionIdFromRequest(request),
       metadata: {
         friendly_name: verifiedFactor.friendly_name || 'Caesar Authenticator',
       },

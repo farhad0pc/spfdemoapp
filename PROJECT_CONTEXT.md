@@ -340,3 +340,23 @@ Milestone v2.9.8 is completed and verified clean:
   - Updated `exportDepotTransactionsCsv` in `lib/csvExport.ts` to include `category`, `actor_name`, and formatted `changed_fields` summaries while preserving UTF-8 BOM `\uFEFF`, formula-injection protection, and Tier 0–2 financial masking.
 - **Track 4 — Version Sync (`v3.0.1`) & Bilingual Localization (`package.json`, `lib/i18n.ts`)**:
   - Bumped application version to `v3.0.1` across `package.json`, `lib/i18n.ts`, and sidebar/login/devtools badges with clean UTF-8 Turkish diacritics.
+
+
+---
+
+## Milestone v3.0.2 — Database-Only Session Duration & Device Telemetry + Multi-Device Depot Realtime CDC Sync (`2026-12-03`)
+
+- **Stage 1 (`supabase/migrations/20261203_session_telemetry_and_realtime.sql`)**:
+  - Extended `public.auth_audit_logs` with `session_id UUID`, `login_at TIMESTAMPTZ`, `logout_at TIMESTAMPTZ`, `session_duration_seconds INTEGER`, `device_type TEXT`, `browser TEXT`, `os TEXT`, `'SESSION_EXPIRED'` in `auth_audit_logs_event_type_check`, and `idx_auth_audit_logs_session_id (session_id, created_at DESC)`.
+  - Added `public.depot_stock_balances`, `public.depot_transactions`, and `public.inventory_catalog` to the `supabase_realtime` publication.
+- **Track 1 — Zero-Dependency Device & Browser Parser (`lib/deviceParser.ts`)**:
+  - Created `parseUserAgent()` classifying `Desktop`, `Mobile`, `Tablet`, and `Unknown` devices alongside `os`, `browser`, and `device_label` for database-only telemetry.
+- **Track 2 — Exact Session Lifecycle & Multi-Device Isolation (`lib/authSession.ts`, `proxy.ts`, `/api/auth/login`, `/api/auth/logout`, `/api/auth/passkey/login-verify`, `/api/auth/mfa/verify-totp`)**:
+  - Added `caesar_session_id` (`HttpOnly`, `SameSite=Lax`, `maxAge: 172800`) paired with `caesar_session_started_at` on fresh authentication (`PASSWORD`, `PASSKEY`, `TOTP`).
+  - Preserved existing `caesar_session_id` and `caesar_session_started_at` untouched on normal page reloads and JWT refreshes in `proxy.ts`.
+  - Recorded `logout_at`, `session_duration_seconds`, `session_id`, `device_type`, `browser`, and `os` on explicit `LOGOUT` (`/api/auth/logout`) and 48-hour expiry (`SESSION_EXPIRED` in `proxy.ts`) before clearing cookies, using `supabase.auth.signOut({ scope: 'local' })` so signing out on one device never revokes active sessions on other devices.
+  - Strict UI exclusion maintained: session duration and device/browser telemetry are persisted solely in `public.auth_audit_logs` with zero UI exposure.
+- **Track 3 — Multi-Device Realtime CDC Sync (`components/DepoManagementWorkspace.tsx`, `components/DepotMonitoringWorkspace.tsx`)**:
+  - Added debounced (`300ms`) Supabase Realtime `postgres_changes` subscriptions across `depot_stock_balances`, `depot_transactions`, and `inventory_catalog` (plus `asset_register` in Depot Workspace) alongside `document.visibilitychange` wake-up refreshes for silent cross-device synchronization without flashing spinners or closing active modals.
+- **Track 4 — Version Sync (`v3.0.2`)**:
+  - Bumped application version to `v3.0.2` in `package.json` and `lib/i18n.ts` (`sidebar.version` in both `en` and `tr`).

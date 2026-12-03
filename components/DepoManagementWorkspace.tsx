@@ -199,6 +199,26 @@ export default function DepoManagementWorkspace({
 
   useEffect(() => {
     let ignore = false;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleSilentRefresh = () => {
+      if (ignore) return;
+      if (debounceTimer) {
+        clearTimeout(debounceTimer);
+      }
+      debounceTimer = setTimeout(() => {
+        if (!ignore) {
+          void fetchLiveDepotData();
+        }
+      }, 300);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        scheduleSilentRefresh();
+      }
+    };
+
     const init = async () => {
       if (!ignore) {
         await fetchLiveDepotData();
@@ -211,28 +231,37 @@ export default function DepoManagementWorkspace({
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'depot_stock_balances' },
-        () => {
-          void fetchLiveDepotData();
-        }
+        scheduleSilentRefresh
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'depot_transactions' },
-        () => {
-          void fetchLiveDepotData();
-        }
+        scheduleSilentRefresh
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'inventory_catalog' },
+        scheduleSilentRefresh
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'asset_register' },
-        () => {
-          void fetchLiveDepotData();
-        }
+        scheduleSilentRefresh
       )
       .subscribe();
 
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
     return () => {
       ignore = true;
+      if (debounceTimer) {
+        clearTimeout(debounceTimer);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
       void supabase.removeChannel(balanceChannel);
     };
   }, [fetchLiveDepotData]);

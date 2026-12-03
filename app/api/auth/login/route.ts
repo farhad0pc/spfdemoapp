@@ -3,8 +3,10 @@ import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import {
   clearAllAuthCookies,
   createSupabaseRouteClient,
+  generateSessionId,
   getSessionFromRequest,
   resolveActiveCorporateProfile,
+  setSessionIdCookie,
   setSessionStartCookie,
   writeAuthAuditLog,
 } from '@/lib/authSession';
@@ -65,7 +67,7 @@ export async function POST(request: NextRequest) {
 
     if (!profile) {
       try {
-        await supabase.auth.signOut();
+        await supabase.auth.signOut({ scope: 'local' });
       } catch {
         // Proceed with lockout regardless
       }
@@ -100,6 +102,10 @@ export async function POST(request: NextRequest) {
       return lockResponse;
     }
 
+    const sessionId = generateSessionId();
+    const loginAt = new Date();
+    const startedAtSec = Math.floor(loginAt.getTime() / 1000);
+
     // Check if user has a verified TOTP factor requiring aal1 -> aal2 step-up challenge
     const [{ data: aalData }, { data: factorsData }] = await Promise.all([
       supabase.auth.mfa.getAuthenticatorAssuranceLevel(),
@@ -123,11 +129,12 @@ export async function POST(request: NextRequest) {
         role: profile.role,
       });
       applyCookies(mfaResponse);
-      setSessionStartCookie(mfaResponse);
+      setSessionStartCookie(mfaResponse, startedAtSec);
+      setSessionIdCookie(mfaResponse, sessionId);
       return mfaResponse;
     }
 
-    const nowIso = new Date().toISOString();
+    const nowIso = loginAt.toISOString();
     await supabaseAdmin
       .from('corporate_users')
       .update({
@@ -142,6 +149,8 @@ export async function POST(request: NextRequest) {
       eventType: 'LOGIN_SUCCESS',
       authMethod: 'PASSWORD',
       request,
+      sessionId,
+      loginAt,
       metadata: {
         role: profile.role,
         authority_tier: profile.authorityTier,
@@ -161,7 +170,8 @@ export async function POST(request: NextRequest) {
     });
 
     applyCookies(response);
-    setSessionStartCookie(response);
+    setSessionStartCookie(response, startedAtSec);
+    setSessionIdCookie(response, sessionId);
     return response;
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);

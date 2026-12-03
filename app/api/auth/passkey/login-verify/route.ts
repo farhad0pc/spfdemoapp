@@ -6,6 +6,8 @@ import {
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import {
   createSupabaseRouteClient,
+  generateSessionId,
+  setSessionIdCookie,
   setSessionStartCookie,
   writeAuthAuditLog,
 } from '@/lib/authSession';
@@ -152,7 +154,11 @@ export async function POST(request: NextRequest) {
       return failRes;
     }
 
-    const nowIso = new Date().toISOString();
+    const loginAt = new Date();
+    const nowIso = loginAt.toISOString();
+    const startedAtSec = Math.floor(loginAt.getTime() / 1000);
+    const sessionId = generateSessionId();
+
     await supabaseAdmin
       .from('user_passkeys')
       .update({
@@ -238,6 +244,8 @@ export async function POST(request: NextRequest) {
       authMethod: 'PASSKEY',
       targetRef: String(passkeyRow.credential_id),
       request,
+      sessionId,
+      loginAt,
       metadata: {
         rp_id: rpID,
         role,
@@ -257,7 +265,8 @@ export async function POST(request: NextRequest) {
     });
 
     applyCookies(response);
-    setSessionStartCookie(response);
+    setSessionStartCookie(response, startedAtSec);
+    setSessionIdCookie(response, sessionId);
     setPasskeyVerifiedCookie(response, String(corpUser.id), authUserId);
     clearWebAuthnChallengeCookie(response);
     return response;

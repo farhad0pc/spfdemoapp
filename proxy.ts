@@ -1,13 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '@supabase/ssr';
+import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import {
+  SESSION_ID_COOKIE_NAME,
   SESSION_START_COOKIE_NAME,
   clampCookieOptions,
   clearAllAuthCookies,
+  computeSessionDurationSeconds,
+  generateSessionId,
+  getSessionIdFromRequest,
   getSupabaseEnv,
   isSessionWithin48Hours,
   resolveActiveCorporateProfile,
+  setSessionIdCookie,
   setSessionStartCookie,
+  writeAuthAuditLog,
 } from '@/lib/authSession';
 import { isPasskeyVerifiedSession } from '@/lib/webauthn';
 
@@ -123,11 +130,52 @@ export async function proxy(request: NextRequest) {
     return NextResponse.redirect(new URL('/login', request.url));
   }
 
-  // 7. Enforce hard 48-hour session ceiling
+  // 7. Enforce hard 48-hour session ceiling & log SESSION_EXPIRED in auth_audit_logs
   const ceiling = isSessionWithin48Hours(request, user);
   if (!ceiling.valid) {
+    const existingSessionId = getSessionIdFromRequest(request);
+    const loginAt =
+      ceiling.startedAt > 0 ? new Date(ceiling.startedAt * 1000) : null;
+    const logoutAt = new Date();
+    const durationSec = loginAt
+      ? computeSessionDurationSeconds(loginAt, logoutAt)
+      : null;
+
+    let actorUserId: string | null = null;
+    let actorEmail = (user.email || 'unknown').trim().toLowerCase();
     try {
-      await supabase.auth.signOut();
+      const { data: corpRow } = await supabaseAdmin
+        .from('corporate_users')
+        .select('id, email')
+        .eq('auth_user_id', user.id)
+        .maybeSingle();
+      if (corpRow) {
+        actorUserId = String(corpRow.id);
+        actorEmail = String(corpRow.email || actorEmail)
+          .trim()
+          .toLowerCase();
+      }
+    } catch {
+      // Fall back to auth user email if lookup fails
+    }
+
+    await writeAuthAuditLog({
+      actorUserId,
+      actorEmail,
+      eventType: 'SESSION_EXPIRED',
+      authMethod: 'SYSTEM',
+      request,
+      sessionId: existingSessionId,
+      loginAt,
+      logoutAt,
+      sessionDurationSeconds: durationSec,
+      metadata: {
+        reason: '48h_session_ceiling_reached',
+      },
+    });
+
+    try {
+      await supabase.auth.signOut({ scope: 'local' });
     } catch {
       // Proceed to clear cookies regardless
     }
@@ -150,7 +198,7 @@ export async function proxy(request: NextRequest) {
   );
   if (!profile) {
     try {
-      await supabase.auth.signOut();
+      await supabase.auth.signOut({ scope: 'local' });
     } catch {
       // Proceed to clear cookies regardless
     }
@@ -188,9 +236,13 @@ export async function proxy(request: NextRequest) {
     }
   }
 
-  // Ensure 48h session start cookie is present when session started from browser client
+  // Never overwrite/reset existing session cookies on normal reloads or JWT refreshes;
+  // only backfill if absent (e.g., browser-side onboarding flow).
   if (!request.cookies.get(SESSION_START_COOKIE_NAME)?.value) {
     setSessionStartCookie(response, ceiling.startedAt);
+  }
+  if (!request.cookies.get(SESSION_ID_COOKIE_NAME)?.value) {
+    setSessionIdCookie(response, generateSessionId());
   }
 
   return response;

@@ -1,8 +1,10 @@
+import crypto from 'crypto';
 import { cookies } from 'next/headers';
 import type { NextRequest, NextResponse } from 'next/server';
 import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import type { User } from '@supabase/supabase-js';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { parseUserAgent } from '@/lib/deviceParser';
 import { PROTECTED_ROOT_EMAIL, ROLE_METADATA } from '@/lib/rbac';
 import {
   AuthorityTier,
@@ -13,6 +15,7 @@ import {
 
 export const SESSION_MAX_AGE_SECONDS = 48 * 3600; // 48 hours
 export const SESSION_START_COOKIE_NAME = 'caesar_session_started_at';
+export const SESSION_ID_COOKIE_NAME = 'caesar_session_id';
 export const LEGACY_COOKIE_NAMES = [
   'caesar_session',
   'caesar_failsafe_session',
@@ -20,6 +23,9 @@ export const LEGACY_COOKIE_NAMES = [
   'caesar_passkey_verified',
   'caesar_webauthn_challenge',
 ] as const;
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export interface VerifiedAuthSession {
   userId: string;
@@ -42,6 +48,7 @@ export type AuthAuditEventType =
   | 'LOGIN_SUCCESS'
   | 'LOGIN_FAILED'
   | 'LOGOUT'
+  | 'SESSION_EXPIRED'
   | 'INVITE_SENT'
   | 'INVITE_ACCEPTED'
   | 'USER_SUSPENDED'
@@ -169,6 +176,38 @@ export async function createSupabaseServerComponentClient() {
   });
 }
 
+export function generateSessionId(): string {
+  return crypto.randomUUID();
+}
+
+export function getSessionIdFromRequest(request: NextRequest): string | null {
+  const raw = request.cookies.get(SESSION_ID_COOKIE_NAME)?.value?.trim();
+  if (!raw || !UUID_REGEX.test(raw)) return null;
+  return raw;
+}
+
+export function getSessionStartedAtFromRequest(
+  request: NextRequest
+): number | null {
+  const raw = request.cookies.get(SESSION_START_COOKIE_NAME)?.value;
+  if (!raw) return null;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  return parsed;
+}
+
+export function computeSessionDurationSeconds(
+  loginAt: Date | string,
+  logoutAt: Date | string
+): number {
+  const startMs =
+    loginAt instanceof Date ? loginAt.getTime() : Date.parse(loginAt);
+  const endMs =
+    logoutAt instanceof Date ? logoutAt.getTime() : Date.parse(logoutAt);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return 0;
+  return Math.max(0, Math.round((endMs - startMs) / 1000));
+}
+
 /**
  * Enforces the hard 48-hour session ceiling from initial authentication.
  */
@@ -220,6 +259,19 @@ export function setSessionStartCookie(
   });
 }
 
+export function setSessionIdCookie(
+  response: NextResponse,
+  sessionId: string
+): void {
+  response.cookies.set(SESSION_ID_COOKIE_NAME, sessionId, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'lax',
+    path: '/',
+    maxAge: SESSION_MAX_AGE_SECONDS,
+  });
+}
+
 export function clearAllAuthCookies(
   request: NextRequest,
   response: NextResponse
@@ -233,6 +285,7 @@ export function clearAllAuthCookies(
   };
 
   response.cookies.set(SESSION_START_COOKIE_NAME, '', expireOpts);
+  response.cookies.set(SESSION_ID_COOKIE_NAME, '', expireOpts);
   for (const legacyName of LEGACY_COOKIE_NAMES) {
     response.cookies.set(legacyName, '', expireOpts);
   }
@@ -409,6 +462,15 @@ export function extractRequestContext(request: NextRequest): {
   return { ipAddress, userAgent };
 }
 
+function toIsoTimestamp(val?: Date | string | null): string | null {
+  if (!val) return null;
+  if (val instanceof Date) {
+    return Number.isFinite(val.getTime()) ? val.toISOString() : null;
+  }
+  const ms = Date.parse(val);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
 export async function writeAuthAuditLog(params: {
   actorUserId?: string | null;
   actorEmail: string;
@@ -416,12 +478,36 @@ export async function writeAuthAuditLog(params: {
   authMethod?: AuthAuditMethod;
   targetRef?: string | null;
   request?: NextRequest;
+  sessionId?: string | null;
+  loginAt?: Date | string | null;
+  logoutAt?: Date | string | null;
+  sessionDurationSeconds?: number | null;
   metadata?: Record<string, unknown>;
 }): Promise<void> {
   try {
     const ctx = params.request
       ? extractRequestContext(params.request)
       : { ipAddress: 'server', userAgent: 'server' };
+    const parsedDevice = parseUserAgent(ctx.userAgent);
+
+    const loginAtIso = toIsoTimestamp(params.loginAt);
+    const logoutAtIso = toIsoTimestamp(params.logoutAt);
+
+    let durationSec: number | null = null;
+    if (
+      params.sessionDurationSeconds !== undefined &&
+      params.sessionDurationSeconds !== null &&
+      Number.isFinite(Number(params.sessionDurationSeconds))
+    ) {
+      durationSec = Math.max(0, Math.round(Number(params.sessionDurationSeconds)));
+    } else if (loginAtIso && logoutAtIso) {
+      durationSec = computeSessionDurationSeconds(loginAtIso, logoutAtIso);
+    }
+
+    const validSessionId =
+      params.sessionId && UUID_REGEX.test(params.sessionId)
+        ? params.sessionId
+        : null;
 
     await supabaseAdmin.from('auth_audit_logs').insert([
       {
@@ -432,7 +518,17 @@ export async function writeAuthAuditLog(params: {
         target_ref: params.targetRef || null,
         ip_address: ctx.ipAddress,
         user_agent: ctx.userAgent,
-        metadata: params.metadata || {},
+        session_id: validSessionId,
+        login_at: loginAtIso,
+        logout_at: logoutAtIso,
+        session_duration_seconds: durationSec,
+        device_type: parsedDevice.device_type,
+        browser: parsedDevice.browser,
+        os: parsedDevice.os,
+        metadata: {
+          ...(params.metadata || {}),
+          device_label: parsedDevice.device_label,
+        },
       },
     ]);
   } catch {
