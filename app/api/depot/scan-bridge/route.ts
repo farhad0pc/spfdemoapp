@@ -122,16 +122,8 @@ export async function POST(request: NextRequest) {
 }
 
 export async function GET(request: NextRequest) {
-  try {
-    const session = await getSessionFromRequest(request);
-    if (!session) {
-      return NextResponse.json(
-        { error: 'Oturum doğrulanamadı. / Authentication required.' },
-        { status: 401 }
-      );
-    }
-
-    const token = request.nextUrl.searchParams.get('token')?.trim() || '';
+    try {
+      const token = request.nextUrl.searchParams.get('token')?.trim() || '';
     if (!token) {
       return NextResponse.json(
         {
