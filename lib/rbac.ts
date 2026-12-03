@@ -183,7 +183,7 @@ export function canChangeOperationalStatus(
   if (!actorMeta || !targetMeta) return false;
 
   if (actorMeta.tier === 1) {
-    return targetMeta.tier >= 1;
+    return targetMeta.tier >= 2;
   }
 
   if (actorMeta.tier === 2) {
@@ -281,9 +281,9 @@ export function canInviteRole(actorRole: RoleTier, targetRole: RoleTier): boolea
   const target = ROLE_METADATA[targetRole];
   if (!actor || !target) return false;
 
-  // Executive Tier 1 can invite across all departments for Tiers 1-4 (cannot create Tier 0)
+  // Executive Tier 1 can invite across all departments for Tiers 2-4 only
   if (actor.tier === 1) {
-    return target.tier >= 1;
+    return target.tier >= 2;
   }
 
   // Division Managers Tier 2 can invite only within their own department at Tiers 3 & 4

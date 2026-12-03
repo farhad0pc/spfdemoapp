@@ -143,7 +143,12 @@ function UserDetailDrawerContent({
         team_id: teamId || null,
       };
 
-      if (allowRoleChange && !isRootTarget && selectedRole !== user.role) {
+      if (
+        allowRoleChange &&
+        !isRootTarget &&
+        selectedRole !== user.role &&
+        (currentRole === "SYSTEM_ADMIN" || ROLE_METADATA[selectedRole]?.tier >= 2)
+      ) {
         payload.new_role = selectedRole;
         payload.role = selectedRole;
       }

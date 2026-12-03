@@ -459,6 +459,18 @@ export async function PATCH(request: NextRequest) {
     // 4. ROLE ASSIGNMENT
     // =========================================================================
     if (resolvedNewRole && resolvedNewRole !== targetUser.role) {
+        const isSelfRoleEdit =
+          Boolean(session.email && targetUser.email) &&
+          session.email.trim().toLowerCase() === targetUser.email.trim().toLowerCase();
+
+        if (isSelfRoleEdit && effectiveActorRole !== 'SYSTEM_ADMIN') {
+          return apiError(
+            'Forbidden (403): You cannot modify your own corporate role or authority tier.',
+            'Yetkisiz işlem (403): Kendi kurumsal rolünüzü veya yetki kademenizi değiştiremezsiniz.',
+            403
+          );
+        }
+
       if (!canChangeUserRole(effectiveActorRole, targetUser)) {
         return apiError(
           `Forbidden (403): Role ${effectiveActorRole} cannot change this user's role.`,
@@ -467,6 +479,18 @@ export async function PATCH(request: NextRequest) {
         );
       }
       const newMeta = ROLE_METADATA[resolvedNewRole];
+        if (
+          newMeta &&
+          effectiveActorRole !== 'SYSTEM_ADMIN' &&
+          ROLE_METADATA[effectiveActorRole]?.tier === 1 &&
+          newMeta.tier < 2
+        ) {
+          return apiError(
+            'Forbidden (403): Executives can only assign Tiers 2–4 to lower-tier users.',
+            'Yetkisiz işlem (403): Yönetim Kurulu (Tier 1) yalnızca Tier 2–4 roller atayabilir.',
+            403
+          );
+        }
       if (!newMeta) {
         return apiError(
           'Invalid target role definition.',
