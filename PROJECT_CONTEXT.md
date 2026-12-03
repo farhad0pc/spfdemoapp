@@ -315,3 +315,28 @@ Milestone v2.9.8 is completed and verified clean:
 ## 7. Living Ledger Governance Rule (Permanent)
 
 > **MANDATORY LIVING LEDGER RULE:** Every future code change, SQL migration, RLS/security hardening pass, API route modification, environment variable change, RBAC matrix update, or UI behavior change **MUST** be appended to `PROJECT_CONTEXT.md` (updating version metadata, adding new architectural milestones, and recording resolved defect IDs). Maintainers and AI agents are **STRICTLY FORBIDDEN** from deleting, truncating, or overwriting historical records in `PROJECT_CONTEXT.md`.
+
+
+---
+
+## Milestone v3.0.1 — Depot Trial Readiness: Hero Balance, Category Pie Chart, Faint-Red Alerts Card, Unified Modification Logging & Monitoring & Reports (`2026-12-03`)
+
+- **Stage 1 (`supabase/migrations/20261203_depot_transactions_mod_logging.sql`)**:
+  - Extended `public.depot_transactions` with `actor_name TEXT`, `changed_fields JSONB NOT NULL DEFAULT '{}'::jsonb`, `'CATALOG_MODIFICATION'` in `depot_transactions_movement_type_check`, `quantity >= 0` in `depot_transactions_quantity_check`, and `idx_depot_transactions_type_created (movement_type, created_at DESC)`.
+  - Rebuilt `has_missing_docs` (`GENERATED ALWAYS ... STORED`) so `'CATALOG_MODIFICATION'` always evaluates to `FALSE` without creating document compliance false positives.
+- **Track 1 — Unified Stock Modification Logging (`types/requisition.ts`, `app/api/depot/catalog/route.ts`, `app/api/depot/media/route.ts`)**:
+  - Extended `DepotMovementType` with `'CATALOG_MODIFICATION'` and `DepotTransaction` with `actor_name` and `changed_fields`.
+  - Updated `POST` & `PATCH` in `app/api/depot/catalog/route.ts` and `POST`, `PATCH`, `DELETE` in `app/api/depot/media/route.ts` to log `'CATALOG_MODIFICATION'` (`MOD-YYYYMM-HEX`) audit entries with `quantity: 0`, `actor_name`, and structured `changed_fields` diffs without ever writing `has_missing_docs`.
+  - Updated `components/ItemDetailsModal.tsx` Item History tab to render `'CATALOG_MODIFICATION'` audit entries cleanly with actor and field diff summaries.
+- **Track 2 — Hero Balance, Interactive Category Pie Chart, Faint-Red Alerts & Tab Cleanup (`components/DepotCategoryPieChart.tsx`, `components/DepoManagementWorkspace.tsx`)**:
+  - Upgraded the `DepoManagementWorkspace.tsx` hero card with a balanced 3-line left stack (`LIVE STOCK & MOVEMENTS` / `CANLI STOK VE HAREKETLER`, `Authorized Access Only` / `Yalnızca Yetkili Erişim`, and `Last Inventory Modification` / `Son Envanter Güncellemesi` computed strictly from `MAX(created_at)` of `'CATALOG_MODIFICATION'` rows).
+  - Built zero-dependency interactive SVG donut/pie chart (`components/DepotCategoryPieChart.tsx`) with dynamic category colors, hover tooltips, click-to-filter category interaction, and an `On-Hand Stock` / `Catalog SKUs` toggle (automatically falling back to `Catalog SKUs` whenever total on-hand stock across the filtered scope is `0`).
+  - Arranged desktop (`lg:+`) overview with **Pie Chart Left + 2×2 KPI Grid Right** and mobile (`< lg`) with **2×2 KPI Grid Top + Pie Chart Underneath**.
+  - Styled the **Doc & Compliance Alerts** card with a faint-red container (`bg-red-50/75 dark:bg-red-950/25`) and glowing red alert dot when active alerts `> 0`.
+  - Removed the `Movement & Dispatch Ledger` sub-tab from `Inventory & Stock`, retaining `Live Stock Balances` and `Serialized Asset Register`, and added a `Monitoring & Logs →` (`Hareket ve Kayıtlar →`) shortcut button.
+- **Track 3 — `Monitoring & Reports` Sub-Module Activation & CSV Export (`lib/moduleRegistry.ts`, `components/DesktopSidebar.tsx`, `components/DepotMonitoringWorkspace.tsx`, `app/page.tsx`, `lib/csvExport.ts`)**:
+  - Promoted `monitoring_reports` (`view: 'DEPOT_MONITORING'`) in `lib/moduleRegistry.ts` to `ACTIVE` for `allowedTiers: [0, 1, 2, 3]` (Tiers 0–2 full financial & document-resolution access; Tier 3 read-only with financial amounts masked).
+  - Created `components/DepotMonitoringWorkspace.tsx` with `← Inventory & Stock` (`← Envanter ve Stok`) return pill, telemetry summary strip, unified movement & modification ledger table (with mobile summary cards + touch-scrollable desktop table), Turkish-locale search, unified `Filters` popover (Log Type, Project, Depot, Category, Date Range, Missing Docs Only), and `Export CSV` wired to `lib/csvExport.ts`.
+  - Updated `exportDepotTransactionsCsv` in `lib/csvExport.ts` to include `category`, `actor_name`, and formatted `changed_fields` summaries while preserving UTF-8 BOM `\uFEFF`, formula-injection protection, and Tier 0–2 financial masking.
+- **Track 4 — Version Sync (`v3.0.1`) & Bilingual Localization (`package.json`, `lib/i18n.ts`)**:
+  - Bumped application version to `v3.0.1` across `package.json`, `lib/i18n.ts`, and sidebar/login/devtools badges with clean UTF-8 Turkish diacritics.

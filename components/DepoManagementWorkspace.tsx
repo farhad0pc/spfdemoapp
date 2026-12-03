@@ -14,16 +14,16 @@ import {
   PortfolioProject,
   PortfolioBuilding,
 } from '@/types/requisition';
-import { canEditDepotStock, canConfirmDepotHandover } from '@/lib/rbac';
+import { canEditDepotStock, hasViewAccess } from '@/lib/rbac';
 import { DICTIONARY } from '@/lib/i18n';
 import MobileBarcodeScannerModal from '@/components/MobileBarcodeScannerModal';
 import ItemDetailsModal, {
   getItemComplianceIssues,
   getComplianceIssueLabel,
 } from '@/components/ItemDetailsModal';
+import DepotCategoryPieChart from '@/components/DepotCategoryPieChart';
 import {
   exportDepotBalancesCsv,
-  exportDepotTransactionsCsv,
   exportDepotAssetsCsv,
 } from '@/lib/csvExport';
 
@@ -37,7 +37,10 @@ const TIER_0_TO_2_FINANCIAL_ROLES: RoleTier[] = [
 const CONTROL_CLASS =
   'w-full min-h-[44px] h-11 sm:h-10 px-3.5 py-2 rounded-xl text-xs font-light border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500';
 
-function hasMovementDocAlert(tx: DepotTransaction): boolean {
+export function hasMovementDocAlert(tx: DepotTransaction): boolean {
+  if (tx.movement_type === 'CATALOG_MODIFICATION') {
+    return false;
+  }
   if (tx.movement_type === 'INBOUND_RECEIPT') {
     return !tx.irsaliye_number?.trim() || !tx.invoice_number?.trim();
   }
@@ -56,7 +59,9 @@ interface DepoManagementWorkspaceProps {
   portfolioProjects?: PortfolioProject[];
   portfolioBuildings?: PortfolioBuilding[];
   catalogItems?: InventoryCatalogItem[];
+  currentUserDisplayName?: string | null;
   onBackToRequisitions?: () => void;
+  onOpenMonitoring?: () => void;
   onItemRegistered?: (item: InventoryCatalogItem) => void;
   onCatalogUpdated?: () => Promise<void> | void;
   onShowToast?: (message: string, subMessage?: string) => void;
@@ -68,7 +73,9 @@ export default function DepoManagementWorkspace({
   portfolioProjects = [],
   portfolioBuildings = [],
   catalogItems = [],
+  currentUserDisplayName,
   onBackToRequisitions,
+  onOpenMonitoring,
   onItemRegistered,
   onCatalogUpdated,
   onShowToast,
@@ -77,21 +84,21 @@ export default function DepoManagementWorkspace({
   const tc = DICTIONARY[lang].common;
   const td = DICTIONARY[lang].itemDetails;
   const canEdit = canEditDepotStock(currentRole);
-  const canConfirm = canConfirmDepotHandover(currentRole);
   const canViewFinancials = TIER_0_TO_2_FINANCIAL_ROLES.includes(currentRole);
+  const canOpenMonitoring =
+    Boolean(onOpenMonitoring) && hasViewAccess(currentRole, 'DEPOT_MONITORING');
 
   // Core Ledger State
   const [depotLocations, setDepotLocations] = useState<DepotLocation[]>([]);
-  const [activeDepotId, setActiveDepotId] = useState<string>('DEPOT-PRJ02-MAIN');
+  const [activeDepotId, setActiveDepotId] =
+    useState<string>('DEPOT-PRJ02-MAIN');
   const [balances, setBalances] = useState<DepotStockBalance[]>([]);
   const [transactions, setTransactions] = useState<DepotTransaction[]>([]);
   const [assets, setAssets] = useState<AssetRegisterItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
 
   // UI Navigation & Dynamic Multi-Dimensional Filters
-  const [activeTab, setActiveTab] = useState<
-    'BALANCES' | 'MOVEMENTS' | 'ASSETS'
-  >('BALANCES');
+  const [activeTab, setActiveTab] = useState<'BALANCES' | 'ASSETS'>('BALANCES');
   const [filterProject, setFilterProject] = useState<string>('ALL');
   const [filterDepot, setFilterDepot] = useState<string>('ALL');
   const [filterCategory, setFilterCategory] = useState<string>('ALL');
@@ -104,12 +111,6 @@ export default function DepoManagementWorkspace({
   const [isScannerOpen, setIsScannerOpen] = useState<boolean>(false);
   const [selectedBalanceForDetails, setSelectedBalanceForDetails] =
     useState<DepotStockBalance | null>(null);
-  const [isDocDrawerOpen, setIsDocDrawerOpen] = useState<boolean>(false);
-  const [selectedTxForDocs, setSelectedTxForDocs] =
-    useState<DepotTransaction | null>(null);
-  const [docDrawerIrsaliye, setDocDrawerIrsaliye] = useState<string>('');
-  const [docDrawerInvoice, setDocDrawerInvoice] = useState<string>('');
-  const [docDrawerSupplier, setDocDrawerSupplier] = useState<string>('');
 
   const [isInboundModalOpen, setIsInboundModalOpen] = useState<boolean>(false);
   const [isOutboundModalOpen, setIsOutboundModalOpen] =
@@ -137,7 +138,6 @@ export default function DepoManagementWorkspace({
   const [outboundIrsaliye, setOutboundIrsaliye] = useState<string>('');
 
   // 100% Live Supabase Data Fetching
-  // eslint-disable-next-line react-hooks/preserve-manual-memoization
   const fetchLiveDepotData = useCallback(async () => {
     try {
       // 1. Fetch Depot Locations
@@ -171,7 +171,7 @@ export default function DepoManagementWorkspace({
         setBalances(bData as DepotStockBalance[]);
       }
 
-      // 3. Fetch Live Depot Transactions
+      // 3. Fetch Live Depot Transactions (movements + CATALOG_MODIFICATION audit rows)
       const { data: tData } = await supabase
         .from('depot_transactions')
         .select('*, catalog_item:inventory_catalog(*)')
@@ -236,6 +236,35 @@ export default function DepoManagementWorkspace({
       void supabase.removeChannel(balanceChannel);
     };
   }, [fetchLiveDepotData]);
+
+  // Compute Last Inventory Modification strictly from MAX(created_at) where movement_type === 'CATALOG_MODIFICATION'
+  const lastInventoryModificationFormatted = useMemo(() => {
+    let latestMs = 0;
+    let latestIso: string | null = null;
+    for (const tx of transactions) {
+      if (tx.movement_type !== 'CATALOG_MODIFICATION' || !tx.created_at) {
+        continue;
+      }
+      const ms = Date.parse(tx.created_at);
+      if (Number.isFinite(ms) && ms > latestMs) {
+        latestMs = ms;
+        latestIso = tx.created_at;
+      }
+    }
+    if (!latestIso) {
+      return t.heroNoModifications;
+    }
+    return new Date(latestIso).toLocaleString(
+      lang === 'tr' ? 'tr-TR' : 'en-US',
+      {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      }
+    );
+  }, [transactions, lang, t.heroNoModifications]);
 
   // Combine parent catalog items with items linked in balances
   const allCatalogItems = useMemo(() => {
@@ -303,11 +332,11 @@ export default function DepoManagementWorkspace({
   };
 
   const normalizeText = useCallback((text: string) => {
-    return text.toLowerCase().trim();
+    return text.toLocaleLowerCase('tr-TR').trim();
   }, []);
 
-  // Filtered Balances (Multi-Dimensional Scope + Compliance Filter)
-  const filteredBalances = useMemo(() => {
+  // Scope-filtered balances WITHOUT category filter (keeps all slices visible & clickable in pie chart)
+  const scopedBalancesWithoutCategory = useMemo(() => {
     const query = normalizeText(filterText);
     const allowedDepotIdsForProject =
       filterProject === 'ALL'
@@ -326,12 +355,6 @@ export default function DepoManagementWorkspace({
         return false;
       }
       if (filterDepot !== 'ALL' && b.depot_id !== filterDepot) {
-        return false;
-      }
-      if (
-        filterCategory !== 'ALL' &&
-        b.catalog_item?.category !== filterCategory
-      ) {
         return false;
       }
       if (
@@ -365,66 +388,22 @@ export default function DepoManagementWorkspace({
     normalizeText,
     filterProject,
     filterDepot,
-    filterCategory,
     missingDocsOnly,
     depotLocations,
   ]);
 
-  // Filtered Transactions
-  const filteredTransactions = useMemo(() => {
-    const query = normalizeText(filterText);
-    const allowedDepotIdsForProject =
-      filterProject === 'ALL'
-        ? null
-        : new Set(
-            depotLocations
-              .filter((d) => d.project_id === filterProject)
-              .map((d) => d.depot_id)
-          );
-
-    return transactions.filter((tItem) => {
-      if (
-        allowedDepotIdsForProject &&
-        !allowedDepotIdsForProject.has(tItem.depot_id)
-      ) {
-        return false;
-      }
-      if (filterDepot !== 'ALL' && tItem.depot_id !== filterDepot) {
-        return false;
-      }
-      if (missingDocsOnly && !hasMovementDocAlert(tItem)) {
-        return false;
-      }
-
-      const code = normalizeText(tItem.transaction_code || '');
-      const irsaliye = normalizeText(tItem.irsaliye_number || '');
-      const invoice = normalizeText(tItem.invoice_number || '');
-      const supplier = normalizeText(tItem.supplier_name || '');
-      const req = normalizeText(tItem.requisition_id || '');
-      const item = tItem.catalog_item;
-      const name = normalizeText(
-        item?.item_name_tr || item?.item_name_en || ''
-      );
-
+  // Filtered Balances (including category slice selection)
+  const filteredBalances = useMemo(() => {
+    if (filterCategory === 'ALL') {
+      return scopedBalancesWithoutCategory;
+    }
+    return scopedBalancesWithoutCategory.filter((b) => {
+      const cat = b.catalog_item?.category?.trim() || t.pieUncategorized;
       return (
-        !query ||
-        code.includes(query) ||
-        irsaliye.includes(query) ||
-        invoice.includes(query) ||
-        supplier.includes(query) ||
-        req.includes(query) ||
-        name.includes(query)
+        b.catalog_item?.category === filterCategory || cat === filterCategory
       );
     });
-  }, [
-    transactions,
-    filterText,
-    missingDocsOnly,
-    normalizeText,
-    filterProject,
-    filterDepot,
-    depotLocations,
-  ]);
+  }, [scopedBalancesWithoutCategory, filterCategory, t.pieUncategorized]);
 
   // Filtered Assets
   const filteredAssets = useMemo(() => {
@@ -466,8 +445,9 @@ export default function DepoManagementWorkspace({
     let catalogIncompleteCount = 0;
 
     filteredBalances.forEach((b) => {
-      const minThreshold = b.min_stock_threshold || 10;
-      if (b.quantity_on_hand > minThreshold) {
+      const minThreshold = Number(b.min_stock_threshold ?? 10);
+      const qtyOnHand = Number(b.quantity_on_hand || 0);
+      if (qtyOnHand > minThreshold) {
         inStockCount++;
       } else {
         lowOrZeroStockCount++;
@@ -478,10 +458,10 @@ export default function DepoManagementWorkspace({
       }
 
       const item = b.catalog_item;
-      const cost = item?.base_cost_eur || 0;
-      const markup = item?.commercial_markup_pct ?? 15;
+      const cost = Number(item?.base_cost_eur || 0);
+      const markup = Number(item?.commercial_markup_pct ?? 15);
       const itemValuedPrice = cost * (1 + markup / 100);
-      totalValuedEur += b.quantity_on_hand * itemValuedPrice;
+      totalValuedEur += qtyOnHand * itemValuedPrice;
     });
 
     const missingMovementDocsCount = transactions.filter((tx) =>
@@ -522,11 +502,7 @@ export default function DepoManagementWorkspace({
   };
 
   const activeExportRowCount =
-    activeTab === 'BALANCES'
-      ? filteredBalances.length
-      : activeTab === 'MOVEMENTS'
-      ? filteredTransactions.length
-      : filteredAssets.length;
+    activeTab === 'BALANCES' ? filteredBalances.length : filteredAssets.length;
 
   const handleExportActiveTabCsv = () => {
     if (activeExportRowCount === 0) return;
@@ -548,132 +524,8 @@ export default function DepoManagementWorkspace({
 
     if (activeTab === 'BALANCES') {
       exportDepotBalancesCsv(filteredBalances, exportOptions);
-    } else if (activeTab === 'MOVEMENTS') {
-      exportDepotTransactionsCsv(filteredTransactions, exportOptions);
     } else {
       exportDepotAssetsCsv(filteredAssets, exportOptions);
-    }
-  };
-
-  // Handover Delivery Confirmation (1-Tap Sign-Off)
-  const handleConfirmDelivery = async (txId: string) => {
-    if (!canConfirmDepotHandover(currentRole)) {
-      alert(
-        lang === 'tr'
-          ? 'Yetkisiz İşlem: Yalnızca Depo Müdürü veya Yönetim Kurulu teslimat onaylayabilir.'
-          : 'Unauthorized: Only Depot Manager or Executive can confirm delivery.'
-      );
-      return;
-    }
-    const tx = transactions.find((tItem) => tItem.transaction_id === txId);
-    if (!tx) return;
-
-    const confirmedAt = new Date().toISOString();
-
-    setBalances((prev) =>
-      prev.map((b) => {
-        if (
-          b.catalog_item_id === tx.catalog_item_id &&
-          b.depot_id === tx.depot_id
-        ) {
-          const newOnHand = Math.max(0, b.quantity_on_hand - tx.quantity);
-          const newReserved = Math.max(0, b.quantity_reserved - tx.quantity);
-          return {
-            ...b,
-            quantity_on_hand: newOnHand,
-            quantity_reserved: newReserved,
-          };
-        }
-        return b;
-      })
-    );
-
-    setTransactions((prev) =>
-      prev.map((tItem) =>
-        tItem.transaction_id === txId
-          ? { ...tItem, delivery_confirmed: true, confirmed_at: confirmedAt }
-          : tItem
-      )
-    );
-
-    setAssets((prev) =>
-      prev.map((a) => {
-        if (
-          a.catalog_item_id === tx.catalog_item_id &&
-          a.current_depot_id === tx.depot_id &&
-          a.custody_status === 'IN_DEPOT'
-        ) {
-          return {
-            ...a,
-            custody_status: 'HANDED_OVER_TO_AFTERSALES',
-            deployed_building_id: tx.target_building_id,
-            deployed_unit_label: tx.target_unit_label,
-            outbound_transaction_id: tx.transaction_id,
-          };
-        }
-        return a;
-      })
-    );
-
-    try {
-      await supabase
-        .from('depot_transactions')
-        .update({
-          delivery_confirmed: true,
-          confirmed_at: confirmedAt,
-        })
-        .eq('transaction_id', txId);
-    } catch (err) {
-      console.error('[CONFIRM DELIVERY DB ERROR]', err);
-    }
-  };
-
-  // Open Missing-Docs Drawer
-  const handleOpenDocDrawer = (tx: DepotTransaction) => {
-    setSelectedTxForDocs(tx);
-    setDocDrawerIrsaliye(tx.irsaliye_number || '');
-    setDocDrawerInvoice(tx.invoice_number || '');
-    setDocDrawerSupplier(tx.supplier_name || '');
-    setIsDocDrawerOpen(true);
-  };
-
-  // Save Missing-Docs
-  const handleSaveMissingDocs = async () => {
-    if (!selectedTxForDocs) return;
-
-    const cleanIrsaliye = docDrawerIrsaliye.trim();
-    const cleanInvoice = docDrawerInvoice.trim();
-    const cleanSupplier = docDrawerSupplier.trim();
-    const isNowMissing = !cleanIrsaliye || !cleanInvoice;
-
-    setTransactions((prev) =>
-      prev.map((tItem) => {
-        if (tItem.transaction_id === selectedTxForDocs.transaction_id) {
-          return {
-            ...tItem,
-            irsaliye_number: cleanIrsaliye || null,
-            invoice_number: cleanInvoice || null,
-            supplier_name: cleanSupplier || null,
-            has_missing_docs: isNowMissing,
-          };
-        }
-        return tItem;
-      })
-    );
-
-    setIsDocDrawerOpen(false);
-
-    try {
-      await supabase
-        .from('depot_transactions')
-        .update({
-          irsaliye_number: cleanIrsaliye || null,
-          invoice_number: cleanInvoice || null,
-          supplier_name: cleanSupplier || null,
-        })
-        .eq('transaction_id', selectedTxForDocs.transaction_id);
-    } catch (err) {
-      console.error('[UPDATE MISSING DOCS DB ERROR]', err);
     }
   };
 
@@ -692,6 +544,7 @@ export default function DepoManagementWorkspace({
       setAssets((prev) => [newAsset, ...prev]);
     }
     onItemRegistered?.(newItem);
+    void fetchLiveDepotData();
   };
 
   // Inbound Form Submit
@@ -722,6 +575,7 @@ export default function DepoManagementWorkspace({
     const markup = catalogItem.commercial_markup_pct ?? 15;
     const finalValued = Number((cost * (1 + markup / 100)).toFixed(2));
     const isMissing = !inboundIrsaliye || !inboundInvoice;
+    const nowIso = new Date().toISOString();
 
     const newTx: DepotTransaction = {
       transaction_id: `tx-${Date.now()}`,
@@ -737,8 +591,9 @@ export default function DepoManagementWorkspace({
       final_valued_cost_eur: finalValued,
       has_missing_docs: isMissing,
       delivery_confirmed: true,
-      confirmed_at: new Date().toISOString(),
-      created_at: new Date().toISOString(),
+      confirmed_at: nowIso,
+      created_at: nowIso,
+      actor_name: currentUserDisplayName || null,
       catalog_item: catalogItem,
     };
 
@@ -753,8 +608,8 @@ export default function DepoManagementWorkspace({
         updated[matchIndex] = {
           ...updated[matchIndex],
           quantity_on_hand:
-            updated[matchIndex].quantity_on_hand + Number(inboundQty),
-          last_scanned_at: new Date().toISOString(),
+            Number(updated[matchIndex].quantity_on_hand) + Number(inboundQty),
+          last_scanned_at: nowIso,
         };
         return updated;
       }
@@ -766,7 +621,7 @@ export default function DepoManagementWorkspace({
           quantity_on_hand: Number(inboundQty),
           quantity_reserved: 0,
           min_stock_threshold: 10,
-          last_scanned_at: new Date().toISOString(),
+          last_scanned_at: nowIso,
           catalog_item: catalogItem,
         },
         ...prev,
@@ -792,7 +647,7 @@ export default function DepoManagementWorkspace({
         current_depot_id: targetDepot,
         custody_status: 'IN_DEPOT',
         inbound_transaction_id: newTx.transaction_id,
-        created_at: new Date().toISOString(),
+        created_at: nowIso,
         catalog_item: catalogItem,
       }));
       setAssets((prev) => [...newAssetItems, ...prev]);
@@ -808,6 +663,7 @@ export default function DepoManagementWorkspace({
     setInboundSerials('');
 
     try {
+      // Never pass `has_missing_docs` in INSERT/UPDATE payloads (PostgreSQL GENERATED ALWAYS column)
       await supabase.from('depot_transactions').insert([
         {
           transaction_code: txCode,
@@ -821,7 +677,8 @@ export default function DepoManagementWorkspace({
           unit_cost_eur: cost,
           final_valued_cost_eur: finalValued,
           delivery_confirmed: true,
-          confirmed_at: new Date().toISOString(),
+          confirmed_at: nowIso,
+          actor_name: currentUserDisplayName || null,
         },
       ]);
     } catch (err) {
@@ -854,10 +711,11 @@ export default function DepoManagementWorkspace({
       .toString(16)
       .substring(2, 6)
       .toUpperCase()}`;
-    const cost = catalogItem.base_cost_eur || 0;
-    const markup = catalogItem.commercial_markup_pct ?? 15;
+    const cost = Number(catalogItem.base_cost_eur || 0);
+    const markup = Number(catalogItem.commercial_markup_pct ?? 15);
     const finalValued = Number((cost * (1 + markup / 100)).toFixed(2));
     const isMissing = !outboundIrsaliye || !outboundReqId;
+    const nowIso = new Date().toISOString();
 
     const newTx: DepotTransaction = {
       transaction_id: `tx-${Date.now()}`,
@@ -874,7 +732,8 @@ export default function DepoManagementWorkspace({
       final_valued_cost_eur: finalValued,
       has_missing_docs: isMissing,
       delivery_confirmed: false,
-      created_at: new Date().toISOString(),
+      created_at: nowIso,
+      actor_name: currentUserDisplayName || null,
       catalog_item: catalogItem,
     };
 
@@ -886,8 +745,9 @@ export default function DepoManagementWorkspace({
         ) {
           return {
             ...b,
-            quantity_reserved: b.quantity_reserved + Number(outboundQty),
-            last_scanned_at: new Date().toISOString(),
+            quantity_reserved:
+              Number(b.quantity_reserved) + Number(outboundQty),
+            last_scanned_at: nowIso,
           };
         }
         return b;
@@ -905,6 +765,7 @@ export default function DepoManagementWorkspace({
     setOutboundIrsaliye('');
 
     try {
+      // Never pass `has_missing_docs` in INSERT/UPDATE payloads (PostgreSQL GENERATED ALWAYS column)
       await supabase.from('depot_transactions').insert([
         {
           transaction_code: txCode,
@@ -919,6 +780,7 @@ export default function DepoManagementWorkspace({
           unit_cost_eur: cost,
           final_valued_cost_eur: finalValued,
           delivery_confirmed: false,
+          actor_name: currentUserDisplayName || null,
         },
       ]);
     } catch (err) {
@@ -944,21 +806,29 @@ export default function DepoManagementWorkspace({
         </div>
       )}
 
-      {/* Clean Master Hero Card */}
+      {/* Clean Master Hero Card — 3-Line Left Stack Balanced to Right Action Block */}
       <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-xs">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          {/* Left: Clean 1-Line Title & Subtitle */}
-          <div className="space-y-1 min-w-0">
-            <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white uppercase">
-              {t.title}
+        <div className="flex flex-col lg:flex-row lg:items-stretch justify-between gap-4">
+          {/* Left: Balanced 3-Line Executive Stack */}
+          <div className="flex flex-col justify-between gap-1.5 py-0.5 min-w-0">
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white uppercase leading-tight">
+              {t.heroHeadline}
             </h1>
             <p className="text-xs font-light text-slate-500 dark:text-slate-400">
-              {t.subtitle}
+              {t.heroAccessSubtitle}
+            </p>
+            <p className="text-xs font-light text-slate-600 dark:text-slate-300">
+              <span className="text-slate-400 dark:text-slate-500">
+                {t.heroLastModifiedLabel}
+              </span>{' '}
+              <span className="font-bold text-slate-800 dark:text-slate-200">
+                {lastInventoryModificationFormatted}
+              </span>
             </p>
           </div>
 
-          {/* Right: Stacked Action Container (Zero hardcoded min-w on mobile) */}
-          <div className="flex flex-col gap-2 w-full lg:w-auto lg:min-w-[320px]">
+          {/* Right: 2-Row Stacked Action Container */}
+          <div className="flex flex-col justify-between gap-2 w-full lg:w-auto lg:min-w-[320px]">
             <button
               type="button"
               onClick={() => setIsScannerOpen(true)}
@@ -1027,112 +897,134 @@ export default function DepoManagementWorkspace({
         </div>
       </div>
 
-      {/* Dynamic Category-Aware 4-Stat Telemetry Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        {/* KPI 1: Catalog SKUs & Distinct Categories */}
-        <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 shadow-xs min-w-0">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block truncate">
-            {t.kpiSkus}
-          </span>
-          <div className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-            <span className="text-xl sm:text-2xl font-light text-slate-900 dark:text-white">
-              {kpis.activeSkus}
-            </span>
-            <span className="text-xs font-light text-slate-400">
-              • {kpis.distinctCategories}{' '}
-              {lang === 'tr' ? 'Kategori' : 'Categories'}
-            </span>
-          </div>
-        </div>
-
-        {/* KPI 2: Stock Health */}
-        <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 shadow-xs min-w-0">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block truncate">
-            {t.kpiStockHealth}
-          </span>
-          <div className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-            <span className="text-xl sm:text-2xl font-light text-emerald-600 dark:text-emerald-400">
-              {kpis.inStockCount}
-            </span>
-            <span className="text-xs font-light text-slate-400">
-              {lang === 'tr' ? 'Sağlıklı' : 'In Stock'} •{' '}
-              <span
-                className={
-                  kpis.lowOrZeroStockCount > 0 ? 'text-amber-600 font-bold' : ''
-                }
-              >
-                {kpis.lowOrZeroStockCount}{' '}
-                {lang === 'tr' ? 'Kritik/Sıfır' : 'Low/Zero'}
-              </span>
-            </span>
-          </div>
-        </div>
-
-        {/* KPI 3: Live Inventory Valuation (€) */}
-        <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 shadow-xs min-w-0">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block truncate">
-            {t.kpiValuation}
-          </span>
-          <div className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-            <span className="text-lg sm:text-2xl font-light text-blue-600 dark:text-blue-400 break-all">
-              €
-              {kpis.totalValuedEur.toLocaleString('en-US', {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2,
-              })}
-            </span>
-            <span className="text-xs font-light text-slate-400">
-              {t.kpiValuationSub}
-            </span>
-          </div>
-        </div>
-
-        {/* KPI 4: Doc & Compliance Alerts (Catalog Incomplete SKUs + Missing Movement Docs) */}
-        <div
-          onClick={() => {
-            if (
-              kpis.catalogIncompleteCount === 0 &&
-              kpis.missingMovementDocsCount > 0
-            ) {
-              setActiveTab('MOVEMENTS');
-              setMissingDocsOnly(true);
-            } else {
-              setActiveTab('BALANCES');
-              setMissingDocsOnly((prev) => !prev);
-            }
-          }}
-          className={`bg-white dark:bg-[#0f172a] rounded-2xl border p-3.5 sm:p-4 shadow-xs cursor-pointer transition-colors min-w-0 ${
-            missingDocsOnly
-              ? 'border-amber-400 dark:border-amber-600 ring-1 ring-amber-400/40'
-              : 'border-slate-200 dark:border-slate-800 hover:border-amber-400'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-1">
+      {/* Overview Split: Desktop Pie Chart Left + 2x2 KPI Grid Right | Mobile KPI Grid Top + Pie Chart Bottom */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+        {/* 2×2 KPI Grid (Top on mobile order-1, Right on desktop lg:order-2) */}
+        <div className="order-1 lg:order-2 lg:col-span-7 grid grid-cols-2 gap-3 sm:gap-4">
+          {/* KPI 1: Catalog SKUs & Distinct Categories */}
+          <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 shadow-xs min-w-0 flex flex-col justify-between">
             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block truncate">
-              {t.kpiAlerts}
+              {t.kpiSkus}
             </span>
-            {kpis.totalComplianceAlerts > 0 && (
-              <span className="w-2 h-2 rounded-full bg-amber-500 animate-ping shrink-0" />
-            )}
+            <div className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <span className="text-xl sm:text-2xl font-light text-slate-900 dark:text-white">
+                {kpis.activeSkus}
+              </span>
+              <span className="text-xs font-light text-slate-400">
+                • {kpis.distinctCategories}{' '}
+                {lang === 'tr' ? 'Kategori' : 'Categories'}
+              </span>
+            </div>
           </div>
-          <div className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-            <span className="text-xl sm:text-2xl font-light text-amber-600 dark:text-amber-400">
-              {kpis.totalComplianceAlerts}
+
+          {/* KPI 2: Stock Health */}
+          <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 shadow-xs min-w-0 flex flex-col justify-between">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block truncate">
+              {t.kpiStockHealth}
             </span>
-            <span className="text-xs font-light text-slate-400">
-              {kpis.catalogIncompleteCount} {t.incompleteSkusLabel} ·{' '}
-              {kpis.missingMovementDocsCount} {t.missingDocsLabel}
-            </span>
+            <div className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <span className="text-xl sm:text-2xl font-light text-emerald-600 dark:text-emerald-400">
+                {kpis.inStockCount}
+              </span>
+              <span className="text-xs font-light text-slate-400">
+                {lang === 'tr' ? 'Sağlıklı' : 'In Stock'} •{' '}
+                <span
+                  className={
+                    kpis.lowOrZeroStockCount > 0
+                      ? 'text-amber-600 font-bold'
+                      : ''
+                  }
+                >
+                  {kpis.lowOrZeroStockCount}{' '}
+                  {lang === 'tr' ? 'Kritik/Sıfır' : 'Low/Zero'}
+                </span>
+              </span>
+            </div>
           </div>
+
+          {/* KPI 3: Live Inventory Valuation (€) */}
+          <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 shadow-xs min-w-0 flex flex-col justify-between">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block truncate">
+              {t.kpiValuation}
+            </span>
+            <div className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <span className="text-lg sm:text-2xl font-light text-blue-600 dark:text-blue-400 break-all">
+                €
+                {kpis.totalValuedEur.toLocaleString('en-US', {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                })}
+              </span>
+              <span className="text-xs font-light text-slate-400">
+                {t.kpiValuationSub}
+              </span>
+            </div>
+          </div>
+
+          {/* KPI 4: Faint-Red Doc & Compliance Alerts Card with Glowing Alert Dot */}
+          <div
+            onClick={() => {
+              if (
+                kpis.catalogIncompleteCount === 0 &&
+                kpis.missingMovementDocsCount > 0 &&
+                canOpenMonitoring &&
+                onOpenMonitoring
+              ) {
+                onOpenMonitoring();
+              } else {
+                setActiveTab('BALANCES');
+                setMissingDocsOnly((prev) => !prev);
+              }
+            }}
+            className={`bg-red-50/75 dark:bg-red-950/25 rounded-2xl border p-3.5 sm:p-4 shadow-xs cursor-pointer transition-colors min-w-0 flex flex-col justify-between ${
+              missingDocsOnly
+                ? 'border-red-400 dark:border-red-700 ring-1 ring-red-400/50'
+                : 'border-red-200/80 dark:border-red-900/50 hover:border-red-300 dark:hover:border-red-800'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-red-700/80 dark:text-red-300/80 block truncate">
+                {t.kpiAlerts}
+              </span>
+              {kpis.totalComplianceAlerts > 0 && (
+                <span className="relative flex h-2.5 w-2.5 shrink-0">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75" />
+                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.85)]" />
+                </span>
+              )}
+            </div>
+            <div className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <span className="text-xl sm:text-2xl font-light text-red-600 dark:text-red-400">
+                {kpis.totalComplianceAlerts}
+              </span>
+              <span className="text-xs font-light text-red-700/75 dark:text-red-300/75">
+                {kpis.catalogIncompleteCount} {t.incompleteSkusLabel} ·{' '}
+                {kpis.missingMovementDocsCount} {t.missingDocsLabel}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Category Pie Chart (Bottom on mobile order-2, Left on desktop lg:order-1) */}
+        <div className="order-2 lg:order-1 lg:col-span-5 min-w-0">
+          <DepotCategoryPieChart
+            balances={scopedBalancesWithoutCategory}
+            selectedCategory={filterCategory}
+            onSelectCategory={(cat) => {
+              setFilterCategory(cat);
+              setActiveTab('BALANCES');
+            }}
+            lang={lang}
+          />
         </div>
       </div>
 
-      {/* 3-Tab Ledger Container */}
+      {/* 2-Tab Ledger Container (Live Stock Balances + Serialized Asset Register + Monitoring Shortcut) */}
       <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 shadow-xs space-y-4">
-        {/* Tab Headers & Filter Popover Row */}
+        {/* Tab Headers, Monitoring Shortcut, Export CSV & Unified Filters Popover Row */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
-          {/* Tabs (Wrap cleanly on mobile) */}
-          <div className="flex flex-wrap gap-2">
+          {/* Sub-Tabs */}
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setActiveTab('BALANCES')}
@@ -1143,23 +1035,6 @@ export default function DepoManagementWorkspace({
               }`}
             >
               {t.tabBalances} ({balances.length})
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('MOVEMENTS')}
-              className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold transition-all relative cursor-pointer ${
-                activeTab === 'MOVEMENTS'
-                  ? 'bg-blue-600 text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              {t.tabMovements} ({transactions.length})
-              {kpis.missingMovementDocsCount > 0 && (
-                <span className="ml-1.5 px-1.5 py-0.5 rounded-full text-[9px] bg-amber-500 text-white font-bold">
-                  {kpis.missingMovementDocsCount}
-                </span>
-              )}
             </button>
 
             <button
@@ -1175,19 +1050,20 @@ export default function DepoManagementWorkspace({
             </button>
           </div>
 
-          {/* Quick Filters, Export CSV & Unified Filters Popover */}
+          {/* Shortcut Button, Export CSV & Unified Filters Popover */}
           <div className="flex items-center flex-wrap gap-2">
-            {activeTab === 'MOVEMENTS' && (
+            {canOpenMonitoring && onOpenMonitoring && (
               <button
                 type="button"
-                onClick={() => setMissingDocsOnly(!missingDocsOnly)}
-                className={`min-h-[44px] h-11 sm:h-10 px-3 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
-                  missingDocsOnly
-                    ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800'
-                    : 'bg-slate-50 dark:bg-slate-900 text-slate-500 border-slate-200 dark:border-slate-800 hover:text-slate-800 dark:hover:text-slate-200'
-                }`}
+                onClick={onOpenMonitoring}
+                className="min-h-[44px] h-11 sm:h-10 px-3.5 rounded-xl text-xs font-bold flex items-center space-x-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-900 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
               >
-                ⚠️ {t.filterIncompleteOnly}
+                <span>{t.btnMonitoringLogs}</span>
+                {kpis.missingMovementDocsCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-red-500 text-white">
+                    {kpis.missingMovementDocsCount}
+                  </span>
+                )}
               </button>
             )}
 
@@ -1827,238 +1703,7 @@ export default function DepoManagementWorkspace({
           </>
         )}
 
-        {/* TAB 2: TRANSACTION & DISPATCH LEDGER TABLE */}
-        {activeTab === 'MOVEMENTS' && (
-          <div className="w-full overflow-x-auto touch-scroll-x rounded-xl border border-slate-200 dark:border-slate-800">
-            <table className="min-w-full divide-y divide-slate-200 dark:divide-slate-800 text-left text-xs">
-              <thead className="bg-blue-50/95 dark:bg-blue-950/45 border-b border-blue-200 dark:border-blue-800/60 font-bold uppercase text-[10px] text-blue-950 dark:text-blue-100 tracking-wider">
-                <tr>
-                  <th className="px-4 py-3">{t.thTxCode}</th>
-                  <th className="px-4 py-3">{t.thMaterial}</th>
-                  <th className="px-4 py-3">{t.thTarget}</th>
-                  <th className="px-4 py-3 text-right">{t.lblQuantity}</th>
-                  <th className="px-4 py-3 text-right">{t.thValuedCost}</th>
-                  <th className="px-4 py-3">{t.thDocs}</th>
-                  <th className="px-4 py-3 text-center">
-                    {t.thDeliveryStatus}
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-slate-700 dark:text-slate-300 font-sans">
-                {loading ? (
-                  <tr>
-                    <td
-                      colSpan={7}
-                      className="px-4 py-8 text-center text-slate-400 font-light"
-                    >
-                      {tc.loading}
-                    </td>
-                  </tr>
-                ) : filteredTransactions.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={7}
-                      className="px-4 py-10 text-center font-light text-slate-400"
-                    >
-                      {t.emptyMovements}
-                    </td>
-                  </tr>
-                ) : (
-                  filteredTransactions.map((tx) => {
-                    const item = tx.catalog_item;
-                    const isOutbound = tx.movement_type === 'OUTBOUND_HANDOVER';
-
-                    return (
-                      <tr
-                        key={tx.transaction_id}
-                        className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
-                      >
-                        <td className="px-4 py-3">
-                          <div className="font-mono font-bold text-slate-900 dark:text-white">
-                            {tx.transaction_code}
-                          </div>
-                          <div className="text-[10px] font-light text-slate-400">
-                            {tx.created_at
-                              ? new Date(tx.created_at).toLocaleString(
-                                  lang === 'tr' ? 'tr-TR' : 'en-US'
-                                )
-                              : '—'}
-                          </div>
-                          <div className="mt-1">
-                            <span
-                              className={`inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold ${
-                                tx.movement_type === 'INBOUND_RECEIPT'
-                                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-400'
-                                  : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-400'
-                              }`}
-                            >
-                              {tx.movement_type === 'INBOUND_RECEIPT'
-                                ? t.inboundType
-                                : t.outboundType}
-                            </span>
-                          </div>
-                        </td>
-
-                        <td className="px-4 py-3">
-                          <div className="font-bold text-slate-900 dark:text-slate-100">
-                            {lang === 'tr'
-                              ? item?.item_name_tr
-                              : item?.item_name_en ||
-                                item?.item_name_tr ||
-                                '—'}
-                          </div>
-                          <div className="text-[10px] font-mono font-light text-slate-400">
-                            {item?.legacy_code || tx.catalog_item_id}
-                          </div>
-                        </td>
-
-                        <td className="px-4 py-3">
-                          {isOutbound ? (
-                            <div>
-                              <div className="font-bold text-slate-800 dark:text-slate-200">
-                                {tx.target_building_id || '—'}
-                              </div>
-                              {tx.target_unit_label && (
-                                <div className="text-[11px] font-light text-slate-400">
-                                  {lang === 'tr'
-                                    ? 'Daire / Mahal:'
-                                    : 'Unit / Room:'}{' '}
-                                  {tx.target_unit_label}
-                                </div>
-                              )}
-                              {tx.requisition_id ? (
-                                <div className="text-[10px] font-mono font-bold text-blue-600 dark:text-blue-400">
-                                  {tx.requisition_id}
-                                </div>
-                              ) : (
-                                <div className="text-[10px] font-mono text-rose-500 font-bold">
-                                  {t.reqMissing}
-                                </div>
-                              )}
-                            </div>
-                          ) : (
-                            <div className="text-[11px] font-light text-slate-500">
-                              {tx.supplier_name || 'Caesar Central Supply'}
-                            </div>
-                          )}
-                        </td>
-
-                        <td className="px-4 py-3 text-right">
-                          <span
-                            className={`text-sm font-light ${
-                              isOutbound
-                                ? 'text-amber-600 dark:text-amber-400'
-                                : 'text-emerald-600 dark:text-emerald-400'
-                            }`}
-                          >
-                            {isOutbound ? '-' : '+'}
-                            {tx.quantity}
-                          </span>
-                          <span className="text-[11px] font-light text-slate-400 ml-1">
-                            {item?.unit_of_measure}
-                          </span>
-                        </td>
-
-                        <td className="px-4 py-3 text-right font-light text-slate-800 dark:text-slate-200">
-                          €
-                          {Number(
-                            tx.final_valued_cost_eur || 0
-                          ).toLocaleString('en-US', {
-                            minimumFractionDigits: 2,
-                          })}
-                        </td>
-
-                        <td className="px-4 py-3">
-                          <div className="flex flex-col space-y-1">
-                            <div className="text-[11px]">
-                              <span className="text-[10px] text-slate-400 font-light mr-1">
-                                {lang === 'tr' ? 'İrsaliye:' : 'Dispatch:'}
-                              </span>
-                              {tx.irsaliye_number ? (
-                                <span className="font-mono text-slate-800 dark:text-slate-200 font-light">
-                                  {tx.irsaliye_number}
-                                </span>
-                              ) : (
-                                <span className="text-rose-500 font-bold">
-                                  {t.docMissing}
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[11px]">
-                              <span className="text-[10px] text-slate-400 font-light mr-1">
-                                {lang === 'tr' ? 'Fatura:' : 'Invoice:'}
-                              </span>
-                              {tx.invoice_number ? (
-                                <span className="font-mono text-slate-800 dark:text-slate-200 font-light">
-                                  {tx.invoice_number}
-                                </span>
-                              ) : (
-                                <span className="text-rose-500 font-bold">
-                                  {t.docMissing}
-                                </span>
-                              )}
-                            </div>
-
-                            {hasMovementDocAlert(tx) && (
-                              <button
-                                type="button"
-                                onClick={() => handleOpenDocDrawer(tx)}
-                                className="mt-1 min-h-[32px] px-2.5 py-1 text-[10px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 rounded-lg hover:bg-amber-100 transition-colors w-fit cursor-pointer"
-                              >
-                                ✏️{' '}
-                                {lang === 'tr'
-                                  ? 'Evrak Tamamla'
-                                  : 'Resolve Docs'}
-                              </button>
-                            )}
-                          </div>
-                        </td>
-
-                        <td className="px-4 py-3 text-center">
-                          {tx.delivery_confirmed ? (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-400">
-                              ✓ {t.delivered}
-                            </span>
-                          ) : (
-                            <div className="flex flex-col items-center space-y-1">
-                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-400">
-                                ⏳ {t.pendingDelivery}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  canConfirm &&
-                                  handleConfirmDelivery(tx.transaction_id)
-                                }
-                                disabled={!canConfirm}
-                                title={
-                                  !canConfirm
-                                    ? lang === 'tr'
-                                      ? 'Yalnızca Depo Müdürü veya Yönetim Kurulu teslimat onaylayabilir'
-                                      : 'Only Depot Manager or Executive can confirm delivery'
-                                    : undefined
-                                }
-                                className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[10px] font-bold transition-colors shadow-xs ${
-                                  canConfirm
-                                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
-                                    : 'bg-slate-300 dark:bg-slate-700 text-slate-500 cursor-not-allowed'
-                                }`}
-                              >
-                                {t.btnConfirmDelivery}
-                              </button>
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {/* TAB 3: SERIALIZED ASSET REGISTER TABLE */}
+        {/* TAB 2: SERIALIZED ASSET REGISTER TABLE */}
         {activeTab === 'ASSETS' && (
           <div className="w-full overflow-x-auto touch-scroll-x rounded-xl border border-slate-200 dark:border-slate-800">
             <table className="min-w-full divide-y divide-slate-200 dark:divide-slate-800 text-left text-xs">
@@ -2274,94 +1919,7 @@ export default function DepoManagementWorkspace({
       />
 
       {/* ================================================= */}
-      {/* MODAL 2: MISSING DOCUMENTS RESOLUTION DRAWER */}
-      {/* ================================================= */}
-      {isDocDrawerOpen && selectedTxForDocs && (
-        <div className="fixed inset-0 z-50 flex items-center justify-end bg-slate-900/60 backdrop-blur-xs animate-fade-in">
-          <div className="w-full max-w-md h-full max-h-[100dvh] overflow-y-auto bg-white dark:bg-[#0f172a] shadow-2xl p-5 sm:p-6 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] flex flex-col justify-between border-l border-slate-200 dark:border-slate-800">
-            <div className="space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
-                <div>
-                  <h3 className="text-base font-bold text-slate-900 dark:text-white uppercase">
-                    {t.modalMissingDocsTitle}
-                  </h3>
-                  <p className="text-xs font-mono font-light text-slate-400">
-                    {selectedTxForDocs.transaction_code}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsDocDrawerOpen(false)}
-                  className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  ✕
-                </button>
-              </div>
-
-              <div className="space-y-3">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">
-                    {t.lblIrsaliyeNo}
-                  </label>
-                  <input
-                    type="text"
-                    value={docDrawerIrsaliye}
-                    onChange={(e) => setDocDrawerIrsaliye(e.target.value)}
-                    placeholder="IRS-2026-XXXX"
-                    className={CONTROL_CLASS}
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">
-                    {t.lblInvoiceNo}
-                  </label>
-                  <input
-                    type="text"
-                    value={docDrawerInvoice}
-                    onChange={(e) => setDocDrawerInvoice(e.target.value)}
-                    placeholder="FAT-2026-XXXX"
-                    className={CONTROL_CLASS}
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">
-                    {t.lblSupplier}
-                  </label>
-                  <input
-                    type="text"
-                    value={docDrawerSupplier}
-                    onChange={(e) => setDocDrawerSupplier(e.target.value)}
-                    placeholder="Tedarikçi Firma Adı"
-                    className={CONTROL_CLASS}
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="flex justify-end space-x-2 pt-4 border-t border-slate-200 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => setIsDocDrawerOpen(false)}
-                className="min-h-[44px] px-4 py-2 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-bold cursor-pointer"
-              >
-                {tc.cancel}
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveMissingDocs}
-                className="min-h-[44px] px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold cursor-pointer"
-              >
-                {t.btnSaveDocs}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ================================================= */}
-      {/* MODAL 3: INBOUND MATERIAL RECEIPT DIALOG */}
+      {/* MODAL 3: INBOUND MATERIAL RECEIPT DIALOG          */}
       {/* ================================================= */}
       {isInboundModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/70 backdrop-blur-xs animate-fade-in">
@@ -2549,7 +2107,7 @@ export default function DepoManagementWorkspace({
       )}
 
       {/* ================================================= */}
-      {/* MODAL 4: OUTBOUND JOBSITE HANDOVER DIALOG */}
+      {/* MODAL 4: OUTBOUND JOBSITE HANDOVER DIALOG         */}
       {/* ================================================= */}
       {isOutboundModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/70 backdrop-blur-xs animate-fade-in">

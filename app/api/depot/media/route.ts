@@ -64,7 +64,9 @@ function extractGoogleDriveFileId(rawUrl: string): string | null {
       return null;
     }
 
-    const filePathMatch = parsed.pathname.match(/\/file\/d\/([a-zA-Z0-9_-]{10,})/);
+    const filePathMatch = parsed.pathname.match(
+      /\/file\/d\/([a-zA-Z0-9_-]{10,})/
+    );
     if (filePathMatch?.[1]) {
       return filePathMatch[1];
     }
@@ -87,6 +89,16 @@ function resolveExtensionFromMime(mime: string): string {
   if (clean.includes('jpeg') || clean.includes('jpg')) return 'jpg';
   if (clean.includes('gif')) return 'gif';
   return 'webp';
+}
+
+function generateModTransactionCode(): string {
+  const now = new Date();
+  const ym = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(
+    2,
+    '0'
+  )}`;
+  const hex = crypto.randomBytes(2).toString('hex').toUpperCase();
+  return `MOD-${ym}-${hex}`;
 }
 
 async function ensureBucketExists(): Promise<void> {
@@ -113,6 +125,70 @@ async function syncCatalogPrimaryImage(
     .from('inventory_catalog')
     .update({ primary_image_url: primaryUrl })
     .eq('item_id', catalogItemId);
+}
+
+async function recordMediaModificationAudit(params: {
+  catalogItemId: string;
+  actorName: string;
+  action: 'MEDIA_UPLOADED' | 'MEDIA_PRIMARY_CHANGED' | 'MEDIA_DELETED';
+  details: Record<string, unknown>;
+  notes: string;
+}): Promise<void> {
+  try {
+    const [{ data: balRow }, { data: catRow }] = await Promise.all([
+      supabaseAdmin
+        .from('depot_stock_balances')
+        .select('depot_id')
+        .eq('catalog_item_id', params.catalogItemId)
+        .limit(1)
+        .maybeSingle(),
+      supabaseAdmin
+        .from('inventory_catalog')
+        .select('product_domain, base_cost_eur, commercial_markup_pct')
+        .eq('item_id', params.catalogItemId)
+        .maybeSingle(),
+    ]);
+
+    const depotId =
+      balRow?.depot_id ||
+      (catRow?.product_domain === 'CONSTRUCTION_MATERIALS'
+        ? 'DEPOT-PRJ02-CONST'
+        : 'DEPOT-PRJ02-MAIN');
+
+    const baseCost = Math.max(0, Number(catRow?.base_cost_eur || 0));
+    const markup = Number(catRow?.commercial_markup_pct ?? 15);
+    const valuedCost = Number((baseCost * (1 + markup / 100)).toFixed(2));
+    const nowIso = new Date().toISOString();
+
+    // IMPORTANT: Never pass `has_missing_docs` in INSERT/UPDATE payloads (PostgreSQL GENERATED ALWAYS column).
+    const { error } = await supabaseAdmin.from('depot_transactions').insert([
+      {
+        transaction_id: crypto.randomUUID(),
+        transaction_code: generateModTransactionCode(),
+        depot_id: depotId,
+        catalog_item_id: params.catalogItemId,
+        movement_type: 'CATALOG_MODIFICATION',
+        quantity: 0,
+        unit_cost_eur: baseCost,
+        final_valued_cost_eur: valuedCost,
+        delivery_confirmed: true,
+        confirmed_at: nowIso,
+        created_at: nowIso,
+        actor_name: params.actorName,
+        changed_fields: {
+          action: params.action,
+          fields: params.details,
+        },
+        notes: params.notes,
+      },
+    ]);
+
+    if (error) {
+      console.error('[MEDIA MODIFICATION AUDIT ERROR]', error.message);
+    }
+  } catch (err) {
+    console.error('[MEDIA MODIFICATION AUDIT EXCEPTION]', err);
+  }
 }
 
 /**
@@ -230,7 +306,10 @@ export async function POST(request: NextRequest) {
       const fileEntry = formData.get('file');
       if (!fileEntry || !(fileEntry instanceof Blob)) {
         return NextResponse.json(
-          { error: 'Yüklenecek görsel dosyası bulunamadı. / File is required.' },
+          {
+            error:
+              'Yüklenecek görsel dosyası bulunamadı. / File is required.',
+          },
           { status: 400 }
         );
       }
@@ -477,6 +556,20 @@ export async function POST(request: NextRequest) {
       .order('display_order', { ascending: true })
       .order('created_at', { ascending: true });
 
+    await recordMediaModificationAudit({
+      catalogItemId,
+      actorName: session.fullName || session.email,
+      action: 'MEDIA_UPLOADED',
+      details: {
+        media_id: insertedMedia.id,
+        source_type: sourceType,
+        is_primary: shouldBePrimary,
+      },
+      notes: `Uploaded ${sourceType} catalog photo${
+        shouldBePrimary ? ' (primary)' : ''
+      }`,
+    });
+
     return NextResponse.json({
       success: true,
       mediaItem: insertedMedia as InventoryItemMedia,
@@ -568,6 +661,17 @@ export async function PATCH(request: NextRequest) {
       .order('is_primary', { ascending: false })
       .order('display_order', { ascending: true })
       .order('created_at', { ascending: true });
+
+    await recordMediaModificationAudit({
+      catalogItemId,
+      actorName: session.fullName || session.email,
+      action: 'MEDIA_PRIMARY_CHANGED',
+      details: {
+        primary_media_id: mediaId,
+        primary_image_url: newPrimaryUrl,
+      },
+      notes: 'Updated primary catalog photo',
+    });
 
     return NextResponse.json({
       success: true,
@@ -701,6 +805,17 @@ export async function DELETE(request: NextRequest) {
     const sortedRemaining = [...remaining].sort((a, b) => {
       if (a.is_primary !== b.is_primary) return a.is_primary ? -1 : 1;
       return (a.display_order || 0) - (b.display_order || 0);
+    });
+
+    await recordMediaModificationAudit({
+      catalogItemId,
+      actorName: session.fullName || session.email,
+      action: 'MEDIA_DELETED',
+      details: {
+        deleted_media_id: mediaId,
+        next_primary_image_url: nextPrimaryUrl,
+      },
+      notes: 'Removed catalog photo from album',
     });
 
     return NextResponse.json({

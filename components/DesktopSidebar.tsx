@@ -417,9 +417,13 @@ export default function DesktopSidebar({
     </div>
   );
 
-const [isSidebarScrolling, setIsSidebarScrolling] = useState(false);
-  const [sidebarEmblemSrc, setSidebarEmblemSrc] = useState("https://res.cloudinary.com/iczztnnz/image/upload/v1796022626/caesar_hub_B_no_BG.png");
-  const sidebarScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [isSidebarScrolling, setIsSidebarScrolling] = useState(false);
+  const [sidebarEmblemSrc, setSidebarEmblemSrc] = useState(
+    'https://res.cloudinary.com/iczztnnz/image/upload/v1796022626/caesar_hub_B_no_BG.png'
+  );
+  const sidebarScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
 
   const handleDesktopSidebarScroll = () => {
     setIsSidebarScrolling(true);
@@ -602,26 +606,28 @@ const [isSidebarScrolling, setIsSidebarScrolling] = useState(false);
       {/* DESKTOP (md:+): COLLAPSIBLE LEFT NAVIGATION RAIL                  */}
       {/* ================================================================= */}
       <aside
-          className={`hidden md:flex md:sticky md:top-0 md:h-screen md:max-h-screen overflow-y-auto sidebar-scroll-dynamic ${isSidebarScrolling ? 'is-scrolling' : ''} flex-col bg-[#eef2f6]/90 dark:bg-[#080d18] border-r border-slate-200/90 dark:border-slate-800/90 transition-all duration-300 z-30 select-none font-sans shrink-0 ${
-            isCollapsed ? 'w-[72px]' : 'w-[268px]'
-          }`}
-          onScroll={handleDesktopSidebarScroll}
-        >
+        className={`hidden md:flex md:sticky md:top-0 md:h-screen md:max-h-screen overflow-y-auto sidebar-scroll-dynamic ${
+          isSidebarScrolling ? 'is-scrolling' : ''
+        } flex-col bg-[#eef2f6]/90 dark:bg-[#080d18] border-r border-slate-200/90 dark:border-slate-800/90 transition-all duration-300 z-30 select-none font-sans shrink-0 ${
+          isCollapsed ? 'w-[72px]' : 'w-[268px]'
+        }`}
+        onScroll={handleDesktopSidebarScroll}
+      >
         <div>
-          {/* Brand Banner Block — CAESAR CENTRAL HUB + INTERNAL OPERATIONS PORTAL + v2.9.9 Stacked to Gold Emblem Height */}
+          {/* Brand Banner Block — CAESAR CENTRAL HUB + INTERNAL OPERATIONS PORTAL + v3.0.1 */}
           <div className="h-20 flex items-center px-4 border-b border-slate-200 dark:border-slate-800">
             <div className="flex items-center space-x-3 overflow-hidden">
               <div className="relative w-12 h-12 shrink-0 flex items-center justify-center bg-transparent">
                 <Image
-                    src={sidebarEmblemSrc}
-                    alt="Caesar Emblem"
-                    width={48}
-                    height={48}
-                    className="object-contain"
-                    unoptimized
-                    priority
-                    onError={() => setSidebarEmblemSrc("/icon-192.png")}
-                  />
+                  src={sidebarEmblemSrc}
+                  alt="Caesar Emblem"
+                  width={48}
+                  height={48}
+                  className="object-contain"
+                  unoptimized
+                  priority
+                  onError={() => setSidebarEmblemSrc('/icon-192.png')}
+                />
               </div>
               {!isCollapsed && (
                 <div className="min-w-0 h-12 flex flex-col justify-between py-0.5">

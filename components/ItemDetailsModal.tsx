@@ -76,6 +76,22 @@ export function getComplianceIssueLabel(
   return t.complianceReviewRequired;
 }
 
+function summarizeChangedFields(
+  changedFields: Record<string, unknown> | null | undefined
+): string {
+  if (!changedFields || typeof changedFields !== 'object') return '';
+  const action =
+    typeof changedFields.action === 'string' ? changedFields.action : '';
+  const fieldsObj = changedFields.fields;
+  if (fieldsObj && typeof fieldsObj === 'object' && !Array.isArray(fieldsObj)) {
+    const keys = Object.keys(fieldsObj as Record<string, unknown>);
+    if (keys.length > 0) {
+      return action ? `${action}: ${keys.join(', ')}` : keys.join(', ');
+    }
+  }
+  return action;
+}
+
 interface ItemDetailsModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -1616,6 +1632,12 @@ export default function ItemDetailsModal({
                         {itemTransactions.map((tx) => {
                           const isOut =
                             tx.movement_type === 'OUTBOUND_HANDOVER';
+                          const isMod =
+                            tx.movement_type === 'CATALOG_MODIFICATION';
+                          const changeSummary = summarizeChangedFields(
+                            tx.changed_fields
+                          );
+
                           return (
                             <tr key={tx.transaction_id}>
                               <td className="px-3.5 py-2.5">
@@ -1629,27 +1651,47 @@ export default function ItemDetailsModal({
                                       )
                                     : '—'}
                                 </div>
+                                {isMod && (
+                                  <span className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300">
+                                    {td.modificationType}
+                                  </span>
+                                )}
                               </td>
                               <td className="px-3.5 py-2.5 font-light text-slate-700 dark:text-slate-300">
-                                {isOut
-                                  ? `${tx.target_building_id || '—'} ${
-                                      tx.target_unit_label
-                                        ? `• ${tx.target_unit_label}`
-                                        : ''
-                                    }`
-                                  : tx.supplier_name || tx.depot_id}
+                                {isMod ? (
+                                  <div>
+                                    <div className="font-bold text-slate-800 dark:text-slate-200">
+                                      {tx.actor_name || 'System'}
+                                    </div>
+                                    <div className="text-[11px] font-light text-slate-500 dark:text-slate-400">
+                                      {changeSummary || tx.notes || '—'}
+                                    </div>
+                                  </div>
+                                ) : isOut ? (
+                                  `${tx.target_building_id || '—'} ${
+                                    tx.target_unit_label
+                                      ? `• ${tx.target_unit_label}`
+                                      : ''
+                                  }`
+                                ) : (
+                                  tx.supplier_name || tx.depot_id
+                                )}
                               </td>
                               <td className="px-3.5 py-2.5 text-right font-light">
-                                <span
-                                  className={
-                                    isOut
-                                      ? 'text-amber-600 dark:text-amber-400'
-                                      : 'text-emerald-600 dark:text-emerald-400'
-                                  }
-                                >
-                                  {isOut ? '-' : '+'}
-                                  {tx.quantity} {item.unit_of_measure}
-                                </span>
+                                {isMod ? (
+                                  <span className="text-slate-400">—</span>
+                                ) : (
+                                  <span
+                                    className={
+                                      isOut
+                                        ? 'text-amber-600 dark:text-amber-400'
+                                        : 'text-emerald-600 dark:text-emerald-400'
+                                    }
+                                  >
+                                    {isOut ? '-' : '+'}
+                                    {tx.quantity} {item.unit_of_measure}
+                                  </span>
+                                )}
                               </td>
                               <td className="px-3.5 py-2.5 text-right font-light text-slate-800 dark:text-slate-200">
                                 €
@@ -1660,8 +1702,14 @@ export default function ItemDetailsModal({
                                 })}
                               </td>
                               <td className="px-3.5 py-2.5 font-mono text-[11px] font-light text-slate-500">
-                                {tx.irsaliye_number || td.docMissing} /{' '}
-                                {tx.invoice_number || td.docMissing}
+                                {isMod ? (
+                                  <span className="text-slate-400">—</span>
+                                ) : (
+                                  <>
+                                    {tx.irsaliye_number || td.docMissing} /{' '}
+                                    {tx.invoice_number || td.docMissing}
+                                  </>
+                                )}
                               </td>
                             </tr>
                           );

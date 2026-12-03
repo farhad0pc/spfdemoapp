@@ -36,6 +36,7 @@ import DesktopSidebar from '@/components/DesktopSidebar';
 import TechnicalIntakeModule from '@/components/TechnicalIntakeModule';
 import RequisitionWorkspace from '@/components/RequisitionWorkspace';
 import DepoManagementWorkspace from '@/components/DepoManagementWorkspace';
+import DepotMonitoringWorkspace from '@/components/DepotMonitoringWorkspace';
 import UserManagementWorkspace from '@/components/UserManagementWorkspace';
 import UserProfileModal from '@/components/UserProfileModal';
 import MandatoryMfaGateModal from '@/components/MandatoryMfaGateModal';
@@ -372,16 +373,21 @@ export default function PurchasingPortalPage() {
     };
   }, [canAccessDepotScanner, fetchDepotScannerData]);
 
+  const resolveModuleForView = (targetView: PortalView): ModuleId => {
+    if (targetView === 'USER_MANAGEMENT') return 'users';
+    if (targetView === 'DEV_TOOLS') return 'devtools';
+    if (
+      targetView === 'DEPOT_WORKSPACE' ||
+      targetView === 'DEPOT_MONITORING'
+    ) {
+      return 'depot';
+    }
+    return 'purchasing';
+  };
+
   const handleSelectSidebarView = (nextView: PortalView) => {
     if (!hasViewAccess(currentRole, nextView)) {
-      const mappedMod: ModuleId =
-        nextView === 'USER_MANAGEMENT'
-          ? 'users'
-          : nextView === 'DEV_TOOLS'
-          ? 'devtools'
-          : nextView === 'DEPOT_WORKSPACE'
-          ? 'depot'
-          : 'purchasing';
+      const mappedMod = resolveModuleForView(nextView);
       setAccessDeniedTarget({
         moduleKey: mappedMod,
         requiredTierLabel: formatTierRangeLabel(
@@ -708,13 +714,12 @@ export default function PurchasingPortalPage() {
                 ) || 'WORKSPACE';
               setView(targetView);
               setAccessDeniedTarget(null);
-            } else if (
-              view === 'DEV_TOOLS' &&
-              !hasViewAccess(nextRole, 'DEV_TOOLS')
-            ) {
+            } else if (!hasViewAccess(nextRole, view)) {
               setAccessDeniedTarget({
-                moduleKey: 'devtools',
-                requiredTierLabel: 'Tier 0',
+                moduleKey: resolveModuleForView(view),
+                requiredTierLabel: formatTierRangeLabel(
+                  getAllowedTiersForView(view)
+                ),
               });
             }
           }}
@@ -835,12 +840,25 @@ export default function PurchasingPortalPage() {
               portfolioBuildings={portfolioBuildings}
               currentRole={currentRole}
               lang={lang}
+              currentUserDisplayName={currentUserFullName || currentUserEmail}
               onBackToRequisitions={() => handleSelectSidebarView('WORKSPACE')}
+              onOpenMonitoring={() =>
+                handleSelectSidebarView('DEPOT_MONITORING')
+              }
               onItemRegistered={(newItem) =>
                 setCatalogItems((prev) => [newItem, ...prev])
               }
               onCatalogUpdated={fetchData}
               onShowToast={handleShowToast}
+            />
+          ) : view === 'DEPOT_MONITORING' ? (
+            <DepotMonitoringWorkspace
+              currentRole={currentRole}
+              lang={lang}
+              portfolioProjects={portfolioProjects}
+              onBackToInventory={() =>
+                handleSelectSidebarView('DEPOT_WORKSPACE')
+              }
             />
           ) : view === 'USER_MANAGEMENT' ? (
             <UserManagementWorkspace

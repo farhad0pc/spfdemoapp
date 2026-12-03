@@ -9,6 +9,7 @@ export type PortalView =
   | 'WORKSPACE'
   | 'TECHNICAL_INTAKE'
   | 'DEPOT_WORKSPACE'
+  | 'DEPOT_MONITORING'
   | 'USER_MANAGEMENT'
   | 'DEV_TOOLS';
 
@@ -49,8 +50,9 @@ export interface ModuleDefinition {
 }
 
 /**
- * Single-Source-of-Truth Module & Sub-Section Registry (Milestone v2.9.5)
+ * Single-Source-of-Truth Module & Sub-Section Registry (Milestone v3.0.1)
  * - Master Catalog Admin is removed from top-level navigation (shared public.inventory_catalog under Purchasing & Depot).
+ * - Depot -> Monitoring & Reports ('DEPOT_MONITORING') is ACTIVE for Tiers 0–3 (Tiers 0–2 full financial view; Tier 3 read-only masked).
  * - Database & Dev Tools is strictly Tier 0 (SYSTEM_ADMIN) only, excluded from pre-auth launcher, and isolated to the sidebar bottom footer.
  */
 export const MODULE_REGISTRY: ModuleDefinition[] = [
@@ -107,8 +109,9 @@ export const MODULE_REGISTRY: ModuleDefinition[] = [
       },
       {
         id: 'monitoring_reports',
-        status: 'COMING_SOON',
-        allowedTiers: [0, 1, 2],
+        view: 'DEPOT_MONITORING',
+        status: 'ACTIVE',
+        allowedTiers: [0, 1, 2, 3],
       },
     ],
   },

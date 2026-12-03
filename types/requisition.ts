@@ -159,15 +159,16 @@ export interface DepotStockBalance {
   catalog_item?: InventoryCatalogItem;
 }
 
-export type DepotMovementType = 
-  | 'INBOUND_RECEIPT' 
-  | 'OUTBOUND_HANDOVER' 
-  | 'STOCK_ADJUSTMENT' 
-  | 'AFTERSALES_RETURN';
+export type DepotMovementType =
+  | 'INBOUND_RECEIPT'
+  | 'OUTBOUND_HANDOVER'
+  | 'STOCK_ADJUSTMENT'
+  | 'AFTERSALES_RETURN'
+  | 'CATALOG_MODIFICATION';
 
 export interface DepotTransaction {
   transaction_id: string;
-  transaction_code: string; // MOV-[YYYYMM]-[HEX]
+  transaction_code: string; // MOV-[YYYYMM]-[HEX] or MOD-[YYYYMM]-[HEX]
   depot_id: string;
   catalog_item_id: string;
   movement_type: DepotMovementType;
@@ -186,6 +187,8 @@ export interface DepotTransaction {
   delivery_confirmed: boolean;
   confirmed_by_uuid?: string | null;
   confirmed_at?: string | null;
+  actor_name?: string | null;
+  changed_fields?: Record<string, unknown> | null;
   notes?: string | null;
   created_at?: string;
   catalog_item?: InventoryCatalogItem;

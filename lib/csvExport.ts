@@ -132,9 +132,47 @@ function formatAttributeSummary(
 ): string {
   if (!attrs || typeof attrs !== 'object') return '';
   return Object.entries(attrs)
-    .filter(([, val]) => val !== null && val !== undefined && String(val).trim() !== '')
-    .map(([k, val]) => `${k}: ${typeof val === 'object' ? JSON.stringify(val) : String(val)}`)
+    .filter(
+      ([, val]) =>
+        val !== null && val !== undefined && String(val).trim() !== ''
+    )
+    .map(
+      ([k, val]) =>
+        `${k}: ${typeof val === 'object' ? JSON.stringify(val) : String(val)}`
+    )
     .join('; ');
+}
+
+function formatChangedFieldsSummary(
+  changedFields: Record<string, unknown> | null | undefined
+): string {
+  if (!changedFields || typeof changedFields !== 'object') return '';
+  const action =
+    typeof changedFields.action === 'string' ? changedFields.action : '';
+  const rawFields = changedFields.fields;
+  if (rawFields && typeof rawFields === 'object' && !Array.isArray(rawFields)) {
+    const entries = Object.entries(rawFields as Record<string, unknown>).map(
+      ([key, val]) => {
+        if (
+          val &&
+          typeof val === 'object' &&
+          'from' in (val as Record<string, unknown>) &&
+          'to' in (val as Record<string, unknown>)
+        ) {
+          const pair = val as { from: unknown; to: unknown };
+          return `${key}: ${String(pair.from ?? '—')} -> ${String(
+            pair.to ?? '—'
+          )}`;
+        }
+        return `${key}: ${
+          typeof val === 'object' ? JSON.stringify(val) : String(val ?? '—')
+        }`;
+      }
+    );
+    const joined = entries.join('; ');
+    return action ? (joined ? `${action} (${joined})` : action) : joined;
+  }
+  return formatAttributeSummary(changedFields);
 }
 
 /**
@@ -331,8 +369,8 @@ export function exportDepotBalancesCsv(
 }
 
 /**
- * Exports Movement & Dispatch Ledger (Tab 2) with full transaction + catalog schema
- * and RBAC financial masking for Tiers 3-4.
+ * Exports Monitoring & Reports unified Movement & Modification Ledger
+ * with full transaction + catalog + audit schema and RBAC financial masking for Tiers 3-4.
  */
 export function exportDepotTransactionsCsv(
   rows: DepotTransaction[],
@@ -353,6 +391,7 @@ export function exportDepotTransactionsCsv(
     'barcode_ean',
     'item_name_tr',
     'item_name_en',
+    'category',
     'quantity',
     'unit_of_measure',
   ];
@@ -369,7 +408,8 @@ export function exportDepotTransactionsCsv(
     'target_building_id',
     'target_unit_id',
     'recipient_name',
-    'performed_by',
+    'actor_name',
+    'changed_fields',
     'has_missing_docs',
     'notes'
   );
@@ -377,11 +417,12 @@ export function exportDepotTransactionsCsv(
   const matrix: unknown[][] = rows.map((tx) => {
     const item = tx.catalog_item;
     const depot = depotMap.get(tx.depot_id);
+    const isCatalogMod = tx.movement_type === 'CATALOG_MODIFICATION';
     const qty = Number(tx.quantity || 0);
     const unitCost = Number(tx.unit_cost_eur || 0);
-    const totalCost = Number(
-      (Number(tx.final_valued_cost_eur || unitCost) * qty).toFixed(2)
-    );
+    const totalCost = isCatalogMod
+      ? 0
+      : Number((Number(tx.final_valued_cost_eur || unitCost) * qty).toFixed(2));
 
     const rowCells: unknown[] = [
       tx.transaction_id,
@@ -393,6 +434,7 @@ export function exportDepotTransactionsCsv(
       item?.barcode_ean ?? '',
       item?.item_name_tr ?? '',
       item?.item_name_en ?? '',
+      item?.category ?? '',
       qty,
       item?.unit_of_measure ?? '',
     ];
@@ -409,8 +451,12 @@ export function exportDepotTransactionsCsv(
       tx.target_building_id ?? '',
       tx.target_unit_label ?? getExtraField(tx, 'target_unit_id') ?? '',
       getExtraField(tx, 'recipient_name') ?? '',
-      getExtraField(tx, 'performed_by') ?? tx.confirmed_by_uuid ?? '',
-      Boolean(tx.has_missing_docs),
+      tx.actor_name ??
+        getExtraField(tx, 'performed_by') ??
+        tx.confirmed_by_uuid ??
+        '',
+      formatChangedFieldsSummary(tx.changed_fields),
+      isCatalogMod ? false : Boolean(tx.has_missing_docs),
       tx.notes ?? ''
     );
 

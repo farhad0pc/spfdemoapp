@@ -21,7 +21,11 @@ function resolveEffectiveCallerRole(
   actorRoleOverride?: RoleTier
 ): RoleTier {
   // Only Tier 0 (SYSTEM_ADMIN) may preview lower-tier permissions via actor_role
-  if (sessionRole === 'SYSTEM_ADMIN' && actorRoleOverride && ROLE_METADATA[actorRoleOverride]) {
+  if (
+    sessionRole === 'SYSTEM_ADMIN' &&
+    actorRoleOverride &&
+    ROLE_METADATA[actorRoleOverride]
+  ) {
     return actorRoleOverride;
   }
   return sessionRole;
@@ -44,6 +48,16 @@ function generateInternalBarcode(): string {
   return `299${ts}${rand}`;
 }
 
+function generateTransactionCode(prefix: 'MOV' | 'MOD'): string {
+  const now = new Date();
+  const ym = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(
+    2,
+    '0'
+  )}`;
+  const hex = crypto.randomBytes(2).toString('hex').toUpperCase();
+  return `${prefix}-${ym}-${hex}`;
+}
+
 function deriveTargetDepotId(
   explicitDepotId?: string | null,
   projectId?: string | null,
@@ -59,6 +73,90 @@ function deriveTargetDepotId(
     return `DEPOT-${cleanPrj}-CONST`;
   }
   return `DEPOT-${cleanPrj}-MAIN`;
+}
+
+async function resolveAuditDepotId(
+  catalogItemId: string,
+  explicitDepotId?: string | null,
+  domain?: string | null
+): Promise<string> {
+  if (explicitDepotId && explicitDepotId !== 'ALL') {
+    return explicitDepotId;
+  }
+  const { data: balRow } = await supabaseAdmin
+    .from('depot_stock_balances')
+    .select('depot_id')
+    .eq('catalog_item_id', catalogItemId)
+    .limit(1)
+    .maybeSingle();
+
+  if (balRow?.depot_id) {
+    return String(balRow.depot_id);
+  }
+
+  return deriveTargetDepotId(null, 'PRJ-02', domain);
+}
+
+function areValuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if ((a === null || a === undefined || a === '') && (b === null || b === undefined || b === '')) {
+    return true;
+  }
+  if (typeof a === 'number' || typeof b === 'number') {
+    const na = Number(a);
+    const nb = Number(b);
+    if (Number.isFinite(na) && Number.isFinite(nb)) {
+      return na === nb;
+    }
+  }
+  if (typeof a === 'object' || typeof b === 'object') {
+    try {
+      return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+    } catch {
+      return false;
+    }
+  }
+  return String(a ?? '') === String(b ?? '');
+}
+
+async function writeCatalogModificationAudit(params: {
+  depotId: string;
+  catalogItemId: string;
+  actorName: string;
+  unitCostEur: number;
+  markupPct: number;
+  changedFields: Record<string, unknown>;
+  notes: string;
+  createdAt?: string;
+}): Promise<void> {
+  const nowIso = params.createdAt || new Date().toISOString();
+  const baseCost = Math.max(0, Number(params.unitCostEur || 0));
+  const markup = Number(params.markupPct ?? 15);
+  const valuedCost = Number((baseCost * (1 + markup / 100)).toFixed(2));
+
+  // IMPORTANT: Never pass `has_missing_docs` in INSERT/UPDATE payloads (PostgreSQL GENERATED ALWAYS column).
+  const { error } = await supabaseAdmin.from('depot_transactions').insert([
+    {
+      transaction_id: crypto.randomUUID(),
+      transaction_code: generateTransactionCode('MOD'),
+      depot_id: params.depotId,
+      catalog_item_id: params.catalogItemId,
+      movement_type: 'CATALOG_MODIFICATION',
+      quantity: 0,
+      unit_cost_eur: baseCost,
+      final_valued_cost_eur: valuedCost,
+      delivery_confirmed: true,
+      confirmed_at: nowIso,
+      created_at: nowIso,
+      actor_name: params.actorName,
+      changed_fields: params.changedFields,
+      notes: params.notes,
+    },
+  ]);
+
+  if (error) {
+    console.error('[CATALOG MODIFICATION AUDIT ERROR]', error.message);
+  }
 }
 
 export async function POST(request: NextRequest) {
@@ -124,12 +222,17 @@ export async function POST(request: NextRequest) {
 
     const baseCostEur = Math.max(0, Number(body.base_cost_eur) || 0);
     const sourceUnitPrice =
-      body.source_unit_price !== undefined && body.source_unit_price !== null && body.source_unit_price !== ''
+      body.source_unit_price !== undefined &&
+      body.source_unit_price !== null &&
+      body.source_unit_price !== ''
         ? Math.max(0, Number(body.source_unit_price))
         : baseCostEur;
-    const sourceCurrency = String(body.source_currency || 'EUR').trim().toUpperCase();
+    const sourceCurrency = String(body.source_currency || 'EUR')
+      .trim()
+      .toUpperCase();
     const markupPct =
-      body.commercial_markup_pct !== undefined && body.commercial_markup_pct !== null
+      body.commercial_markup_pct !== undefined &&
+      body.commercial_markup_pct !== null
         ? Number(body.commercial_markup_pct)
         : 15;
     const packagingType: PackagingUnitType =
@@ -145,7 +248,9 @@ export async function POST(request: NextRequest) {
       legacy_code: legacyCode,
       item_name_tr: itemNameTr,
       item_name_en: itemNameEn,
-      specification: body.specification ? String(body.specification).trim() : null,
+      specification: body.specification
+        ? String(body.specification).trim()
+        : null,
       category,
       subcategory: body.subcategory ? String(body.subcategory).trim() : null,
       unit_of_measure: unitOfMeasure,
@@ -160,7 +265,9 @@ export async function POST(request: NextRequest) {
       set_piece_count: setPieceCount,
       commercial_markup_pct: markupPct,
       product_domain: productDomain,
-      supplier_name: body.supplier_name ? String(body.supplier_name).trim() : null,
+      supplier_name: body.supplier_name
+        ? String(body.supplier_name).trim()
+        : null,
       brand_model: body.brand_model ? String(body.brand_model).trim() : null,
       manufacturer_article: body.manufacturer_article
         ? String(body.manufacturer_article).trim()
@@ -193,6 +300,7 @@ export async function POST(request: NextRequest) {
     const initialQty = Math.max(0, Number(body.initial_qty ?? 0));
     const minStockThreshold = Math.max(0, Number(body.min_stock_threshold ?? 5));
     const nowIso = new Date().toISOString();
+    const actorDisplay = session.fullName || session.email;
 
     const balancePayload = {
       balance_id: crypto.randomUUID(),
@@ -221,9 +329,7 @@ export async function POST(request: NextRequest) {
     let createdAsset = null;
 
     if (initialQty > 0) {
-      const txCode = `MOV-${new Date().getFullYear()}${String(
-        new Date().getMonth() + 1
-      ).padStart(2, '0')}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+      const txCode = generateTransactionCode('MOV');
       const valuedCost = Number(
         (baseCostEur * (1 + markupPct / 100)).toFixed(2)
       );
@@ -245,6 +351,7 @@ export async function POST(request: NextRequest) {
         delivery_confirmed: true,
         confirmed_at: nowIso,
         created_at: nowIso,
+        actor_name: actorDisplay,
         notes: `Depot Registry Intake (${itemNameTr})`,
       };
 
@@ -294,6 +401,27 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    await writeCatalogModificationAudit({
+      depotId: targetDepotId,
+      catalogItemId: itemId,
+      actorName: actorDisplay,
+      unitCostEur: baseCostEur,
+      markupPct,
+      changedFields: {
+        action: 'CATALOG_CREATED',
+        fields: {
+          legacy_code: legacyCode,
+          item_name_tr: itemNameTr,
+          category,
+          unit_of_measure: unitOfMeasure,
+          base_cost_eur: baseCostEur,
+          initial_qty: initialQty,
+        },
+      },
+      notes: `Catalog SKU created (${legacyCode}: ${itemNameTr})`,
+      createdAt: nowIso,
+    });
+
     return NextResponse.json({
       success: true,
       item: insertedItem,
@@ -341,6 +469,12 @@ export async function PATCH(request: NextRequest) {
         { status: 400 }
       );
     }
+
+    const { data: existingItem } = await supabaseAdmin
+      .from('inventory_catalog')
+      .select('*')
+      .eq('item_id', itemId)
+      .maybeSingle();
 
     const catalogUpdates: Record<string, unknown> = {};
     const stringFields = [
@@ -404,7 +538,10 @@ export async function PATCH(request: NextRequest) {
       catalogUpdates.is_trackable_asset = Boolean(body.is_trackable_asset);
     }
 
-    if ('attributes' in body && (body.attributes === null || typeof body.attributes === 'object')) {
+    if (
+      'attributes' in body &&
+      (body.attributes === null || typeof body.attributes === 'object')
+    ) {
       catalogUpdates.attributes = body.attributes;
     }
 
@@ -422,8 +559,25 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
+    const diffFields: Record<string, { from: unknown; to: unknown }> = {};
+    if (existingItem && typeof existingItem === 'object') {
+      const prevRecord = existingItem as Record<string, unknown>;
+      for (const [key, nextVal] of Object.entries(catalogUpdates)) {
+        const prevVal = prevRecord[key];
+        if (!areValuesEqual(prevVal, nextVal)) {
+          diffFields[key] = { from: prevVal ?? null, to: nextVal ?? null };
+        }
+      }
+    }
+
     let updatedBalance = null;
     if (body.balance_id) {
+      const { data: existingBalance } = await supabaseAdmin
+        .from('depot_stock_balances')
+        .select('*')
+        .eq('balance_id', String(body.balance_id))
+        .maybeSingle();
+
       const balanceUpdates: Record<string, unknown> = {};
       if (body.min_stock_threshold !== undefined) {
         balanceUpdates.min_stock_threshold = Math.max(
@@ -445,9 +599,44 @@ export async function PATCH(request: NextRequest) {
 
         if (bData) {
           updatedBalance = { ...bData, catalog_item: updatedItem };
+          if (existingBalance && typeof existingBalance === 'object') {
+            const prevBal = existingBalance as Record<string, unknown>;
+            for (const [key, nextVal] of Object.entries(balanceUpdates)) {
+              const prevVal = prevBal[key];
+              if (!areValuesEqual(prevVal, nextVal)) {
+                diffFields[key] = { from: prevVal ?? null, to: nextVal ?? null };
+              }
+            }
+          }
         }
       }
     }
+
+    const typedUpdated = updatedItem as InventoryCatalogItem;
+    const auditDepotId = await resolveAuditDepotId(
+      itemId,
+      (updatedBalance?.depot_id as string | undefined) ||
+        (body.depot_id as string | undefined),
+      typedUpdated.product_domain
+    );
+    const changedKeys = Object.keys(diffFields);
+    const actorDisplay = session.fullName || session.email;
+
+    await writeCatalogModificationAudit({
+      depotId: auditDepotId,
+      catalogItemId: itemId,
+      actorName: actorDisplay,
+      unitCostEur: Number(typedUpdated.base_cost_eur || 0),
+      markupPct: Number(typedUpdated.commercial_markup_pct ?? 15),
+      changedFields: {
+        action: changedKeys.length > 0 ? 'CATALOG_UPDATED' : 'CATALOG_VERIFIED',
+        fields: diffFields,
+      },
+      notes:
+        changedKeys.length > 0
+          ? `Updated catalog fields: ${changedKeys.join(', ')}`
+          : `Catalog record saved (${typedUpdated.legacy_code || itemId})`,
+    });
 
     return NextResponse.json({
       success: true,
