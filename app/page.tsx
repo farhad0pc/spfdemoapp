@@ -40,7 +40,9 @@ import DepotMonitoringWorkspace from '@/components/DepotMonitoringWorkspace';
 import UserManagementWorkspace from '@/components/UserManagementWorkspace';
 import UserProfileModal from '@/components/UserProfileModal';
 import MandatoryMfaGateModal from '@/components/MandatoryMfaGateModal';
-import MobileBarcodeScannerModal from '@/components/MobileBarcodeScannerModal';
+import MobileBarcodeScannerModal, {
+  RemoteScanBridgeSession,
+} from '@/components/MobileBarcodeScannerModal';
 import {
   DEPOT_SCANNER_AVAILABILITY_EVENT,
   DEPOT_SCANNER_OPEN_EVENT,
@@ -71,6 +73,8 @@ export default function PurchasingPortalPage() {
   const [depotAssets, setDepotAssets] = useState<AssetRegisterItem[]>([]);
   const [depotLocations, setDepotLocations] = useState<DepotLocation[]>([]);
   const [isQuickScannerOpen, setIsQuickScannerOpen] = useState<boolean>(false);
+  const [remoteBridgeSession, setRemoteBridgeSession] =
+    useState<RemoteScanBridgeSession | null>(null);
   const [requisitions, setRequisitions] = useState<PurchaseRequisition[]>([]);
   const [portfolioProjects, setPortfolioProjects] = useState<
     PortfolioProject[]
@@ -329,6 +333,59 @@ export default function PurchasingPortalPage() {
     !accessDeniedTarget &&
     !mfaGateRequired;
 
+  // Companion Phone Pairing Activation (?scan_bridge=<token>)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !canAccessDepotScanner) return;
+    const url = new URL(window.location.href);
+    const bridgeToken = url.searchParams.get('scan_bridge')?.trim();
+    if (!bridgeToken) return;
+
+    url.searchParams.delete('scan_bridge');
+    window.history.replaceState({}, '', url.pathname + url.search);
+
+    let ignore = false;
+    const activateRemoteBridge = async () => {
+      try {
+        const res = await fetch(
+          `/api/depot/scan-bridge?token=${encodeURIComponent(bridgeToken)}`,
+          { method: 'GET', credentials: 'include' }
+        );
+        const data = (await res.json()) as {
+          valid?: boolean;
+          channelId?: string;
+          hostEmail?: string;
+          pairingCode?: string;
+        };
+        if (ignore) return;
+        if (res.ok && data.valid && data.channelId) {
+          await fetchDepotScannerData();
+          if (ignore) return;
+          setRemoteBridgeSession({
+            channelId: data.channelId,
+            hostEmail: data.hostEmail,
+            pairingCode: data.pairingCode,
+          });
+          setIsQuickScannerOpen(true);
+        } else {
+          setToastState({
+            message: DICTIONARY[lang].scanner.remoteInvalidBridge,
+          });
+        }
+      } catch {
+        if (!ignore) {
+          setToastState({
+            message: DICTIONARY[lang].scanner.remoteInvalidBridge,
+          });
+        }
+      }
+    };
+
+    void activateRemoteBridge();
+    return () => {
+      ignore = true;
+    };
+  }, [canAccessDepotScanner, fetchDepotScannerData, lang]);
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
@@ -342,6 +399,7 @@ export default function PurchasingPortalPage() {
 
     const handleOpenRequest = () => {
       if (!canAccessDepotScanner) return;
+      setRemoteBridgeSession(null);
       void fetchDepotScannerData();
       setIsQuickScannerOpen(true);
     };
@@ -1032,11 +1090,14 @@ export default function PurchasingPortalPage() {
         }}
       />
 
-      {/* Dashboard Quick-Trigger Depot Barcode Scanner Modal (RBAC Guarded) */}
+      {/* Dashboard Quick-Trigger & Remote Companion Depot Barcode Scanner Modal */}
       {canAccessDepotScanner && (
         <MobileBarcodeScannerModal
           isOpen={isQuickScannerOpen}
-          onClose={() => setIsQuickScannerOpen(false)}
+          onClose={() => {
+            setIsQuickScannerOpen(false);
+            setRemoteBridgeSession(null);
+          }}
           activeDepotId={depotLocations[0]?.depot_id || 'DEPOT-PRJ02-MAIN'}
           catalogItems={catalogItems}
           stockBalances={depotBalances}
@@ -1045,8 +1106,10 @@ export default function PurchasingPortalPage() {
           depotLocations={depotLocations}
           currentRole={currentRole}
           lang={lang}
+          remoteBridge={remoteBridgeSession}
           onQuickAction={(item, action) => {
             setIsQuickScannerOpen(false);
+            setRemoteBridgeSession(null);
             handleSelectSidebarView('DEPOT_WORKSPACE');
             const label =
               (lang === 'tr' ? item.item_name_tr : item.item_name_en) ||
@@ -1062,6 +1125,7 @@ export default function PurchasingPortalPage() {
           }}
           onViewExistingItem={(item) => {
             setIsQuickScannerOpen(false);
+            setRemoteBridgeSession(null);
             handleSelectSidebarView('DEPOT_WORKSPACE');
             const label =
               (lang === 'tr' ? item.item_name_tr : item.item_name_en) ||

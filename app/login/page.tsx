@@ -21,6 +21,7 @@ export default function LoginPage() {
   const [selectedModule, setSelectedModule] = useState<ActiveModuleKey | null>(
     null
   );
+  const [scanBridgeToken, setScanBridgeToken] = useState<string | null>(null);
 
   // Credential Form State
   const [email, setEmail] = useState('');
@@ -43,14 +44,22 @@ export default function LoginPage() {
   const [forgotLoading, setForgotLoading] = useState(false);
   const [forgotMessage, setForgotMessage] = useState<string | null>(null);
 
-  // Pre-select module and surface session/lockout/MFA notices from URL query params
+  // Pre-select module, preserve scan_bridge pairing token, and surface session/lockout/MFA notices
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
     const modParam = params.get('module');
-    if (isActiveModuleKey(modParam)) {
+    const bridgeParam = params.get('scan_bridge')?.trim() || null;
+
+    if (bridgeParam) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
+      setScanBridgeToken(bridgeParam);
+    }
+
+    if (isActiveModuleKey(modParam)) {
       setSelectedModule(modParam);
+    } else if (bridgeParam) {
+      setSelectedModule('depot');
     }
 
     const reason = params.get('reason');
@@ -136,6 +145,14 @@ export default function LoginPage() {
     btnCancel: lang === 'tr' ? 'İptal' : 'Cancel',
   };
 
+  const buildPostLoginUrl = (targetModule: ActiveModuleKey): string => {
+    const nextParams = new URLSearchParams({ module: targetModule });
+    if (scanBridgeToken) {
+      nextParams.set('scan_bridge', scanBridgeToken);
+    }
+    return `/?${nextParams.toString()}`;
+  };
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
@@ -187,7 +204,7 @@ export default function LoginPage() {
       );
 
       setTimeout(() => {
-        router.replace(`/?module=${encodeURIComponent(targetModule)}`);
+        router.replace(buildPostLoginUrl(targetModule));
       }, 300);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -238,7 +255,7 @@ export default function LoginPage() {
           : '2FA verified. Redirecting...'
       );
       setTimeout(() => {
-        router.replace(`/?module=${encodeURIComponent(targetModule)}`);
+        router.replace(buildPostLoginUrl(targetModule));
       }, 300);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -310,7 +327,7 @@ export default function LoginPage() {
           : 'Biometric Passkey verified. Redirecting...'
       );
       setTimeout(() => {
-        router.replace(`/?module=${encodeURIComponent(targetModule)}`);
+        router.replace(buildPostLoginUrl(targetModule));
       }, 300);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);

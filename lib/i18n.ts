@@ -51,7 +51,7 @@ export const DICTIONARY = {
     },
     sidebar: {
       brand: 'CAESAR CENTRAL HUB',
-      version: 'v3.0.2',
+      version: 'v3.0.3',
       subLedger: 'DAHİLİ OPERASYON PORTALI',
       activeSection: 'Operasyon Modülleri',
       roadmapSection: 'Yol Haritası & Yakında',
@@ -380,6 +380,28 @@ export const DICTIONARY = {
       trayEmptyHint:
         'Kamerayı ambalaj üzerindeki barkodlara doğrultun veya yukarıdan manuel kod sorgulayın (en fazla 5 benzersiz barkod).',
       selectedForNewItem: 'Yeni kayıt için seçildi',
+      btnFlipCamera: 'Kamera Değiştir',
+      btnUsePhoneCamera: 'Telefon Kamerasını Kullan',
+      btnUseLocalCamera: 'Yerel Kameraya Dön',
+      bridgeTitle: 'Telefon Kamerası Köprüsü',
+      bridgeSubtitle:
+        'Telefonunuzla bu QR kodu okutun — taranan barkodlar anında bu masaya aktarılır.',
+      bridgeWaiting: 'Telefon Bekleniyor...',
+      bridgeConnected: 'Telefon Bağlandı',
+      bridgePairingCode: 'Eşleştirme Kodu',
+      bridgeCopyLink: 'Bağlantıyı Kopyala',
+      bridgeCopied: 'Kopyalandı ✓',
+      bridgeRegenerate: 'Kodu Yenile',
+      bridgeCreating: 'QR Eşleştirme Oluşturuluyor...',
+      bridgeError: 'Telefon köprüsü başlatılamadı.',
+      remoteConnectedBanner: 'Masaüstüne Bağlı',
+      remoteHostLabel: 'Hedef Oturum:',
+      remoteHint:
+        'Barkodları kameraya doğrultun — okunan her kod otomatik olarak masaüstüne gönderilir.',
+      remoteSentBadge: 'Masaüstüne Gönderildi',
+      remoteSentCountLabel: 'Gönderilen Barkod:',
+      remoteInvalidBridge:
+        'Telefon tarama köprüsü geçersiz veya süresi dolmuş.',
 
       // Unregistered Item Prompt
       unregisteredTitle: 'Kayıtsız Barkod Algılandı',
@@ -716,7 +738,7 @@ export const DICTIONARY = {
     },
     sidebar: {
       brand: 'CAESAR CENTRAL HUB',
-      version: 'v3.0.2',
+      version: 'v3.0.3',
       subLedger: 'INTERNAL OPERATIONS PORTAL',
       activeSection: 'Operational Modules',
       roadmapSection: 'Roadmap & Upcoming',
@@ -1045,6 +1067,27 @@ export const DICTIONARY = {
       trayEmptyHint:
         'Point the camera at packaging barcodes or enter a code manually above (up to 5 unique barcodes).',
       selectedForNewItem: 'Selected for new item',
+      btnFlipCamera: 'Switch Camera',
+      btnUsePhoneCamera: 'Use Phone Camera',
+      btnUseLocalCamera: 'Use Local Camera',
+      bridgeTitle: 'Phone Camera Bridge',
+      bridgeSubtitle:
+        'Scan this QR code with your phone — decoded barcodes stream directly into this tray.',
+      bridgeWaiting: 'Waiting for phone...',
+      bridgeConnected: 'Phone Connected',
+      bridgePairingCode: 'Pairing Code',
+      bridgeCopyLink: 'Copy Pairing Link',
+      bridgeCopied: 'Copied ✓',
+      bridgeRegenerate: 'Refresh QR',
+      bridgeCreating: 'Generating pairing QR...',
+      bridgeError: 'Unable to start phone camera bridge.',
+      remoteConnectedBanner: 'Connected to Desktop',
+      remoteHostLabel: 'Target Desktop:',
+      remoteHint:
+        'Point camera at barcodes — each scan is automatically sent to the paired desktop.',
+      remoteSentBadge: 'Sent to Desktop',
+      remoteSentCountLabel: 'Sent to Desktop:',
+      remoteInvalidBridge: 'Phone camera pairing link is invalid or expired.',
 
       // Unregistered Item Prompt
       unregisteredTitle: 'Unregistered Barcode Detected',

@@ -28,6 +28,13 @@ const PUBLIC_API_PREFIXES = [
   '/api/auth/passkey/login-verify',
 ];
 
+function forwardDeepLinkParams(source: NextRequest, targetUrl: URL): void {
+  const reqMod = source.nextUrl.searchParams.get('module');
+  const reqBridge = source.nextUrl.searchParams.get('scan_bridge');
+  if (reqMod) targetUrl.searchParams.set('module', reqMod);
+  if (reqBridge) targetUrl.searchParams.set('scan_bridge', reqBridge);
+}
+
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
@@ -108,6 +115,7 @@ export async function proxy(request: NextRequest) {
         const hasReason = request.nextUrl.searchParams.has('reason');
         if (profile && !hasReason && !needsTotpStep) {
           const homeUrl = new URL('/', request.url);
+          forwardDeepLinkParams(request, homeUrl);
           const redirectRes = NextResponse.redirect(homeUrl);
           for (const cookie of response.cookies.getAll()) {
             redirectRes.cookies.set(cookie);
@@ -119,7 +127,7 @@ export async function proxy(request: NextRequest) {
     return response;
   }
 
-  // 6. Enforce hard gate on protected API routes and pages
+  // 6. Enforce hard gate on protected API routes and pages (preserving ?module & ?scan_bridge)
   if (!user) {
     if (isApiRoute) {
       return NextResponse.json(
@@ -127,7 +135,9 @@ export async function proxy(request: NextRequest) {
         { status: 401 }
       );
     }
-    return NextResponse.redirect(new URL('/login', request.url));
+    const loginUrl = new URL('/login', request.url);
+    forwardDeepLinkParams(request, loginUrl);
+    return NextResponse.redirect(loginUrl);
   }
 
   // 7. Enforce hard 48-hour session ceiling & log SESSION_EXPIRED in auth_audit_logs
@@ -179,14 +189,14 @@ export async function proxy(request: NextRequest) {
     } catch {
       // Proceed to clear cookies regardless
     }
+    const expiredUrl = new URL('/login?reason=session_expired', request.url);
+    forwardDeepLinkParams(request, expiredUrl);
     const denyRes = isApiRoute
       ? NextResponse.json(
           { error: 'Session expired: 48-hour security ceiling reached.' },
           { status: 401 }
         )
-      : NextResponse.redirect(
-          new URL('/login?reason=session_expired', request.url)
-        );
+      : NextResponse.redirect(expiredUrl);
     clearAllAuthCookies(request, denyRes);
     return denyRes;
   }
@@ -230,9 +240,9 @@ export async function proxy(request: NextRequest) {
           { status: 401 }
         );
       }
-      return NextResponse.redirect(
-        new URL('/login?reason=mfa_required', request.url)
-      );
+      const mfaUrl = new URL('/login?reason=mfa_required', request.url);
+      forwardDeepLinkParams(request, mfaUrl);
+      return NextResponse.redirect(mfaUrl);
     }
   }
 

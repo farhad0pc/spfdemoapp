@@ -20,6 +20,7 @@ import {
 } from '@/types/requisition';
 import { supabase } from '@/lib/supabaseClient';
 import { DICTIONARY } from '@/lib/i18n';
+import { generateQrMatrix, generateQrPathD } from '@/lib/qrSvg';
 import AttributesEditor from '@/components/AttributesEditor';
 import WebcamCaptureModal from '@/components/WebcamCaptureModal';
 import {
@@ -32,6 +33,22 @@ const CONTROL_CLASS =
   'w-full min-h-[44px] h-11 sm:h-10 px-3.5 py-2 rounded-xl text-xs font-light border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500';
 
 const MAX_STAGED_BARCODES = 5;
+const PREFERRED_CAMERA_STORAGE_KEY = 'caesar_preferred_camera_id';
+const REMOTE_SCAN_COOLDOWN_MS = 2500;
+
+export interface RemoteScanBridgeSession {
+  channelId: string;
+  hostEmail?: string;
+  pairingCode?: string;
+}
+
+interface DesktopBridgeSessionState {
+  token: string;
+  channelId: string;
+  pairingCode: string;
+  pairUrl: string;
+  expiresAt: string;
+}
 
 export type StagedBarcodeStatus =
   | 'CHECKING'
@@ -141,6 +158,7 @@ interface MobileBarcodeScannerModalProps {
   depotLocations?: DepotLocation[];
   currentRole?: RoleTier;
   lang: 'tr' | 'en';
+  remoteBridge?: RemoteScanBridgeSession | null;
   onQuickAction?: (
     item: InventoryCatalogItem,
     action: 'INBOUND' | 'OUTBOUND' | 'REGISTER_ASSET',
@@ -168,6 +186,7 @@ export default function MobileBarcodeScannerModal({
   depotLocations = [],
   currentRole = 'DEPOT_MANAGER',
   lang,
+  remoteBridge = null,
   onQuickAction,
   onViewExistingItem,
   onItemRegistered,
@@ -178,21 +197,48 @@ export default function MobileBarcodeScannerModal({
   const common = DICTIONARY[lang].common;
   const tm = DICTIONARY[lang].media;
   const tc = DICTIONARY[lang].camera;
+  const isRemoteCompanionMode = Boolean(remoteBridge?.channelId);
 
   // Dual-Mode Switcher: 'SCAN_LOOKUP' vs 'MANUAL_ADD'
   const [activeMode, setActiveMode] = useState<'SCAN_LOOKUP' | 'MANUAL_ADD'>(
     'SCAN_LOOKUP'
   );
 
-  // Camera & Device State
+  // Camera & Multi-Device Enumerator State
   const [cameraActive, setCameraActive] = useState<boolean>(false);
   const [cameraPaused, setCameraPaused] = useState<boolean>(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [videoDevices, setVideoDevices] = useState<MediaDeviceInfo[]>([]);
-  const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        return localStorage.getItem(PREFERRED_CAMERA_STORAGE_KEY) || '';
+      } catch {
+        return '';
+      }
+    }
+    return '';
+  });
   const [engineStatus, setEngineStatus] = useState<
     'INITIALIZING' | 'READY' | 'ERROR'
   >('INITIALIZING');
+
+  // Desktop "Use Phone Camera" Bridge State
+  const [phoneBridgeActive, setPhoneBridgeActive] = useState<boolean>(false);
+  const [bridgeLoading, setBridgeLoading] = useState<boolean>(false);
+  const [bridgeError, setBridgeError] = useState<string | null>(null);
+  const [bridgeSession, setBridgeSession] =
+    useState<DesktopBridgeSessionState | null>(null);
+  const [phoneConnected, setPhoneConnected] = useState<boolean>(false);
+  const [bridgeCopied, setBridgeCopied] = useState<boolean>(false);
+
+  // Mobile Companion Remote-Scanner Feedback State
+  const [remoteConnected, setRemoteConnected] = useState<boolean>(false);
+  const [remoteSentCount, setRemoteSentCount] = useState<number>(0);
+  const [remoteLastSent, setRemoteLastSent] = useState<{
+    code: string;
+    format: string;
+  } | null>(null);
 
   // Milestone v2.9.1: Multi-Barcode Session Staging Tray & Single-Barcode Guardrail
   const [manualInput, setManualInput] = useState<string>('');
@@ -260,7 +306,7 @@ export default function MobileBarcodeScannerModal({
     useState<boolean>(false);
   const [isRefWebcamOpen, setIsRefWebcamOpen] = useState<boolean>(false);
 
-  // Refs for camera, WASM detector, and synchronous deduplication
+  // Refs for camera, WASM detector, Realtime bridge, and synchronous deduplication
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasOverlayRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -268,6 +314,13 @@ export default function MobileBarcodeScannerModal({
   const detectorRef = useRef<ZXingBarcodeDetector | null>(null);
   const seenCodesRef = useRef<Set<string>>(new Set());
   const regDevicePhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const desktopBridgeChannelRef = useRef<ReturnType<
+    typeof supabase.channel
+  > | null>(null);
+  const remoteBridgeChannelRef = useRef<ReturnType<
+    typeof supabase.channel
+  > | null>(null);
+  const remoteLastSentMapRef = useRef<Map<string, number>>(new Map());
 
   // Cleanup Reference Photo object URL
   useEffect(() => {
@@ -529,69 +582,64 @@ export default function MobileBarcodeScannerModal({
     [assetRegister, catalogItems, playBeep]
   );
 
-  // Enumerate Cameras
-  const refreshCameras = useCallback(async () => {
+  // Broadcast decoded barcode to paired desktop in Remote Phone Camera Mode
+  const broadcastRemoteBarcode = useCallback(
+    (rawCode: string, format: string) => {
+      const clean = rawCode.trim();
+      if (!clean || !remoteBridgeChannelRef.current) return;
+
+      const key = clean.toLowerCase();
+      const now = Date.now();
+      const lastSent = remoteLastSentMapRef.current.get(key) || 0;
+      if (now - lastSent < REMOTE_SCAN_COOLDOWN_MS) {
+        return;
+      }
+      remoteLastSentMapRef.current.set(key, now);
+
+      playBeep();
+      setScanFlash(true);
+      setTimeout(() => setScanFlash(false), 220);
+
+      void remoteBridgeChannelRef.current.send({
+        type: 'broadcast',
+        event: 'barcode_scanned',
+        payload: {
+          code: clean,
+          format: format || 'BARCODE',
+          scannedAt: new Date().toISOString(),
+        },
+      });
+
+      setRemoteSentCount((prev) => prev + 1);
+      setRemoteLastSent({ code: clean, format: format || 'BARCODE' });
+    },
+    [playBeep]
+  );
+
+  // Enumerate Cameras & Sync Active Sensor ID
+  const refreshCameras = useCallback(async (activeTrackDeviceId?: string) => {
     if (!navigator.mediaDevices?.enumerateDevices) return;
     try {
       const devices = await navigator.mediaDevices.enumerateDevices();
       const videoInputs = devices.filter((dev) => dev.kind === 'videoinput');
       setVideoDevices(videoInputs);
-      if (videoInputs.length > 0 && !selectedDeviceId) {
-        setSelectedDeviceId(videoInputs[0].deviceId);
+
+      if (activeTrackDeviceId) {
+        setSelectedDeviceId(activeTrackDeviceId);
+      } else if (videoInputs.length > 0) {
+        setSelectedDeviceId((prev) => {
+          if (prev && videoInputs.some((dItem) => dItem.deviceId === prev)) {
+            return prev;
+          }
+          return videoInputs[0].deviceId;
+        });
       }
     } catch {
       // Ignore enumeration failure
     }
-  }, [selectedDeviceId]);
+  }, []);
 
-  // Start Camera Stream
-  const startCamera = useCallback(
-    async (deviceId?: string) => {
-      setCameraError(null);
-      try {
-        if (!navigator.mediaDevices?.getUserMedia) {
-          throw new Error(d.cameraUnavailable);
-        }
-
-        if (streamRef.current) {
-          streamRef.current.getTracks().forEach((track) => track.stop());
-        }
-
-        const constraints: MediaStreamConstraints = {
-          video: deviceId
-            ? {
-                deviceId: { exact: deviceId },
-                width: { ideal: 1280 },
-                height: { ideal: 720 },
-              }
-            : {
-                facingMode: { ideal: 'environment' },
-                width: { ideal: 1280 },
-                height: { ideal: 720 },
-              },
-          audio: false,
-        };
-
-        const stream = await navigator.mediaDevices.getUserMedia(constraints);
-        streamRef.current = stream;
-
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play();
-          setCameraActive(true);
-        }
-
-        await refreshCameras();
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        setCameraError(msg || d.cameraUnavailable);
-        setCameraActive(false);
-      }
-    },
-    [d.cameraUnavailable, refreshCameras]
-  );
-
-  // Stop Camera Stream
+  // Stop Camera Stream (always stops all MediaStreamTracks cleanly)
   const stopCamera = useCallback(() => {
     if (scanLoopRef.current) {
       cancelAnimationFrame(scanLoopRef.current);
@@ -607,11 +655,103 @@ export default function MobileBarcodeScannerModal({
     setCameraActive(false);
   }, []);
 
-  // Handle camera device switch
+  // Start Camera Stream with Safe Track Handoff & Stale-Device Fallback
+  const startCamera = useCallback(
+    async (requestedDeviceId?: string) => {
+      setCameraError(null);
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          throw new Error(d.cameraUnavailable);
+        }
+
+        // Always stop all prior tracks before requesting a new sensor
+        if (streamRef.current) {
+          streamRef.current.getTracks().forEach((track) => track.stop());
+          streamRef.current = null;
+        }
+        if (videoRef.current) {
+          videoRef.current.srcObject = null;
+        }
+
+        const attemptOpen = async (deviceId?: string) => {
+          const constraints: MediaStreamConstraints = {
+            video: deviceId
+              ? {
+                  deviceId: { exact: deviceId },
+                  width: { ideal: 1280 },
+                  height: { ideal: 720 },
+                }
+              : {
+                  facingMode: { ideal: 'environment' },
+                  width: { ideal: 1280 },
+                  height: { ideal: 720 },
+                },
+            audio: false,
+          };
+          return navigator.mediaDevices.getUserMedia(constraints);
+        };
+
+        let stream: MediaStream;
+        try {
+          stream = await attemptOpen(requestedDeviceId);
+        } catch (firstErr) {
+          // If saved deviceId was unplugged/unavailable, fall back cleanly to default camera
+          if (requestedDeviceId) {
+            try {
+              localStorage.removeItem(PREFERRED_CAMERA_STORAGE_KEY);
+            } catch {
+              // ignore storage error
+            }
+            stream = await attemptOpen(undefined);
+          } else {
+            throw firstErr;
+          }
+        }
+
+        streamRef.current = stream;
+
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play();
+          setCameraActive(true);
+        }
+
+        const activeTrackDeviceId = stream
+          .getVideoTracks()[0]
+          ?.getSettings().deviceId;
+        await refreshCameras(activeTrackDeviceId);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setCameraError(msg || d.cameraUnavailable);
+        setCameraActive(false);
+      }
+    },
+    [d.cameraUnavailable, refreshCameras]
+  );
+
+  // Explicit Camera Switcher + LocalStorage Persistence
   const handleCameraChange = (newDeviceId: string) => {
-    setSelectedDeviceId(newDeviceId);
+    try {
+      if (newDeviceId) {
+        localStorage.setItem(PREFERRED_CAMERA_STORAGE_KEY, newDeviceId);
+      }
+    } catch {
+      // ignore storage error
+    }
     setCameraPaused(false);
-    void startCamera(newDeviceId);
+    setSelectedDeviceId(newDeviceId);
+  };
+
+  const handleFlipCamera = () => {
+    if (videoDevices.length < 2) return;
+    const currentIdx = videoDevices.findIndex(
+      (dev) => dev.deviceId === selectedDeviceId
+    );
+    const nextIdx = (currentIdx + 1) % videoDevices.length;
+    const nextDevice = videoDevices[nextIdx];
+    if (nextDevice?.deviceId) {
+      handleCameraChange(nextDevice.deviceId);
+    }
   };
 
   // Clear Session Staging Tray
@@ -623,37 +763,193 @@ export default function MobileBarcodeScannerModal({
     setRegSuccessMessage(null);
   }, []);
 
-  // Manage Camera on Modal Open/Close, Pause/Resume & Mode Switch
+  // Desktop: Request Signed Pairing Token & Subscribe to Supabase Realtime Bridge
+  const startDesktopPhoneBridge = useCallback(async () => {
+    stopCamera();
+    setPhoneBridgeActive(true);
+    setBridgeLoading(true);
+    setBridgeError(null);
+    setPhoneConnected(false);
+    setBridgeCopied(false);
+
+    if (desktopBridgeChannelRef.current) {
+      void supabase.removeChannel(desktopBridgeChannelRef.current);
+      desktopBridgeChannelRef.current = null;
+    }
+
+    try {
+      const res = await fetch('/api/depot/scan-bridge', {
+        method: 'POST',
+        credentials: 'include',
+      });
+      const data = (await res.json()) as {
+        token?: string;
+        channelId?: string;
+        pairingCode?: string;
+        pairUrl?: string;
+        expiresAt?: string;
+        error?: string;
+      };
+
+      if (!res.ok || !data.channelId || !data.pairUrl || !data.token) {
+        setBridgeError(data.error || d.bridgeError);
+        setBridgeLoading(false);
+        return;
+      }
+
+      setBridgeSession({
+        token: data.token,
+        channelId: data.channelId,
+        pairingCode: data.pairingCode || '',
+        pairUrl: data.pairUrl,
+        expiresAt: data.expiresAt || '',
+      });
+
+      const channel = supabase
+        .channel(`scan-bridge:${data.channelId}`, {
+          config: { broadcast: { self: false } },
+        })
+        .on('broadcast', { event: 'phone_ready' }, () => {
+          setPhoneConnected(true);
+          playBeep();
+        })
+        .on('broadcast', { event: 'barcode_scanned' }, (msg) => {
+          const payload = msg.payload as {
+            code?: string;
+            format?: string;
+          } | null;
+          const scannedCode = payload?.code?.trim();
+          if (scannedCode) {
+            setPhoneConnected(true);
+            void stageAndResolveBarcode(
+              scannedCode,
+              payload?.format || 'PHONE_CAMERA'
+            );
+          }
+        })
+        .subscribe();
+
+      desktopBridgeChannelRef.current = channel;
+    } catch (err: unknown) {
+      setBridgeError(
+        err instanceof Error ? err.message : d.bridgeError
+      );
+    } finally {
+      setBridgeLoading(false);
+    }
+  }, [d.bridgeError, playBeep, stageAndResolveBarcode, stopCamera]);
+
+  const stopDesktopPhoneBridge = useCallback(() => {
+    if (desktopBridgeChannelRef.current) {
+      void supabase.removeChannel(desktopBridgeChannelRef.current);
+      desktopBridgeChannelRef.current = null;
+    }
+    setPhoneBridgeActive(false);
+    setBridgeLoading(false);
+    setBridgeError(null);
+    setBridgeSession(null);
+    setPhoneConnected(false);
+    setBridgeCopied(false);
+  }, []);
+
+  const handleCopyBridgeUrl = async () => {
+    if (!bridgeSession?.pairUrl) return;
+    try {
+      await navigator.clipboard.writeText(bridgeSession.pairUrl);
+      setBridgeCopied(true);
+      setTimeout(() => setBridgeCopied(false), 2000);
+    } catch {
+      // Clipboard fallback ignored
+    }
+  };
+
+  // Manage Mobile Companion Realtime Channel when remoteBridge is active
   useEffect(() => {
-    if (
+    if (!isOpen || !remoteBridge?.channelId) {
+      if (remoteBridgeChannelRef.current) {
+        void supabase.removeChannel(remoteBridgeChannelRef.current);
+        remoteBridgeChannelRef.current = null;
+      }
+      return;
+    }
+
+    const channel = supabase
+      .channel(`scan-bridge:${remoteBridge.channelId}`, {
+        config: { broadcast: { self: false } },
+      })
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          setRemoteConnected(true);
+          void channel.send({
+            type: 'broadcast',
+            event: 'phone_ready',
+            payload: { connectedAt: new Date().toISOString() },
+          });
+        }
+      });
+
+    remoteBridgeChannelRef.current = channel;
+    const remoteLastSentMap = remoteLastSentMapRef.current;
+
+    return () => {
+      setRemoteConnected(false);
+      remoteLastSentMap.clear();
+      if (remoteBridgeChannelRef.current) {
+        void supabase.removeChannel(remoteBridgeChannelRef.current);
+        remoteBridgeChannelRef.current = null;
+      }
+    };
+  }, [isOpen, remoteBridge?.channelId]);
+
+  // Manage Camera on Modal Open/Close, Pause/Resume, Phone Bridge & Mode Switch
+  useEffect(() => {
+    const shouldRunLocalCamera =
       isOpen &&
       activeMode === 'SCAN_LOOKUP' &&
       !isRegistering &&
-      !cameraPaused
-    ) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      void startCamera(selectedDeviceId || undefined);
-    } else {
-      stopCamera();
+      !cameraPaused &&
+      !phoneBridgeActive;
+
+    let cancelled = false;
+    if (shouldRunLocalCamera) {
+      const bootTimer = setTimeout(() => {
+        if (!cancelled) {
+          void startCamera(selectedDeviceId || undefined);
+        }
+      }, 0);
+      return () => {
+        cancelled = true;
+        clearTimeout(bootTimer);
+        stopCamera();
+      };
     }
 
-    if (!isOpen) {
-      seenCodesRef.current.clear();
-      setDetectedBarcodes([]);
-      setSelectedNewBarcode(null);
-      setCameraPaused(false);
-      setIsRegistering(false);
-      setIsRefWebcamOpen(false);
-      setActiveMode('SCAN_LOOKUP');
-      setRegSuccessMessage(null);
-      setRegError(null);
-      setExternalSuggestionSource(null);
-      setRegAttributes({});
-      setRegRefPhoto(null);
-      setManualInput('');
-    }
+    const stopTimer = setTimeout(() => {
+      stopCamera();
+      if (!isOpen) {
+        seenCodesRef.current.clear();
+        remoteLastSentMapRef.current.clear();
+        setDetectedBarcodes([]);
+        setSelectedNewBarcode(null);
+        setCameraPaused(false);
+        setIsRegistering(false);
+        setIsRefWebcamOpen(false);
+        setActiveMode('SCAN_LOOKUP');
+        setRegSuccessMessage(null);
+        setRegError(null);
+        setExternalSuggestionSource(null);
+        setRegAttributes({});
+        setRegRefPhoto(null);
+        setManualInput('');
+        setRemoteSentCount(0);
+        setRemoteLastSent(null);
+        stopDesktopPhoneBridge();
+      }
+    }, 0);
 
     return () => {
+      cancelled = true;
+      clearTimeout(stopTimer);
       stopCamera();
     };
   }, [
@@ -661,9 +957,11 @@ export default function MobileBarcodeScannerModal({
     activeMode,
     isRegistering,
     cameraPaused,
+    phoneBridgeActive,
     selectedDeviceId,
     startCamera,
     stopCamera,
+    stopDesktopPhoneBridge,
   ]);
 
   // Initialize ZXing-WASM Ponyfill Detector with Local Next.js 16 WASM Serving
@@ -729,6 +1027,7 @@ export default function MobileBarcodeScannerModal({
       activeMode !== 'SCAN_LOOKUP' ||
       isRegistering ||
       cameraPaused ||
+      phoneBridgeActive ||
       !cameraActive ||
       !videoRef.current
     ) {
@@ -870,7 +1169,11 @@ export default function MobileBarcodeScannerModal({
                 );
               }
 
-              void stageAndResolveBarcode(raw, b.format || 'BARCODE');
+              if (isRemoteCompanionMode) {
+                broadcastRemoteBarcode(raw, b.format || 'BARCODE');
+              } else {
+                void stageAndResolveBarcode(raw, b.format || 'BARCODE');
+              }
             });
           } else if (overlayCtx && overlayCanvas) {
             overlayCtx.clearRect(
@@ -904,9 +1207,27 @@ export default function MobileBarcodeScannerModal({
     activeMode,
     isRegistering,
     cameraPaused,
+    phoneBridgeActive,
     cameraActive,
+    isRemoteCompanionMode,
+    broadcastRemoteBarcode,
     stageAndResolveBarcode,
   ]);
+
+  // Derived QR SVG geometry for Desktop Phone Bridge
+  const bridgePairUrl = bridgeSession?.pairUrl;
+  const bridgeQrData = useMemo(() => {
+    if (!bridgePairUrl) return null;
+    try {
+      const matrix = generateQrMatrix(bridgePairUrl);
+      const quiet = 4;
+      const dim = matrix.length + quiet * 2;
+      const pathD = generateQrPathD(matrix);
+      return { dim, quiet, pathD };
+    } catch {
+      return null;
+    }
+  }, [bridgePairUrl]);
 
   // Derived: Pin INVENTORY_MATCH cards to top of the staging tray
   const sortedStagedBarcodes = useMemo(() => {
@@ -962,6 +1283,7 @@ export default function MobileBarcodeScannerModal({
     const entry = targetEntry || selectedNewEntry;
     if (!entry) return;
 
+    stopDesktopPhoneBridge();
     setCameraPaused(true);
     setRegBarcode(entry.code);
     setRegLegacyCode('');
@@ -981,6 +1303,7 @@ export default function MobileBarcodeScannerModal({
 
   // Switch to blank Manual Add mode
   const handleSwitchToManualAdd = () => {
+    stopDesktopPhoneBridge();
     setCameraPaused(true);
     setActiveMode('MANUAL_ADD');
     setIsRegistering(true);
@@ -996,12 +1319,16 @@ export default function MobileBarcodeScannerModal({
     setRegError(null);
   };
 
-  // Handle Manual Lookup Input -> stages into the tray (never auto-redirects)
+  // Handle Manual Lookup Input -> stages into the tray (or broadcasts in remote mode)
   const handleManualSearch = (e: React.FormEvent) => {
     e.preventDefault();
     const clean = manualInput.trim();
     if (!clean) return;
-    void stageAndResolveBarcode(clean, 'MANUAL');
+    if (isRemoteCompanionMode) {
+      broadcastRemoteBarcode(clean, 'MANUAL');
+    } else {
+      void stageAndResolveBarcode(clean, 'MANUAL');
+    }
     setManualInput('');
   };
 
@@ -1274,7 +1601,11 @@ export default function MobileBarcodeScannerModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => {
+              stopCamera();
+              stopDesktopPhoneBridge();
+              onClose();
+            }}
             className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
             title={common.close}
           >
@@ -1294,87 +1625,180 @@ export default function MobileBarcodeScannerModal({
           </button>
         </div>
 
-        {/* Top Dual-Mode Switcher: Scan / Lookup vs Manual Add */}
-        <div className="px-4 sm:px-5 pt-3 bg-white dark:bg-[#0f172a] shrink-0">
-          <div className="grid grid-cols-2 rounded-xl bg-slate-100 dark:bg-slate-900 p-1 border border-slate-200 dark:border-slate-800">
-            <button
-              type="button"
-              onClick={handleSwitchToScanLookup}
-              className={`min-h-[42px] py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
-                activeMode === 'SCAN_LOOKUP' && !isRegistering
-                  ? 'bg-white dark:bg-slate-800 text-blue-600 dark:text-blue-400 shadow-xs'
-                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-              }`}
-            >
-              {d.tabScanLookup}
-            </button>
-            <button
-              type="button"
-              onClick={handleSwitchToManualAdd}
-              className={`min-h-[42px] py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
-                activeMode === 'MANUAL_ADD' || isRegistering
-                  ? 'bg-white dark:bg-slate-800 text-blue-600 dark:text-blue-400 shadow-xs'
-                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-              }`}
-            >
-              + {d.tabManualAdd}
-            </button>
+        {/* Remote Phone Companion Banner OR Top Dual-Mode Switcher */}
+        {isRemoteCompanionMode && remoteBridge ? (
+          <div className="px-4 sm:px-5 pt-3 bg-white dark:bg-[#0f172a] shrink-0">
+            <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                    remoteConnected
+                      ? 'bg-emerald-500 animate-pulse'
+                      : 'bg-amber-500 animate-ping'
+                  }`}
+                />
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-emerald-800 dark:text-emerald-300 uppercase tracking-wide">
+                    {d.remoteConnectedBanner}
+                  </div>
+                  {remoteBridge.hostEmail && (
+                    <div className="text-[11px] font-light text-emerald-700/80 dark:text-emerald-400/80 truncate">
+                      {d.remoteHostLabel} {remoteBridge.hostEmail}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div className="text-[11px] font-mono font-bold px-2.5 py-1 rounded-lg bg-white/80 dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 shrink-0">
+                {d.remoteSentCountLabel} {remoteSentCount}
+              </div>
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="px-4 sm:px-5 pt-3 bg-white dark:bg-[#0f172a] shrink-0">
+            <div className="grid grid-cols-2 rounded-xl bg-slate-100 dark:bg-slate-900 p-1 border border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={handleSwitchToScanLookup}
+                className={`min-h-[42px] py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                  activeMode === 'SCAN_LOOKUP' && !isRegistering
+                    ? 'bg-white dark:bg-slate-800 text-blue-600 dark:text-blue-400 shadow-xs'
+                    : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                {d.tabScanLookup}
+              </button>
+              <button
+                type="button"
+                onClick={handleSwitchToManualAdd}
+                className={`min-h-[42px] py-2 text-xs font-bold rounded-lg transition-all cursor-pointer ${
+                  activeMode === 'MANUAL_ADD' || isRegistering
+                    ? 'bg-white dark:bg-slate-800 text-blue-600 dark:text-blue-400 shadow-xs'
+                    : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                + {d.tabManualAdd}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Modal Body */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
           {/* ========================================================= */}
-          {/* SCAN / LOOKUP VIEWPORT + SESSION CONTROLS                 */}
+          {/* SCAN / LOOKUP VIEWPORT + MULTI-CAMERA & PHONE BRIDGE      */}
           {/* ========================================================= */}
           {!isRegistering && activeMode === 'SCAN_LOOKUP' && (
             <div className="space-y-3">
-              {/* Camera Control Row: Selector + Pause/Resume + Clear Tray */}
+              {/* Camera Control Row: Selector + Flip + Desktop Phone Bridge + Pause/Resume + Clear Tray */}
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex items-center space-x-2">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    {cameraPaused
-                      ? d.cameraPausedLabel
-                      : videoDevices.length > 1
-                      ? d.cameraSelect
-                      : lang === 'tr'
-                      ? 'Kamera Aktif'
-                      : 'Active Camera'}
-                  </span>
-                  {videoDevices.length > 1 && (
-                    <select
-                      value={selectedDeviceId}
-                      onChange={(e) => handleCameraChange(e.target.value)}
-                      className="min-h-[40px] h-10 px-3 rounded-xl text-xs font-bold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 focus:outline-hidden cursor-pointer"
+                {!phoneBridgeActive ? (
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      {cameraPaused
+                        ? d.cameraPausedLabel
+                        : videoDevices.length > 1
+                        ? d.cameraSelect
+                        : lang === 'tr'
+                        ? 'Kamera Aktif'
+                        : 'Active Camera'}
+                    </span>
+
+                    {videoDevices.length >= 2 && (
+                      <>
+                        <select
+                          value={selectedDeviceId}
+                          onChange={(e) => handleCameraChange(e.target.value)}
+                          className="min-h-[40px] h-10 max-w-[200px] px-3 rounded-xl text-xs font-bold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 focus:outline-hidden cursor-pointer truncate"
+                        >
+                          {videoDevices.map((dev, idx) => (
+                            <option key={dev.deviceId || idx} value={dev.deviceId}>
+                              {dev.label ||
+                                (lang === 'tr'
+                                  ? `Kamera ${idx + 1}`
+                                  : `Camera ${idx + 1}`)}
+                            </option>
+                          ))}
+                        </select>
+
+                        <button
+                          type="button"
+                          onClick={handleFlipCamera}
+                          title={d.btnFlipCamera}
+                          className="min-h-[40px] h-10 px-3 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer flex items-center gap-1.5"
+                        >
+                          <span>⇄</span>
+                          <span className="hidden sm:inline">
+                            {d.btnFlipCamera}
+                          </span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                        phoneConnected
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
+                          : 'bg-amber-50 text-amber-700 border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
+                      }`}
                     >
-                      {videoDevices.map((dev, idx) => (
-                        <option key={dev.deviceId || idx} value={dev.deviceId}>
-                          {dev.label ||
-                            (lang === 'tr'
-                              ? `Kamera ${idx + 1}`
-                              : `Camera ${idx + 1}`)}
-                        </option>
-                      ))}
-                    </select>
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          phoneConnected
+                            ? 'bg-emerald-500 animate-pulse'
+                            : 'bg-amber-500 animate-ping'
+                        }`}
+                      />
+                      {phoneConnected ? d.bridgeConnected : d.bridgeWaiting}
+                    </span>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {/* Desktop-Only "Use Phone Camera" Pairing Toggle */}
+                  {!isRemoteCompanionMode && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (phoneBridgeActive) {
+                          stopDesktopPhoneBridge();
+                        } else {
+                          void startDesktopPhoneBridge();
+                        }
+                      }}
+                      className={`hidden md:inline-flex min-h-[40px] h-10 px-3 rounded-xl text-xs font-bold items-center gap-1.5 border transition-colors cursor-pointer ${
+                        phoneBridgeActive
+                          ? 'bg-blue-600 hover:bg-blue-700 text-white border-blue-600'
+                          : 'bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/50 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+                      }`}
+                    >
+                      <span>📱</span>
+                      <span>
+                        {phoneBridgeActive
+                          ? d.btnUseLocalCamera
+                          : d.btnUsePhoneCamera}
+                      </span>
+                    </button>
                   )}
-                </div>
 
-                <div className="flex items-center space-x-2">
-                  <button
-                    type="button"
-                    onClick={() => setCameraPaused((prev) => !prev)}
-                    className={`min-h-[40px] h-10 px-3 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
-                      cameraPaused
-                        ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
-                        : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
-                    }`}
-                  >
-                    {cameraPaused
-                      ? `▶ ${d.btnResumeCamera}`
-                      : `⏸ ${d.btnPauseCamera}`}
-                  </button>
+                  {!phoneBridgeActive && (
+                    <button
+                      type="button"
+                      onClick={() => setCameraPaused((prev) => !prev)}
+                      className={`min-h-[40px] h-10 px-3 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                        cameraPaused
+                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
+                          : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      {cameraPaused
+                        ? `▶ ${d.btnResumeCamera}`
+                        : `⏸ ${d.btnPauseCamera}`}
+                    </button>
+                  )}
 
-                  {detectedBarcodes.length > 0 && (
+                  {!isRemoteCompanionMode && detectedBarcodes.length > 0 && (
                     <button
                       type="button"
                       onClick={handleClearTray}
@@ -1386,66 +1810,145 @@ export default function MobileBarcodeScannerModal({
                 </div>
               </div>
 
-              {/* Viewfinder Video Area with Live Multi-Symbol Overlay Canvas */}
-              <div
-                className={`relative rounded-xl overflow-hidden aspect-[16/9] sm:aspect-video max-h-56 sm:max-h-64 bg-black flex items-center justify-center border-2 transition-all ${
-                  scanFlash
-                    ? 'border-emerald-400 shadow-[0_0_20px_rgba(52,211,153,0.6)]'
-                    : 'border-slate-800'
-                }`}
-              >
-                <video
-                  ref={videoRef}
-                  playsInline
-                  muted
-                  autoPlay
-                  className="w-full h-full object-cover"
-                />
+              {/* Desktop QR Pairing Panel OR Local Camera Viewfinder */}
+              {phoneBridgeActive ? (
+                <div className="rounded-2xl border border-indigo-200 dark:border-indigo-900/60 bg-slate-50 dark:bg-slate-900/80 p-4 sm:p-5 flex flex-col sm:flex-row items-center gap-5">
+                  {/* Crisp Zero-Dependency QR SVG */}
+                  <div className="w-44 h-44 shrink-0 rounded-2xl bg-white p-2.5 border border-slate-200 shadow-sm flex items-center justify-center">
+                    {bridgeLoading ? (
+                      <span className="text-[11px] font-light text-slate-500 text-center">
+                        {d.bridgeCreating}
+                      </span>
+                    ) : bridgeQrData ? (
+                      <svg
+                        xmlns="http://www.w3.org/2000/svg"
+                        viewBox={`0 0 ${bridgeQrData.dim} ${bridgeQrData.dim}`}
+                        className="w-full h-full"
+                        shapeRendering="crispEdges"
+                        role="img"
+                        aria-label={d.bridgeTitle}
+                      >
+                        <rect
+                          width={bridgeQrData.dim}
+                          height={bridgeQrData.dim}
+                          fill="#ffffff"
+                        />
+                        <g
+                          transform={`translate(${bridgeQrData.quiet},${bridgeQrData.quiet})`}
+                        >
+                          <path d={bridgeQrData.pathD} fill="#0f172a" />
+                        </g>
+                      </svg>
+                    ) : (
+                      <span className="text-[11px] font-bold text-rose-500 text-center">
+                        {bridgeError || d.bridgeError}
+                      </span>
+                    )}
+                  </div>
 
-                <canvas
-                  ref={canvasOverlayRef}
-                  className="absolute inset-0 w-full h-full pointer-events-none"
-                />
+                  {/* Pairing Instructions & Controls */}
+                  <div className="flex-1 min-w-0 space-y-3 text-center sm:text-left">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wide">
+                        {d.bridgeTitle}
+                      </h3>
+                      <p className="text-xs font-light text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
+                        {d.bridgeSubtitle}
+                      </p>
+                    </div>
 
-                {!cameraPaused && !cameraError && (
-                  <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
-                    <div className="w-4/5 h-3/5 border border-dashed border-amber-400/50 rounded-xl relative">
-                      <div className="absolute left-0 right-0 h-0.5 bg-gradient-to-r from-transparent via-amber-400 to-transparent shadow-[0_0_8px_#f59e0b] animate-bounce" />
-                      <div className="absolute -top-6 left-0 right-0 text-center">
-                        <span className="text-[9px] font-bold uppercase tracking-widest text-amber-300 bg-slate-900/80 px-2 py-0.5 rounded-md">
-                          {d.alignHelp}
+                    {bridgeSession && (
+                      <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs">
+                        <span className="text-[10px] font-bold uppercase text-slate-400">
+                          {d.bridgePairingCode}:
+                        </span>
+                        <span className="font-mono font-bold tracking-widest text-blue-600 dark:text-blue-400">
+                          {bridgeSession.pairingCode}
                         </span>
                       </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                      <button
+                        type="button"
+                        disabled={!bridgeSession?.pairUrl}
+                        onClick={() => void handleCopyBridgeUrl()}
+                        className="min-h-[40px] h-10 px-3.5 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white transition-colors cursor-pointer"
+                      >
+                        {bridgeCopied ? d.bridgeCopied : d.bridgeCopyLink}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={bridgeLoading}
+                        onClick={() => void startDesktopPhoneBridge()}
+                        className="min-h-[40px] h-10 px-3.5 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
+                      >
+                        ↻ {d.bridgeRegenerate}
+                      </button>
                     </div>
                   </div>
-                )}
+                </div>
+              ) : (
+                <div
+                  className={`relative rounded-xl overflow-hidden aspect-[16/9] sm:aspect-video max-h-56 sm:max-h-64 bg-black flex items-center justify-center border-2 transition-all ${
+                    scanFlash
+                      ? 'border-emerald-400 shadow-[0_0_20px_rgba(52,211,153,0.6)]'
+                      : 'border-slate-800'
+                  }`}
+                >
+                  <video
+                    ref={videoRef}
+                    playsInline
+                    muted
+                    autoPlay
+                    className="w-full h-full object-cover"
+                  />
 
-                {cameraPaused && (
-                  <div className="absolute inset-0 bg-slate-950/85 flex flex-col items-center justify-center p-4 text-center space-y-2">
-                    <span className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                      ⏸ {d.cameraPausedLabel}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setCameraPaused(false)}
-                      className="min-h-[40px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
-                    >
-                      ▶ {d.btnResumeCamera}
-                    </button>
-                  </div>
-                )}
+                  <canvas
+                    ref={canvasOverlayRef}
+                    className="absolute inset-0 w-full h-full pointer-events-none"
+                  />
 
-                {cameraError && !cameraPaused && (
-                  <div className="absolute inset-0 bg-slate-950/90 flex flex-col items-center justify-center p-6 text-center">
-                    <span className="text-rose-400 font-bold text-sm mb-1">
-                      {cameraError}
-                    </span>
-                    <p className="text-xs font-light text-slate-400 max-w-sm">
-                      {d.cameraUnavailable}
-                    </p>
-                  </div>
-                )}
-              </div>
+                  {!cameraPaused && !cameraError && (
+                    <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
+                      <div className="w-4/5 h-3/5 border border-dashed border-amber-400/50 rounded-xl relative">
+                        <div className="absolute left-0 right-0 h-0.5 bg-gradient-to-r from-transparent via-amber-400 to-transparent shadow-[0_0_8px_#f59e0b] animate-bounce" />
+                        <div className="absolute -top-6 left-0 right-0 text-center">
+                          <span className="text-[9px] font-bold uppercase tracking-widest text-amber-300 bg-slate-900/80 px-2 py-0.5 rounded-md">
+                            {d.alignHelp}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {cameraPaused && (
+                    <div className="absolute inset-0 bg-slate-950/85 flex flex-col items-center justify-center p-4 text-center space-y-2">
+                      <span className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                        ⏸ {d.cameraPausedLabel}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setCameraPaused(false)}
+                        className="min-h-[40px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                      >
+                        ▶ {d.btnResumeCamera}
+                      </button>
+                    </div>
+                  )}
+
+                  {cameraError && !cameraPaused && (
+                    <div className="absolute inset-0 bg-slate-950/90 flex flex-col items-center justify-center p-6 text-center">
+                      <span className="text-rose-400 font-bold text-sm mb-1">
+                        {cameraError}
+                      </span>
+                      <p className="text-xs font-light text-slate-400 max-w-sm">
+                        {d.cameraUnavailable}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Manual Lookup Input / USB Barcode Scanner Field */}
               <form
@@ -1463,7 +1966,8 @@ export default function MobileBarcodeScannerModal({
                   type="submit"
                   disabled={
                     !manualInput.trim() ||
-                    detectedBarcodes.length >= MAX_STAGED_BARCODES
+                    (!isRemoteCompanionMode &&
+                      detectedBarcodes.length >= MAX_STAGED_BARCODES)
                   }
                   className="min-h-[44px] h-11 sm:h-10 px-5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition-colors shadow-xs cursor-pointer"
                 >
@@ -1471,352 +1975,381 @@ export default function MobileBarcodeScannerModal({
                 </button>
               </form>
 
-              {/* Success Banner if newly registered */}
-              {regSuccessMessage && (
-                <div className="p-3 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-800 rounded-xl flex items-center space-x-2 text-emerald-800 dark:text-emerald-300 text-xs font-bold">
-                  <svg
-                    className="w-4 h-4 shrink-0 text-emerald-600"
-                    fill="none"
-                    stroke="currentColor"
-                    viewBox="0 0 24 24"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth="2"
-                      d="M5 13l4 4L19 7"
-                    />
-                  </svg>
-                  <span>{regSuccessMessage}</span>
-                </div>
-              )}
-
-              {/* ========================================================= */}
-              {/* MILESTONE v2.9.1: MULTI-BARCODE SESSION STAGING TRAY      */}
-              {/* ========================================================= */}
-              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-3.5 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center space-x-2">
-                    <span className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
-                      {d.trayTitle}
-                    </span>
-                    <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                      {detectedBarcodes.length}/{MAX_STAGED_BARCODES}
-                    </span>
-                  </div>
-                  {detectedBarcodes.length >= MAX_STAGED_BARCODES && (
-                    <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400">
-                      {d.trayMaxReached}
-                    </span>
+              {/* Remote Phone Camera Mode: Sent-to-Desktop Confirmation Panel */}
+              {isRemoteCompanionMode ? (
+                <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20 p-4 space-y-2.5">
+                  <p className="text-xs font-light text-slate-600 dark:text-slate-300">
+                    {d.remoteHint}
+                  </p>
+                  {remoteLastSent && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800">
+                      <span className="font-mono text-xs font-bold text-slate-900 dark:text-white break-all">
+                        {remoteLastSent.code}
+                      </span>
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-600 text-white shrink-0">
+                        ✓ {d.remoteSentBadge}
+                      </span>
+                    </div>
                   )}
                 </div>
-
-                {/* Guardrail 1: Inventory Collision Warning when existing match + new codes coexist */}
-                {inventoryMatchEntries.length > 0 &&
-                  newBarcodeEntries.length > 0 && (
-                    <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 text-[11px] font-bold text-emerald-800 dark:text-emerald-300 flex items-start gap-2">
-                      <span className="shrink-0">ℹ️</span>
-                      <span>{d.inventoryCollisionWarning}</span>
+              ) : (
+                <>
+                  {/* Success Banner if newly registered */}
+                  {regSuccessMessage && (
+                    <div className="p-3 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-800 rounded-xl flex items-center space-x-2 text-emerald-800 dark:text-emerald-300 text-xs font-bold">
+                      <svg
+                        className="w-4 h-4 shrink-0 text-emerald-600"
+                        fill="none"
+                        stroke="currentColor"
+                        viewBox="0 0 24 24"
+                      >
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          strokeWidth="2"
+                          d="M5 13l4 4L19 7"
+                        />
+                      </svg>
+                      <span>{regSuccessMessage}</span>
                     </div>
                   )}
 
-                {/* Guardrail 2: Single-Barcode Selection Banner when > 1 new barcode is staged */}
-                {newBarcodeEntries.length > 1 && (
-                  <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-[11px] font-bold text-amber-800 dark:text-amber-300 flex items-start gap-2">
-                    <span className="shrink-0">⚠️</span>
-                    <span>{d.multiBarcodeGuardrail}</span>
-                  </div>
-                )}
+                  {/* ========================================================= */}
+                  {/* MILESTONE v2.9.1: MULTI-BARCODE SESSION STAGING TRAY      */}
+                  {/* ========================================================= */}
+                  <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-3.5 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center space-x-2">
+                        <span className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                          {d.trayTitle}
+                        </span>
+                        <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                          {detectedBarcodes.length}/{MAX_STAGED_BARCODES}
+                        </span>
+                      </div>
+                      {detectedBarcodes.length >= MAX_STAGED_BARCODES && (
+                        <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                          {d.trayMaxReached}
+                        </span>
+                      )}
+                    </div>
 
-                {sortedStagedBarcodes.length === 0 ? (
-                  <p className="text-xs font-light text-slate-400 text-center py-4">
-                    {d.trayEmptyHint}
-                  </p>
-                ) : (
-                  <div className="space-y-2.5">
-                    {sortedStagedBarcodes.map((entry) => {
-                      // -------------------------------------------------------
-                      // CARD TYPE 1: EXISTING SUPABASE INVENTORY (EMERALD GREEN)
-                      // -------------------------------------------------------
-                      if (
-                        entry.status === 'INVENTORY_MATCH' &&
-                        entry.inventoryItem
-                      ) {
-                        const invItem = entry.inventoryItem;
-                        const matchedBal = stockBalances.find(
-                          (b) => b.catalog_item_id === invItem.item_id
-                        );
-                        const qty = matchedBal ? matchedBal.quantity_on_hand : 0;
+                    {/* Guardrail 1: Inventory Collision Warning when existing match + new codes coexist */}
+                    {inventoryMatchEntries.length > 0 &&
+                      newBarcodeEntries.length > 0 && (
+                        <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 text-[11px] font-bold text-emerald-800 dark:text-emerald-300 flex items-start gap-2">
+                          <span className="shrink-0">ℹ️</span>
+                          <span>{d.inventoryCollisionWarning}</span>
+                        </div>
+                      )}
 
-                        return (
-                          <div
-                            key={entry.code}
-                            className="rounded-xl border-2 border-emerald-500/50 bg-emerald-50/70 dark:bg-emerald-950/30 p-3 space-y-2.5 shadow-2xs"
-                          >
-                            <div className="flex items-start justify-between gap-2.5">
-                              <div className="flex items-start gap-2.5 min-w-0">
-                                {invItem.primary_image_url ? (
-                                  <img
-                                    src={invItem.primary_image_url}
-                                    alt={invItem.item_name_tr}
-                                    loading="lazy"
-                                    decoding="async"
-                                    className="w-11 h-11 rounded-lg object-cover shrink-0 border border-emerald-500/30 bg-white dark:bg-slate-900"
-                                  />
-                                ) : (
-                                  <div className="w-11 h-11 rounded-lg shrink-0 border border-emerald-500/30 bg-emerald-100/70 dark:bg-emerald-900/40 flex items-center justify-center text-emerald-700 dark:text-emerald-400">
-                                    <svg
-                                      className="w-5 h-5"
-                                      fill="none"
-                                      stroke="currentColor"
-                                      viewBox="0 0 24 24"
-                                    >
-                                      <path
-                                        strokeLinecap="round"
-                                        strokeLinejoin="round"
-                                        strokeWidth="2"
-                                        d="M5 13l4 4L19 7"
+                    {/* Guardrail 2: Single-Barcode Selection Banner when > 1 new barcode is staged */}
+                    {newBarcodeEntries.length > 1 && (
+                      <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-[11px] font-bold text-amber-800 dark:text-amber-300 flex items-start gap-2">
+                        <span className="shrink-0">⚠️</span>
+                        <span>{d.multiBarcodeGuardrail}</span>
+                      </div>
+                    )}
+
+                    {sortedStagedBarcodes.length === 0 ? (
+                      <p className="text-xs font-light text-slate-400 text-center py-4">
+                        {d.trayEmptyHint}
+                      </p>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {sortedStagedBarcodes.map((entry) => {
+                          // -------------------------------------------------------
+                          // CARD TYPE 1: EXISTING SUPABASE INVENTORY (EMERALD GREEN)
+                          // -------------------------------------------------------
+                          if (
+                            entry.status === 'INVENTORY_MATCH' &&
+                            entry.inventoryItem
+                          ) {
+                            const invItem = entry.inventoryItem;
+                            const matchedBal = stockBalances.find(
+                              (b) => b.catalog_item_id === invItem.item_id
+                            );
+                            const qty = matchedBal
+                              ? matchedBal.quantity_on_hand
+                              : 0;
+
+                            return (
+                              <div
+                                key={entry.code}
+                                className="rounded-xl border-2 border-emerald-500/50 bg-emerald-50/70 dark:bg-emerald-950/30 p-3 space-y-2.5 shadow-2xs"
+                              >
+                                <div className="flex items-start justify-between gap-2.5">
+                                  <div className="flex items-start gap-2.5 min-w-0">
+                                    {invItem.primary_image_url ? (
+                                      <img
+                                        src={invItem.primary_image_url}
+                                        alt={invItem.item_name_tr}
+                                        loading="lazy"
+                                        decoding="async"
+                                        className="w-11 h-11 rounded-lg object-cover shrink-0 border border-emerald-500/30 bg-white dark:bg-slate-900"
                                       />
-                                    </svg>
-                                  </div>
-                                )}
+                                    ) : (
+                                      <div className="w-11 h-11 rounded-lg shrink-0 border border-emerald-500/30 bg-emerald-100/70 dark:bg-emerald-900/40 flex items-center justify-center text-emerald-700 dark:text-emerald-400">
+                                        <svg
+                                          className="w-5 h-5"
+                                          fill="none"
+                                          stroke="currentColor"
+                                          viewBox="0 0 24 24"
+                                        >
+                                          <path
+                                            strokeLinecap="round"
+                                            strokeLinejoin="round"
+                                            strokeWidth="2"
+                                            d="M5 13l4 4L19 7"
+                                          />
+                                        </svg>
+                                      </div>
+                                    )}
 
-                                <div className="min-w-0">
-                                  <div className="flex items-center flex-wrap gap-1.5">
-                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-600 text-white">
-                                      ✓ {d.badgeInventoryMatch}
-                                    </span>
-                                    <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-white/80 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
-                                      {formatBarcodeTypeLabel(entry.format)}
-                                    </span>
-                                    <span className="text-[11px] font-mono font-bold text-emerald-800 dark:text-emerald-300 break-all">
-                                      {entry.code}
-                                    </span>
+                                    <div className="min-w-0">
+                                      <div className="flex items-center flex-wrap gap-1.5">
+                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-600 text-white">
+                                          ✓ {d.badgeInventoryMatch}
+                                        </span>
+                                        <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-white/80 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                                          {formatBarcodeTypeLabel(entry.format)}
+                                        </span>
+                                        <span className="text-[11px] font-mono font-bold text-emerald-800 dark:text-emerald-300 break-all">
+                                          {entry.code}
+                                        </span>
+                                      </div>
+                                      <h4 className="text-sm font-bold text-slate-900 dark:text-white mt-1 leading-snug">
+                                        {lang === 'tr'
+                                          ? invItem.item_name_tr
+                                          : invItem.item_name_en ||
+                                            invItem.item_name_tr}
+                                      </h4>
+                                      <div className="flex items-center flex-wrap gap-x-3 gap-y-0.5 text-[11px] font-light text-slate-600 dark:text-slate-300 mt-0.5">
+                                        <span className="font-mono font-bold">
+                                          {invItem.legacy_code || 'SKU'}
+                                        </span>
+                                        <span>
+                                          {d.stockOnHand}:{' '}
+                                          <strong className="font-bold text-slate-900 dark:text-white">
+                                            {qty}
+                                          </strong>{' '}
+                                          {invItem.unit_of_measure}
+                                        </span>
+                                        {entry.inventoryAsset && (
+                                          <span className="font-mono text-purple-700 dark:text-purple-300 font-bold">
+                                            S/N:{' '}
+                                            {entry.inventoryAsset.serial_number}
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
                                   </div>
-                                  <h4 className="text-sm font-bold text-slate-900 dark:text-white mt-1 leading-snug">
-                                    {lang === 'tr'
-                                      ? invItem.item_name_tr
-                                      : invItem.item_name_en ||
-                                        invItem.item_name_tr}
-                                  </h4>
-                                  <div className="flex items-center flex-wrap gap-x-3 gap-y-0.5 text-[11px] font-light text-slate-600 dark:text-slate-300 mt-0.5">
-                                    <span className="font-mono font-bold">
-                                      {invItem.legacy_code || 'SKU'}
-                                    </span>
-                                    <span>
-                                      {d.stockOnHand}:{' '}
-                                      <strong className="font-bold text-slate-900 dark:text-white">
-                                        {qty}
-                                      </strong>{' '}
-                                      {invItem.unit_of_measure}
-                                    </span>
-                                    {entry.inventoryAsset && (
-                                      <span className="font-mono text-purple-700 dark:text-purple-300 font-bold">
-                                        S/N:{' '}
-                                        {entry.inventoryAsset.serial_number}
-                                      </span>
+                                </div>
+
+                                {/* Primary Action: View Item (+ Quick Inbound/Outbound) */}
+                                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-emerald-500/20">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      stopCamera();
+                                      stopDesktopPhoneBridge();
+                                      if (onViewExistingItem) {
+                                        onViewExistingItem(invItem);
+                                      } else {
+                                        onClose();
+                                      }
+                                    }}
+                                    className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs transition-colors cursor-pointer"
+                                  >
+                                    {d.btnViewItem}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      stopCamera();
+                                      stopDesktopPhoneBridge();
+                                      onClose();
+                                      onQuickAction?.(
+                                        invItem,
+                                        'INBOUND',
+                                        entry.inventoryAsset
+                                      );
+                                    }}
+                                    className="min-h-[40px] px-3 rounded-xl bg-white dark:bg-slate-900 hover:bg-emerald-50 dark:hover:bg-slate-800 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 text-xs font-bold transition-colors cursor-pointer"
+                                  >
+                                    {d.btnInbound}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      stopCamera();
+                                      stopDesktopPhoneBridge();
+                                      onClose();
+                                      onQuickAction?.(
+                                        invItem,
+                                        'OUTBOUND',
+                                        entry.inventoryAsset
+                                      );
+                                    }}
+                                    className="min-h-[40px] px-3 rounded-xl bg-white dark:bg-slate-900 hover:bg-amber-50 dark:hover:bg-slate-800 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-800 text-xs font-bold transition-colors cursor-pointer"
+                                  >
+                                    {d.btnOutbound}
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          // -------------------------------------------------------
+                          // CARD TYPE 2 & 3: NEW BARCODE (PUBLIC_MATCH / UNLISTED / CHECKING)
+                          // -------------------------------------------------------
+                          const isSelected =
+                            effectiveSelectedNewBarcode === entry.code;
+                          const isPublicMatch = entry.status === 'PUBLIC_MATCH';
+                          const isChecking = entry.status === 'CHECKING';
+
+                          const cardStyle = isPublicMatch
+                            ? isSelected
+                              ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/35 ring-1 ring-blue-500/40'
+                              : 'border-blue-300/70 dark:border-blue-800/70 bg-blue-50/30 dark:bg-blue-950/20 hover:border-blue-400'
+                            : isSelected
+                            ? 'border-amber-500 bg-amber-50/60 dark:bg-amber-950/30 ring-1 ring-amber-500/30'
+                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/70 hover:border-amber-400';
+
+                          return (
+                            <div
+                              key={entry.code}
+                              onClick={() => setSelectedNewBarcode(entry.code)}
+                              role="radio"
+                              aria-checked={isSelected}
+                              tabIndex={0}
+                              onKeyDown={(ev) => {
+                                if (ev.key === 'Enter' || ev.key === ' ') {
+                                  ev.preventDefault();
+                                  setSelectedNewBarcode(entry.code);
+                                }
+                              }}
+                              className={`rounded-xl border-2 p-3 transition-all cursor-pointer ${cardStyle}`}
+                            >
+                              <div className="flex items-start gap-3">
+                                {/* Single-Barcode Radio Selection Ring */}
+                                <div className="pt-0.5 shrink-0">
+                                  <div
+                                    className={`w-5 h-5 rounded-full border-2 flex items-center justify-center transition-colors ${
+                                      isSelected
+                                        ? isPublicMatch
+                                          ? 'border-blue-600 bg-blue-600'
+                                          : 'border-amber-600 bg-amber-600'
+                                        : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900'
+                                    }`}
+                                  >
+                                    {isSelected && (
+                                      <span className="w-2 h-2 rounded-full bg-white" />
                                     )}
                                   </div>
                                 </div>
-                              </div>
-                            </div>
 
-                            {/* Primary Action: View Item (+ Quick Inbound/Outbound) */}
-                            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-emerald-500/20">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (onViewExistingItem) {
-                                    onViewExistingItem(invItem);
-                                  } else {
-                                    onClose();
-                                  }
-                                }}
-                                className="min-h-[40px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs transition-colors cursor-pointer"
-                              >
-                                {d.btnViewItem}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  onClose();
-                                  onQuickAction?.(
-                                    invItem,
-                                    'INBOUND',
-                                    entry.inventoryAsset
-                                  );
-                                }}
-                                className="min-h-[40px] px-3 rounded-xl bg-white dark:bg-slate-900 hover:bg-emerald-50 dark:hover:bg-slate-800 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 text-xs font-bold transition-colors cursor-pointer"
-                              >
-                                {d.btnInbound}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  onClose();
-                                  onQuickAction?.(
-                                    invItem,
-                                    'OUTBOUND',
-                                    entry.inventoryAsset
-                                  );
-                                }}
-                                className="min-h-[40px] px-3 rounded-xl bg-white dark:bg-slate-900 hover:bg-amber-50 dark:hover:bg-slate-800 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-800 text-xs font-bold transition-colors cursor-pointer"
-                              >
-                                {d.btnOutbound}
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      }
+                                <div className="flex-1 min-w-0 space-y-1">
+                                  <div className="flex items-center flex-wrap gap-1.5">
+                                    {isChecking ? (
+                                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 animate-pulse">
+                                        {d.badgeChecking}
+                                      </span>
+                                    ) : isPublicMatch ? (
+                                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-600 text-white">
+                                        ✨ {d.badgePublicMatch}
+                                      </span>
+                                    ) : (
+                                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
+                                        {d.badgeUnlisted}
+                                      </span>
+                                    )}
 
-                      // -------------------------------------------------------
-                      // CARD TYPE 2 & 3: NEW BARCODE (PUBLIC_MATCH / UNLISTED / CHECKING)
-                      // -------------------------------------------------------
-                      const isSelected =
-                        effectiveSelectedNewBarcode === entry.code;
-                      const isPublicMatch = entry.status === 'PUBLIC_MATCH';
-                      const isChecking = entry.status === 'CHECKING';
+                                    <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-white/80 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                                      {formatBarcodeTypeLabel(entry.format)}
+                                    </span>
 
-                      const cardStyle = isPublicMatch
-                        ? isSelected
-                          ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/35 ring-1 ring-blue-500/40'
-                          : 'border-blue-300/70 dark:border-blue-800/70 bg-blue-50/30 dark:bg-blue-950/20 hover:border-blue-400'
-                        : isSelected
-                        ? 'border-amber-500 bg-amber-50/60 dark:bg-amber-950/30 ring-1 ring-amber-500/30'
-                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/70 hover:border-amber-400';
+                                    {isSelected && newBarcodeEntries.length > 1 && (
+                                      <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400">
+                                        • {d.selectedForNewItem}
+                                      </span>
+                                    )}
+                                  </div>
 
-                      return (
-                        <div
-                          key={entry.code}
-                          onClick={() => setSelectedNewBarcode(entry.code)}
-                          role="radio"
-                          aria-checked={isSelected}
-                          tabIndex={0}
-                          onKeyDown={(ev) => {
-                            if (ev.key === 'Enter' || ev.key === ' ') {
-                              ev.preventDefault();
-                              setSelectedNewBarcode(entry.code);
-                            }
-                          }}
-                          className={`rounded-xl border-2 p-3 transition-all cursor-pointer ${cardStyle}`}
-                        >
-                          <div className="flex items-start gap-3">
-                            {/* Single-Barcode Radio Selection Ring */}
-                            <div className="pt-0.5 shrink-0">
-                              <div
-                                className={`w-5 h-5 rounded-full border-2 flex items-center justify-center transition-colors ${
-                                  isSelected
-                                    ? isPublicMatch
-                                      ? 'border-blue-600 bg-blue-600'
-                                      : 'border-amber-600 bg-amber-600'
-                                    : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900'
-                                }`}
-                              >
-                                {isSelected && (
-                                  <span className="w-2 h-2 rounded-full bg-white" />
-                                )}
-                              </div>
-                            </div>
+                                  <div className="text-xs font-mono font-bold text-slate-900 dark:text-white break-all">
+                                    {entry.code}
+                                  </div>
 
-                            <div className="flex-1 min-w-0 space-y-1">
-                              <div className="flex items-center flex-wrap gap-1.5">
-                                {isChecking ? (
-                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 animate-pulse">
-                                    {d.badgeChecking}
-                                  </span>
-                                ) : isPublicMatch ? (
-                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-600 text-white">
-                                    ✨ {d.badgePublicMatch}
-                                  </span>
-                                ) : (
-                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
-                                    {d.badgeUnlisted}
-                                  </span>
-                                )}
-
-                                <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-white/80 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
-                                  {formatBarcodeTypeLabel(entry.format)}
-                                </span>
-
-                                {isSelected && newBarcodeEntries.length > 1 && (
-                                  <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400">
-                                    • {d.selectedForNewItem}
-                                  </span>
-                                )}
-                              </div>
-
-                              <div className="text-xs font-mono font-bold text-slate-900 dark:text-white break-all">
-                                {entry.code}
-                              </div>
-
-                              {isPublicMatch && entry.publicSuggestion && (
-                                <div className="text-xs space-y-0.5">
-                                  {entry.publicSuggestion.name && (
-                                    <p className="font-bold text-blue-900 dark:text-blue-200">
-                                      {entry.publicSuggestion.name}
-                                    </p>
+                                  {isPublicMatch && entry.publicSuggestion && (
+                                    <div className="text-xs space-y-0.5">
+                                      {entry.publicSuggestion.name && (
+                                        <p className="font-bold text-blue-900 dark:text-blue-200">
+                                          {entry.publicSuggestion.name}
+                                        </p>
+                                      )}
+                                      {(entry.publicSuggestion.brand ||
+                                        entry.publicSuggestion.source) && (
+                                        <p className="text-[11px] font-light text-slate-600 dark:text-slate-400">
+                                          {entry.publicSuggestion.brand
+                                            ? `${entry.publicSuggestion.brand}`
+                                            : ''}
+                                          {entry.publicSuggestion.brand &&
+                                          entry.publicSuggestion.source
+                                            ? ' • '
+                                            : ''}
+                                          {entry.publicSuggestion.source || ''}
+                                        </p>
+                                      )}
+                                    </div>
                                   )}
-                                  {(entry.publicSuggestion.brand ||
-                                    entry.publicSuggestion.source) && (
+
+                                  {!isChecking && !isPublicMatch && (
                                     <p className="text-[11px] font-light text-slate-600 dark:text-slate-400">
-                                      {entry.publicSuggestion.brand
-                                        ? `${entry.publicSuggestion.brand}`
-                                        : ''}
-                                      {entry.publicSuggestion.brand &&
-                                      entry.publicSuggestion.source
-                                        ? ' • '
-                                        : ''}
-                                      {entry.publicSuggestion.source || ''}
+                                      {entry.skippedExternalReason ===
+                                      'URL_OR_NON_GTIN'
+                                        ? d.urlSkippedText
+                                        : d.unlistedConfirmText}
                                     </p>
                                   )}
                                 </div>
-                              )}
-
-                              {!isChecking && !isPublicMatch && (
-                                <p className="text-[11px] font-light text-slate-600 dark:text-slate-400">
-                                  {entry.skippedExternalReason ===
-                                  'URL_OR_NON_GTIN'
-                                    ? d.urlSkippedText
-                                    : d.unlistedConfirmText}
-                                </p>
-                              )}
+                              </div>
                             </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
+                          );
+                        })}
+                      </div>
+                    )}
 
-                {/* Explicit "Add New Item" Action Button for the Single Selected New Barcode */}
-                {selectedNewEntry && (
-                  <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div className="text-[11px] font-light text-slate-500 dark:text-slate-400 truncate">
-                      {lang === 'tr' ? 'Atanacak ID:' : 'Assigned ID:'}{' '}
-                      <span className="font-mono font-bold text-slate-900 dark:text-white">
-                        {selectedNewEntry.code}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={selectedNewEntry.status === 'CHECKING'}
-                      onClick={() =>
-                        handleProceedToAddNewItem(selectedNewEntry)
-                      }
-                      className="min-h-[44px] h-11 sm:h-10 px-5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer shrink-0"
-                    >
-                      + {d.btnAddNewItem}
-                    </button>
+                    {/* Explicit "Add New Item" Action Button for the Single Selected New Barcode */}
+                    {selectedNewEntry && (
+                      <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="text-[11px] font-light text-slate-500 dark:text-slate-400 truncate">
+                          {lang === 'tr' ? 'Atanacak ID:' : 'Assigned ID:'}{' '}
+                          <span className="font-mono font-bold text-slate-900 dark:text-white">
+                            {selectedNewEntry.code}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={selectedNewEntry.status === 'CHECKING'}
+                          onClick={() =>
+                            handleProceedToAddNewItem(selectedNewEntry)
+                          }
+                          className="min-h-[44px] h-11 sm:h-10 px-5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer shrink-0"
+                        >
+                          + {d.btnAddNewItem}
+                        </button>
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
+                </>
+              )}
             </div>
           )}
 
           {/* ================================================= */}
           {/* MANUAL / NEW ITEM REGISTRATION FORM               */}
           {/* ================================================= */}
-          {isRegistering && (
+          {isRegistering && !isRemoteCompanionMode && (
             <form
               onSubmit={handleRegisterSubmit}
               className="bg-slate-50 dark:bg-slate-900/90 border border-blue-500/40 rounded-2xl p-4 sm:p-5 space-y-4"
@@ -1861,8 +2394,6 @@ export default function MobileBarcodeScannerModal({
 
               {/* ========================================================= */}
               {/* MILESTONE v2.9.3: TOP-MOUNTED REFERENCE PHOTO HERO CARD   */}
-              {/* Left: w-28 h-28 md:w-32 md:h-32 rounded-2xl frame         */}
-              {/* Right: Separate Take Photo (Live Camera) vs Upload        */}
               {/* ========================================================= */}
               <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-800/60 p-4 flex flex-col sm:flex-row items-center sm:items-start gap-4">
                 <input
@@ -1873,7 +2404,6 @@ export default function MobileBarcodeScannerModal({
                   className="hidden"
                 />
 
-                {/* Left: Large 112x112px (mobile) / 128x128px (desktop) Square Preview Frame */}
                 <div
                   onClick={() => {
                     if (!regRefPhoto) {
@@ -1922,7 +2452,6 @@ export default function MobileBarcodeScannerModal({
                   )}
                 </div>
 
-                {/* Right: Title, Helper Subtext & Distinct min-h-[44px] Take Photo / Upload Image Controls */}
                 <div className="flex-1 min-w-0 flex flex-col justify-between space-y-3 text-center sm:text-left w-full">
                   <div>
                     <span className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200 block">
@@ -2043,7 +2572,6 @@ export default function MobileBarcodeScannerModal({
 
               {/* Core & Extended Fields Grid */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                {/* Single Assigned Barcode / EAN & Optional Reference SKU */}
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="block text-[10px] font-bold uppercase text-slate-500">
@@ -2087,7 +2615,6 @@ export default function MobileBarcodeScannerModal({
                   />
                 </div>
 
-                {/* Item Name (Required) & English Name */}
                 <div>
                   <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
                     {d.lblNameTr}
@@ -2115,7 +2642,6 @@ export default function MobileBarcodeScannerModal({
                   />
                 </div>
 
-                {/* Unit of Measure (Required) & Subcategory */}
                 <div>
                   <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
                     {d.lblUnit}
@@ -2146,7 +2672,6 @@ export default function MobileBarcodeScannerModal({
                   />
                 </div>
 
-                {/* Brand / Model & Supplier */}
                 <div>
                   <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
                     {d.lblBrandModel}
@@ -2177,7 +2702,6 @@ export default function MobileBarcodeScannerModal({
                   />
                 </div>
 
-                {/* Base Cost, Source Currency & Markup */}
                 <div>
                   <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
                     {d.lblCost}
@@ -2219,7 +2743,6 @@ export default function MobileBarcodeScannerModal({
                   />
                 </div>
 
-                {/* Packaging Type & Piece Count */}
                 <div>
                   <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
                     {d.lblPackaging}
@@ -2266,7 +2789,6 @@ export default function MobileBarcodeScannerModal({
                   </div>
                 )}
 
-                {/* Initial Quantity & Dispatch Note */}
                 <div>
                   <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
                     {d.lblInitialQty}
@@ -2293,7 +2815,6 @@ export default function MobileBarcodeScannerModal({
                   />
                 </div>
 
-                {/* Specification / Notes */}
                 <div className="sm:col-span-2">
                   <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
                     {d.lblSpecification}
@@ -2307,7 +2828,6 @@ export default function MobileBarcodeScannerModal({
                   />
                 </div>
 
-                {/* Structured Attributes Matrix */}
                 <div className="sm:col-span-2">
                   <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1.5">
                     {d.lblAttributes}
@@ -2321,7 +2841,6 @@ export default function MobileBarcodeScannerModal({
                   />
                 </div>
 
-                {/* Trackable Serialized Asset Options */}
                 <div className="sm:col-span-2 pt-2 border-t border-slate-200 dark:border-slate-800">
                   <label className="min-h-[36px] flex items-center space-x-2 cursor-pointer mb-2">
                     <input
@@ -2365,7 +2884,6 @@ export default function MobileBarcodeScannerModal({
                 </div>
               </div>
 
-              {/* Form Action Buttons */}
               <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
                 <button
                   type="button"
@@ -2399,7 +2917,11 @@ export default function MobileBarcodeScannerModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => {
+              stopCamera();
+              stopDesktopPhoneBridge();
+              onClose();
+            }}
             className="min-h-[40px] px-4 py-2 bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-xl text-xs font-bold transition-colors cursor-pointer"
           >
             {common.close}

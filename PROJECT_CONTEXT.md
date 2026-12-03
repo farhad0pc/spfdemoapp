@@ -360,3 +360,23 @@ Milestone v2.9.8 is completed and verified clean:
   - Added debounced (`300ms`) Supabase Realtime `postgres_changes` subscriptions across `depot_stock_balances`, `depot_transactions`, and `inventory_catalog` (plus `asset_register` in Depot Workspace) alongside `document.visibilitychange` wake-up refreshes for silent cross-device synchronization without flashing spinners or closing active modals.
 - **Track 4 — Version Sync (`v3.0.2`)**:
   - Bumped application version to `v3.0.2` in `package.json` and `lib/i18n.ts` (`sidebar.version` in both `en` and `tr`).
+
+
+---
+
+### Milestone v3.0.3 — Multi-Camera Switcher & Cross-Device "Use Your Phone Camera" QR Realtime Bridge
+
+#### Implemented Changes
+- **Zero-Dependency QR SVG Encoder (`lib/qrSvg.ts`)**:
+  - Implemented an ISO/IEC 18004 Byte-mode Level-L QR matrix and SVG generator (`generateQrSvgDataUri` / `renderQrMatrix`) supporting Versions 1–14 (up to 458 bytes) with zero external packages.
+- **Signed Cross-Device Pairing Endpoint (`app/api/depot/scan-bridge/route.ts`)**:
+  - Added authenticated `POST /api/depot/scan-bridge` (minting 15-minute HMAC-SHA256 pairing tokens, channel IDs, and `?scan_bridge=` pairing URLs) and `GET /api/depot/scan-bridge?token=...` (verifying token signature and expiration for companion phones).
+  - Enforces strict session checks via `getSessionFromRequest(request)` and signs with `process.env.APPROVAL_TOKEN_SECRET?.trim() || process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()` with no hardcoded secret fallback.
+- **Multi-Camera Switcher & Realtime QR Bridge (`components/MobileBarcodeScannerModal.tsx`)**:
+  - Added `navigator.mediaDevices.enumerateDevices()` video-input discovery, `localStorage` persistence (`caesar_preferred_camera_id`), active `MediaStreamTrack` setting synchronization, safe `track.stop()` release before switching sensors or closing streams, stale-device fallback, and a quick-flip camera button when multiple cameras are available.
+  - Added Desktop `"Use Phone Camera"` QR pairing panel over Supabase Realtime Broadcast (`scan-bridge:<channelId>`) streaming decoded barcodes directly into the Desktop 5-Symbol Staging Tray.
+  - Added Mobile Companion Remote Phone Camera mode (`remoteBridge` prop) with 2.5s duplicate cooldown and instant `"Sent to Desktop"` confirmation, sharing unified launcher parity across both the Hero scanner button (`DepoManagementWorkspace.tsx`) and the cobalt-blue QR FAB (`GlobalUtilityFab.tsx` -> `app/page.tsx`).
+- **Deep-Link Auth Preservation & Version Sync (`proxy.ts`, `app/login/page.tsx`, `app/page.tsx`, `lib/i18n.ts`, `package.json`)**:
+  - Preserved `?module` and `?scan_bridge` query parameters across unauthenticated `/login` redirects and authenticated redirects in `proxy.ts`, as well as Password, TOTP, and Passkey login flows in `app/login/page.tsx`.
+  - Validated incoming `?scan_bridge=` tokens on `app/page.tsx`, stripped `scan_bridge` from the address bar, and launched `MobileBarcodeScannerModal` in Remote Phone Camera mode.
+  - Bumped application version to `v3.0.3` (`package.json`, `lib/i18n.ts`) and added symmetric EN/TR labels with UTF-8 Turkish diacritics.
