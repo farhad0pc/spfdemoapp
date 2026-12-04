@@ -40,6 +40,7 @@ import DepotMonitoringWorkspace from '@/components/DepotMonitoringWorkspace';
 import UserManagementWorkspace from '@/components/UserManagementWorkspace';
 import UserProfileModal from '@/components/UserProfileModal';
 import MandatoryMfaGateModal from '@/components/MandatoryMfaGateModal';
+import ConfirmActionModal from '@/components/ConfirmActionModal';
 import MobileBarcodeScannerModal, {
   RemoteScanBridgeSession,
 } from '@/components/MobileBarcodeScannerModal';
@@ -88,6 +89,10 @@ export default function PurchasingPortalPage() {
   const [isProfileModalOpen, setIsProfileModalOpen] = useState<boolean>(false);
   const [mfaGateRequired, setMfaGateRequired] = useState<boolean>(false);
   const [mfaRpId, setMfaRpId] = useState<string>('');
+  const [showLogoutConfirm, setShowLogoutConfirm] = useState<boolean>(false);
+  const [loggingOut, setLoggingOut] = useState<boolean>(false);
+  const [pendingDepotInspectItem, setPendingDepotInspectItem] =
+    useState<InventoryCatalogItem | null>(null);
   const [toastState, setToastState] = useState<{
     message: string;
     subMessage?: string;
@@ -731,6 +736,8 @@ export default function PurchasingPortalPage() {
   const tl = DICTIONARY[lang].launcher;
   const ts = DICTIONARY[lang].sidebar;
   const td = DICTIONARY[lang].devtools;
+  const tc = DICTIONARY[lang].common;
+  const tConfirm = DICTIONARY[lang].confirm;
   const roleMeta = ROLE_METADATA[currentRole];
   const authorizedModules = getAuthorizedActiveModules(currentRole);
 
@@ -751,7 +758,7 @@ export default function PurchasingPortalPage() {
         currentUserEmail={currentUserEmail}
         avatarUrl={currentUserAvatarUrl}
         isLoggedIn={isLoggedIn}
-        onLogout={handleLogout}
+        onLogout={() => setShowLogoutConfirm(true)}
       />
 
       {/* Main Content Area */}
@@ -790,7 +797,7 @@ export default function PurchasingPortalPage() {
           currentUserFullName={currentUserFullName}
           avatarUrl={currentUserAvatarUrl}
           isLoggedIn={isLoggedIn}
-          onLogout={handleLogout}
+          onLogout={() => setShowLogoutConfirm(true)}
         />
 
         <main className="max-w-7xl mx-auto w-full min-w-0 overflow-x-hidden px-3 sm:px-6 lg:px-8 py-4 sm:py-6 flex-1">
@@ -899,6 +906,10 @@ export default function PurchasingPortalPage() {
               currentRole={currentRole}
               lang={lang}
               currentUserDisplayName={currentUserFullName || currentUserEmail}
+              pendingInspectItem={pendingDepotInspectItem}
+              onConsumePendingInspectItem={() =>
+                setPendingDepotInspectItem(null)
+              }
               onBackToRequisitions={() => handleSelectSidebarView('WORKSPACE')}
               onOpenMonitoring={() =>
                 handleSelectSidebarView('DEPOT_MONITORING')
@@ -1126,18 +1137,8 @@ export default function PurchasingPortalPage() {
           onViewExistingItem={(item) => {
             setIsQuickScannerOpen(false);
             setRemoteBridgeSession(null);
+            setPendingDepotInspectItem(item);
             handleSelectSidebarView('DEPOT_WORKSPACE');
-            const label =
-              (lang === 'tr' ? item.item_name_tr : item.item_name_en) ||
-              item.item_name_tr ||
-              item.item_name_en ||
-              item.item_id;
-            handleShowToast(
-              lang === 'tr'
-                ? 'Depo Envanteri Görüntüleniyor'
-                : 'Opening Depot Inventory',
-              label
-            );
           }}
           onItemRegistered={(newCatalogItem, newBalance, _tx, newAsset) => {
             setCatalogItems((prev) => [newCatalogItem, ...prev]);
@@ -1169,6 +1170,23 @@ export default function PurchasingPortalPage() {
           void checkSession();
         }}
         onLogout={handleLogout}
+      />
+
+      {/* Sign Out Confirmation Modal */}
+      <ConfirmActionModal
+        isOpen={showLogoutConfirm}
+        variant="warning"
+        title={tConfirm.signOutTitle}
+        description={tConfirm.signOutDesc}
+        contextBadge={currentUserEmail || currentUserFullName || null}
+        confirmLabel={loggingOut ? tc.loading : tConfirm.signOutBtn}
+        cancelLabel={tc.cancel}
+        loading={loggingOut}
+        onConfirm={async () => {
+          setLoggingOut(true);
+          await handleLogout();
+        }}
+        onCancel={() => setShowLogoutConfirm(false)}
       />
 
       {/* Toast Notification */}

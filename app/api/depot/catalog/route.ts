@@ -16,6 +16,14 @@ const TIER_0_TO_2_CATALOG_EDIT_ROLES: RoleTier[] = [
   'DEPOT_MANAGER',
 ];
 
+const CAN_DELETE_CATALOG_ROLES: RoleTier[] = [
+  'SYSTEM_ADMIN',
+  'EXECUTIVE',
+  'DEPOT_MANAGER',
+];
+
+const MEDIA_STORAGE_BUCKET = 'inventory-media';
+
 function resolveEffectiveCallerRole(
   sessionRole: RoleTier,
   actorRoleOverride?: RoleTier
@@ -642,6 +650,213 @@ export async function PATCH(request: NextRequest) {
       success: true,
       item: updatedItem,
       balance: updatedBalance,
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}
+
+export async function DELETE(request: NextRequest) {
+  try {
+    const session = await getSessionFromRequest(request);
+    if (!session) {
+      return NextResponse.json(
+        {
+          error: 'Oturum doğrulanamadı. / Authentication required.',
+          error_en: 'Authentication required.',
+          error_tr: 'Oturum doğrulanamadı.',
+        },
+        { status: 401 }
+      );
+    }
+
+    let bodyData: { item_id?: string; actor_role?: RoleTier } = {};
+    try {
+      const text = await request.text();
+      if (text.trim()) {
+        bodyData = JSON.parse(text) as { item_id?: string; actor_role?: RoleTier };
+      }
+    } catch {
+      bodyData = {};
+    }
+
+    const effectiveRole = resolveEffectiveCallerRole(
+      session.role,
+      bodyData.actor_role
+    );
+
+    if (!CAN_DELETE_CATALOG_ROLES.includes(effectiveRole)) {
+      return NextResponse.json(
+        {
+          error:
+            'Yetkisiz işlem (403): Katalog öğesi silme yetkisi yalnızca Sistem Yöneticisi, Üst Yönetim ve Depo Müdürü rollerine aittir. / Forbidden (403): Only System Admin, Executive, and Depot Manager can delete catalog items.',
+          error_tr:
+            'Yetkisiz işlem (403): Katalog öğesi silme yetkisi yalnızca Sistem Yöneticisi, Üst Yönetim ve Depo Müdürü rollerine aittir.',
+          error_en:
+            'Forbidden (403): Only System Admin, Executive, and Depot Manager can delete catalog items.',
+        },
+        { status: 403 }
+      );
+    }
+
+    const itemId = (
+      request.nextUrl.searchParams.get('item_id') ||
+      bodyData.item_id ||
+      ''
+    ).trim();
+
+    if (!itemId) {
+      return NextResponse.json(
+        {
+          error: 'item_id zorunludur. / item_id is required.',
+          error_tr: 'item_id alanı zorunludur.',
+          error_en: 'item_id is required.',
+        },
+        { status: 400 }
+      );
+    }
+
+    const { data: existingItem, error: fetchErr } = await supabaseAdmin
+      .from('inventory_catalog')
+      .select('item_id, legacy_code, item_name_tr, item_name_en')
+      .eq('item_id', itemId)
+      .maybeSingle();
+
+    if (fetchErr || !existingItem) {
+      return NextResponse.json(
+        {
+          error: 'Katalog öğesi bulunamadı. / Catalog item not found.',
+          error_tr: 'Katalog öğesi bulunamadı.',
+          error_en: 'Catalog item not found.',
+        },
+        { status: 404 }
+      );
+    }
+
+    const [balancesRes, txRes, reqRes, assetRes] = await Promise.all([
+      supabaseAdmin
+        .from('depot_stock_balances')
+        .select('balance_id, quantity_on_hand, quantity_reserved')
+        .eq('catalog_item_id', itemId),
+      supabaseAdmin
+        .from('depot_transactions')
+        .select('transaction_id', { count: 'exact', head: true })
+        .eq('catalog_item_id', itemId)
+        .neq('movement_type', 'CATALOG_MODIFICATION'),
+      supabaseAdmin
+        .from('purchase_requisitions')
+        .select('id', { count: 'exact', head: true })
+        .eq('catalog_item_id', itemId),
+      supabaseAdmin
+        .from('asset_register')
+        .select('asset_id', { count: 'exact', head: true })
+        .eq('catalog_item_id', itemId),
+    ]);
+
+    const activeBalances = (balancesRes.data || []) as {
+      balance_id: string;
+      quantity_on_hand: number | null;
+      quantity_reserved: number | null;
+    }[];
+
+    const hasStock = activeBalances.some(
+      (b) => Number(b.quantity_on_hand || 0) > 0 || Number(b.quantity_reserved || 0) > 0
+    );
+    const txCount = txRes.count ?? 0;
+    const reqCount = reqRes.count ?? 0;
+    const assetCount = assetRes.count ?? 0;
+
+    if (hasStock || txCount > 0 || reqCount > 0 || assetCount > 0) {
+      return NextResponse.json(
+        {
+          error:
+            'Aktif stoğu, stok hareketi, satın alma talebi veya demirbaş kaydı bulunan öğeler veri ve denetim bütünlüğünü korumak için silinemez. / Items with stock on hand or linked transaction, requisition, or asset history cannot be deleted to preserve analytics and audit integrity.',
+          error_tr:
+            'Aktif stoğu, stok hareketi, satın alma talebi veya demirbaş kaydı bulunan öğeler veri ve denetim bütünlüğünü korumak için silinemez.',
+          error_en:
+            'Items with stock on hand or linked transaction, requisition, or asset history cannot be deleted to preserve analytics and audit integrity.',
+        },
+        { status: 409 }
+      );
+    }
+
+    // Remove associated Storage WebP objects and media metadata rows first
+    const { data: mediaRows } = await supabaseAdmin
+      .from('inventory_item_media')
+      .select('storage_path')
+      .eq('catalog_item_id', itemId);
+
+    const storagePaths = (mediaRows || [])
+      .map((m) => (typeof m.storage_path === 'string' ? m.storage_path.trim() : ''))
+      .filter((p) => p && !p.startsWith('http://') && !p.startsWith('https://'));
+
+    if (storagePaths.length > 0) {
+      await supabaseAdmin.storage.from(MEDIA_STORAGE_BUCKET).remove(storagePaths);
+    }
+
+    await supabaseAdmin
+      .from('inventory_item_media')
+      .delete()
+      .eq('catalog_item_id', itemId);
+
+    // Clear metadata-only CATALOG_MODIFICATION audit rows (zero stock movements verified above) so FK allows catalog removal
+    await supabaseAdmin
+      .from('depot_transactions')
+      .delete()
+      .eq('catalog_item_id', itemId)
+      .eq('movement_type', 'CATALOG_MODIFICATION');
+
+    await supabaseAdmin
+      .from('depot_stock_balances')
+      .delete()
+      .eq('catalog_item_id', itemId);
+
+    const { error: deleteCatalogErr } = await supabaseAdmin
+      .from('inventory_catalog')
+      .delete()
+      .eq('item_id', itemId);
+
+    if (deleteCatalogErr) {
+      return NextResponse.json(
+        {
+          error:
+            'Katalog öğesi silinemedi: ' + deleteCatalogErr.message,
+          error_tr: 'Katalog öğesi silinemedi: ' + deleteCatalogErr.message,
+          error_en: 'Failed to delete catalog item: ' + deleteCatalogErr.message,
+        },
+        { status: 500 }
+      );
+    }
+
+    // Best-effort governance audit entry (never fails deletion response)
+    try {
+      await supabaseAdmin.from('user_audit_logs').insert([
+        {
+          actor_user_id: session.userId,
+          target_user_id: null,
+          action_type: 'CATALOG_ITEM_DELETED',
+          changes_payload: {
+            actor_email: session.email,
+            actor_role: effectiveRole,
+            item_id: itemId,
+            legacy_code: existingItem.legacy_code,
+            item_name_tr: existingItem.item_name_tr,
+            item_name_en: existingItem.item_name_en,
+          },
+        },
+      ]);
+    } catch {
+      // Non-fatal audit insert
+    }
+
+    return NextResponse.json({
+      success: true,
+      item_id: itemId,
+      message:
+        'Katalog öğesi kalıcı olarak silindi. / Catalog item permanently deleted.',
+      message_tr: 'Katalog öğesi kalıcı olarak silindi.',
+      message_en: 'Catalog item permanently deleted.',
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);

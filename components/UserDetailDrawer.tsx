@@ -17,6 +17,8 @@ import {
   canSuspendAccount,
   isProtectedRootUser,
 } from '@/lib/rbac';
+import { DICTIONARY } from '@/lib/i18n';
+import ConfirmActionModal from '@/components/ConfirmActionModal';
 
 interface UserDetailDrawerProps {
   isOpen: boolean;
@@ -87,10 +89,14 @@ function UserDetailDrawerContent({
     null
   );
   const [copiedRecoveryLink, setCopiedRecoveryLink] = useState(false);
+  const [pendingSaveProfile, setPendingSaveProfile] = useState(false);
+  const [pendingResetMfa, setPendingResetMfa] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+  const tc = DICTIONARY[lang].common;
+  const tConfirm = DICTIONARY[lang].confirm;
 
   const isRootTarget = isProtectedRootUser(user);
   const meta = ROLE_METADATA[user.role];
@@ -117,7 +123,7 @@ function UserDetailDrawerContent({
   const canAdminResetMfa =
     currentRole === 'SYSTEM_ADMIN' && !isRootTarget;
 
-  const handleSaveProfile = async (e: React.FormEvent) => {
+  const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
     if (isRootTarget && !isDevElevated) {
       setFeedback({
@@ -129,7 +135,12 @@ function UserDetailDrawerContent({
       });
       return;
     }
+    setFeedback(null);
+    setPendingSaveProfile(true);
+  };
 
+  const handleExecuteSaveProfile = async () => {
+    setPendingSaveProfile(false);
     setSaving(true);
     setFeedback(null);
 
@@ -446,18 +457,14 @@ function UserDetailDrawerContent({
     }
   };
 
-  const handleAdminResetMfa = async () => {
+  const handleAdminResetMfa = () => {
     if (!canAdminResetMfa) return;
-    if (
-      !confirm(
-        lang === 'tr'
-          ? `${user.full_name} kullanıcısının tüm Passkey ve TOTP doğrulayıcı kayıtlarını sıfırlamak istediğinize emin misiniz?`
-          : `Reset all Passkey and TOTP MFA enrollments for ${user.full_name}?`
-      )
-    ) {
-      return;
-    }
+    setPendingResetMfa(true);
+  };
 
+  const handleExecuteAdminResetMfa = async () => {
+    if (!canAdminResetMfa) return;
+    setPendingResetMfa(false);
     setAdminBusy(true);
     setFeedback(null);
 
@@ -1069,6 +1076,32 @@ function UserDetailDrawerContent({
           )}
         </div>
       </aside>
+
+      <ConfirmActionModal
+        isOpen={pendingSaveProfile}
+        variant="primary"
+        title={tConfirm.saveUserTitle}
+        description={tConfirm.saveUserDesc}
+        contextBadge={`${user.full_name} (${user.email})`}
+        confirmLabel={saving ? tc.saving : tConfirm.saveUserBtn}
+        cancelLabel={tc.cancel}
+        loading={saving}
+        onConfirm={handleExecuteSaveProfile}
+        onCancel={() => setPendingSaveProfile(false)}
+      />
+
+      <ConfirmActionModal
+        isOpen={pendingResetMfa}
+        variant="danger"
+        title={tConfirm.resetMfaTitle}
+        description={tConfirm.resetMfaDesc}
+        contextBadge={`${user.full_name} (${user.email})`}
+        confirmLabel={adminBusy ? tc.loading : tConfirm.resetMfaBtn}
+        cancelLabel={tc.cancel}
+        loading={adminBusy}
+        onConfirm={handleExecuteAdminResetMfa}
+        onCancel={() => setPendingResetMfa(false)}
+      />
     </div>
   );
 }

@@ -17,11 +17,18 @@ import { canEditDepotStock } from '@/lib/rbac';
 import { DICTIONARY } from '@/lib/i18n';
 import AttributesEditor from '@/components/AttributesEditor';
 import ItemMediaUploadModal from '@/components/ItemMediaUploadModal';
+import ConfirmActionModal from '@/components/ConfirmActionModal';
 
 const TIER_0_TO_2_EDIT_ROLES: RoleTier[] = [
   'SYSTEM_ADMIN',
   'EXECUTIVE',
   'TECH_OFFICE_MANAGER',
+  'DEPOT_MANAGER',
+];
+
+const CAN_DELETE_CATALOG_ROLES: RoleTier[] = [
+  'SYSTEM_ADMIN',
+  'EXECUTIVE',
   'DEPOT_MANAGER',
 ];
 
@@ -107,6 +114,7 @@ interface ItemDetailsModalProps {
     updatedItem: InventoryCatalogItem,
     updatedBalance?: DepotStockBalance | null
   ) => Promise<void> | void;
+  onDeleted?: (deletedItemId: string) => Promise<void> | void;
 }
 
 export default function ItemDetailsModal({
@@ -121,14 +129,17 @@ export default function ItemDetailsModal({
   currentRole,
   lang,
   onSaved,
+  onDeleted,
 }: ItemDetailsModalProps) {
   const t = DICTIONARY[lang].itemDetails;
   const td = DICTIONARY[lang].depot;
   const tc = DICTIONARY[lang].common;
   const tm = DICTIONARY[lang].media;
+  const tConfirm = DICTIONARY[lang].confirm;
 
   // Strictly Tiers 0, 1, 2 can edit catalog fields and delete album photos
   const canEditCatalog = TIER_0_TO_2_EDIT_ROLES.includes(currentRole);
+  const canDeleteCatalogItem = CAN_DELETE_CATALOG_ROLES.includes(currentRole);
   const canDeleteMedia = TIER_0_TO_2_EDIT_ROLES.includes(currentRole);
   // All depot staff authorized to add items (canEditDepotStock + Tiers 0-2) can upload photos & set primary
   const canUploadMedia =
@@ -139,6 +150,11 @@ export default function ItemDetailsModal({
   const [isEditing, setIsEditing] = useState<boolean>(false);
   const [showConfirmPrompt, setShowConfirmPrompt] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
+  const [showDeleteItemConfirm, setShowDeleteItemConfirm] =
+    useState<boolean>(false);
+  const [deletingItem, setDeletingItem] = useState<boolean>(false);
+  const [pendingMediaDelete, setPendingMediaDelete] =
+    useState<InventoryItemMedia | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Album Media State (Max 5 photos per SKU)
@@ -298,9 +314,14 @@ export default function ItemDetailsModal({
     }
   };
 
-  const handleDeleteMedia = async (targetMedia: InventoryItemMedia) => {
+  const handleDeleteMedia = (targetMedia: InventoryItemMedia) => {
     if (!canDeleteMedia || mediaActionBusy) return;
-    if (!window.confirm(tm.deleteConfirmPrompt)) return;
+    setPendingMediaDelete(targetMedia);
+  };
+
+  const handleExecuteDeleteMedia = async () => {
+    if (!pendingMediaDelete || !canDeleteMedia || mediaActionBusy) return;
+    const targetMedia = pendingMediaDelete;
 
     setMediaActionBusy(true);
     setErrorMessage(null);
@@ -327,6 +348,55 @@ export default function ItemDetailsModal({
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
       setMediaActionBusy(false);
+      setPendingMediaDelete(null);
+    }
+  };
+
+  const handleExecuteDeleteItem = async () => {
+    if (!canDeleteCatalogItem || deletingItem) return;
+    setDeletingItem(true);
+    setErrorMessage(null);
+
+    try {
+      const res = await fetch(
+        `/api/depot/catalog?item_id=${encodeURIComponent(item.item_id)}`,
+        {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            item_id: item.item_id,
+            actor_role: currentRole,
+          }),
+        }
+      );
+      const data = (await res.json()) as Record<string, unknown>;
+      if (!res.ok) {
+        const localizedErr =
+          lang === 'tr'
+            ? (typeof data.error_tr === 'string' && data.error_tr) ||
+              (typeof data.error === 'string' && data.error)
+            : (typeof data.error_en === 'string' && data.error_en) ||
+              (typeof data.error === 'string' && data.error);
+        setErrorMessage(
+          localizedErr ||
+            (lang === 'tr'
+              ? 'Katalog öğesi silinemedi.'
+              : 'Failed to delete catalog item.')
+        );
+        setShowDeleteItemConfirm(false);
+        return;
+      }
+
+      setShowDeleteItemConfirm(false);
+      setIsLightboxOpen(false);
+      setIsUploadModalOpen(false);
+      await onDeleted?.(item.item_id);
+      onClose();
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+      setShowDeleteItemConfirm(false);
+    } finally {
+      setDeletingItem(false);
     }
   };
 
@@ -633,39 +703,6 @@ export default function ItemDetailsModal({
                   <li key={issue}>{getComplianceIssueLabel(issue, lang)}</li>
                 ))}
               </ul>
-            </div>
-          )}
-
-          {/* Explicit Save Confirmation Banner / Dialog */}
-          {showConfirmPrompt && isEditing && (
-            <div className="p-4 bg-amber-50 dark:bg-amber-950/70 border-2 border-amber-400 dark:border-amber-700 rounded-2xl space-y-3 shadow-lg">
-              <div className="flex items-center space-x-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-ping" />
-                <h4 className="text-sm font-bold text-amber-900 dark:text-amber-300 uppercase">
-                  {t.confirmTitle}
-                </h4>
-              </div>
-              <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                {t.confirmPrompt}
-              </p>
-              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setShowConfirmPrompt(false)}
-                  disabled={saving}
-                  className="min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-bold bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 cursor-pointer"
-                >
-                  {tc.cancel}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleExecuteConfirmedSave}
-                  disabled={saving}
-                  className="min-h-[40px] px-4 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs cursor-pointer"
-                >
-                  {saving ? tc.saving : t.btnConfirmSave}
-                </button>
-              </div>
             </div>
           )}
 
@@ -1777,23 +1814,75 @@ export default function ItemDetailsModal({
         </div>
 
         {/* Sticky Modal Footer with Safe-Area Padding */}
-        <div className="px-4 sm:px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 flex items-center justify-between gap-2 shrink-0">
-          <div className="text-[10px] font-mono font-light text-slate-400 truncate">
+        <div className="px-4 sm:px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="text-[10px] font-mono font-light text-slate-400 truncate min-w-0">
             {balance?.depot_id || 'DEPOT'} • {item.item_id}
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setIsLightboxOpen(false);
-              setIsUploadModalOpen(false);
-              onClose();
-            }}
-            className="min-h-[40px] px-4 py-2 bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-xl text-xs font-bold transition-colors cursor-pointer shrink-0"
-          >
-            {tc.close}
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {canDeleteCatalogItem && (
+              <button
+                type="button"
+                disabled={deletingItem || saving}
+                onClick={() => setShowDeleteItemConfirm(true)}
+                className="h-10 px-4 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/60 dark:hover:bg-rose-900/70 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-800 rounded-xl text-xs font-bold transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+              >
+                {t.btnDeleteItem}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setIsLightboxOpen(false);
+                setIsUploadModalOpen(false);
+                onClose();
+              }}
+              className="h-10 px-4 bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-xl text-xs font-bold transition-colors cursor-pointer shrink-0"
+            >
+              {tc.close}
+            </button>
+          </div>
         </div>
       </div>
+
+      {/* Confirmation Guards (Save Edit, Delete Catalog Item, Delete Media Photo) */}
+      <ConfirmActionModal
+        isOpen={showConfirmPrompt && isEditing}
+        variant="primary"
+        title={tConfirm.saveItemTitle}
+        description={tConfirm.saveItemDesc}
+        contextBadge={`${item.legacy_code || item.item_id} — ${itemDisplayTitle}`}
+        confirmLabel={saving ? tc.saving : tConfirm.saveItemBtn}
+        cancelLabel={tc.cancel}
+        loading={saving}
+        onConfirm={handleExecuteConfirmedSave}
+        onCancel={() => setShowConfirmPrompt(false)}
+      />
+
+      <ConfirmActionModal
+        isOpen={showDeleteItemConfirm}
+        variant="danger"
+        title={tConfirm.deleteItemTitle}
+        description={tConfirm.deleteItemDesc}
+        contextBadge={`${item.legacy_code || 'SKU'} (${item.item_id}) — ${itemDisplayTitle}`}
+        confirmLabel={deletingItem ? tc.loading : tConfirm.deleteItemBtn}
+        cancelLabel={tc.cancel}
+        loading={deletingItem}
+        onConfirm={handleExecuteDeleteItem}
+        onCancel={() => setShowDeleteItemConfirm(false)}
+      />
+
+      <ConfirmActionModal
+        isOpen={Boolean(pendingMediaDelete)}
+        variant="danger"
+        title={tConfirm.deletePhotoTitle}
+        description={tConfirm.deletePhotoDesc}
+        contextBadge={itemDisplayTitle}
+        confirmLabel={mediaActionBusy ? tc.loading : tConfirm.deletePhotoBtn}
+        cancelLabel={tc.cancel}
+        loading={mediaActionBusy}
+        onConfirm={handleExecuteDeleteMedia}
+        onCancel={() => setPendingMediaDelete(null)}
+      />
 
       {/* Multi-Source Upload Modal / Bottom Sheet */}
       <ItemMediaUploadModal

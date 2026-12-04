@@ -10,6 +10,7 @@ import {
   PortfolioBuilding,
 } from '@/types/requisition';
 import ExecutiveTelemetryStrip from '@/components/ExecutiveTelemetryStrip';
+import ConfirmActionModal from '@/components/ConfirmActionModal';
 import { DICTIONARY } from '@/lib/i18n';
 
 interface RequisitionWorkspaceProps {
@@ -51,6 +52,7 @@ export default function RequisitionWorkspace({
 }: RequisitionWorkspaceProps) {
   const d = DICTIONARY[lang].requisitions;
   const common = DICTIONARY[lang].common;
+  const tConfirm = DICTIONARY[lang].confirm;
 
   const [selectedTicket, setSelectedTicket] =
     useState<PurchaseRequisition | null>(null);
@@ -61,6 +63,12 @@ export default function RequisitionWorkspace({
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [actionLoading, setActionLoading] = useState<boolean>(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [pendingReqConfirm, setPendingReqConfirm] = useState<{
+    mode: 'BATCH' | 'SINGLE';
+    action: 'APPROVED' | 'REJECTED';
+    ticketId?: string;
+    label?: string;
+  } | null>(null);
   const [auditLogs, setAuditLogs] = useState<RequisitionApprovalLog[]>([]);
   const [logsLoading, setLogsLoading] = useState<boolean>(false);
 
@@ -251,7 +259,13 @@ export default function RequisitionWorkspace({
               <>
                 <button
                   type="button"
-                  onClick={() => handleExecuteBatch('APPROVED')}
+                  onClick={() =>
+                    setPendingReqConfirm({
+                      mode: 'BATCH',
+                      action: 'APPROVED',
+                      label: `${selectedIds.length} ${d.batchSelected}`,
+                    })
+                  }
                   disabled={actionLoading}
                   className="min-h-[38px] bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
                 >
@@ -259,7 +273,13 @@ export default function RequisitionWorkspace({
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleExecuteBatch('REJECTED')}
+                  onClick={() =>
+                    setPendingReqConfirm({
+                      mode: 'BATCH',
+                      action: 'REJECTED',
+                      label: `${selectedIds.length} ${d.batchSelected}`,
+                    })
+                  }
                   disabled={actionLoading}
                   className="min-h-[38px] bg-red-600 hover:bg-red-700 text-white text-xs font-bold px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
                 >
@@ -930,7 +950,12 @@ export default function RequisitionWorkspace({
                         <button
                           type="button"
                           onClick={() =>
-                            onExecutiveAction(selectedTicket.id, 'APPROVED')
+                            setPendingReqConfirm({
+                              mode: 'SINGLE',
+                              action: 'APPROVED',
+                              ticketId: selectedTicket.id,
+                              label: selectedTicket.ticket_id,
+                            })
                           }
                           disabled={actionLoading}
                           className="flex-1 min-h-[44px] bg-emerald-600 text-white font-bold px-3 py-2 rounded-xl text-xs hover:bg-emerald-700 transition-colors cursor-pointer"
@@ -940,7 +965,12 @@ export default function RequisitionWorkspace({
                         <button
                           type="button"
                           onClick={() =>
-                            onExecutiveAction(selectedTicket.id, 'REJECTED')
+                            setPendingReqConfirm({
+                              mode: 'SINGLE',
+                              action: 'REJECTED',
+                              ticketId: selectedTicket.id,
+                              label: selectedTicket.ticket_id,
+                            })
                           }
                           disabled={actionLoading}
                           className="flex-1 min-h-[44px] bg-red-600 text-white font-bold px-3 py-2 rounded-xl text-xs hover:bg-red-700 transition-colors cursor-pointer"
@@ -1005,6 +1035,48 @@ export default function RequisitionWorkspace({
           </div>
         </div>
       )}
+
+      <ConfirmActionModal
+        isOpen={Boolean(pendingReqConfirm)}
+        variant={pendingReqConfirm?.action === 'REJECTED' ? 'danger' : 'primary'}
+        title={
+          pendingReqConfirm?.action === 'REJECTED'
+            ? tConfirm.reqRejectTitle
+            : tConfirm.reqApproveTitle
+        }
+        description={
+          pendingReqConfirm?.action === 'REJECTED'
+            ? tConfirm.reqRejectDesc
+            : tConfirm.reqApproveDesc
+        }
+        contextBadge={pendingReqConfirm?.label || null}
+        confirmLabel={
+          actionLoading
+            ? common.loading
+            : pendingReqConfirm?.action === 'REJECTED'
+            ? tConfirm.reqRejectBtn
+            : tConfirm.reqApproveBtn
+        }
+        cancelLabel={common.cancel}
+        loading={actionLoading}
+        onConfirm={async () => {
+          if (!pendingReqConfirm) return;
+          const reqAction = pendingReqConfirm;
+          setPendingReqConfirm(null);
+          if (reqAction.mode === 'BATCH') {
+            await handleExecuteBatch(reqAction.action);
+          } else if (reqAction.mode === 'SINGLE' && reqAction.ticketId && onExecutiveAction) {
+            setActionLoading(true);
+            try {
+              await onExecutiveAction(reqAction.ticketId, reqAction.action);
+              setSelectedTicket(null);
+            } finally {
+              setActionLoading(false);
+            }
+          }
+        }}
+        onCancel={() => setPendingReqConfirm(null)}
+      />
     </div>
   );
 }

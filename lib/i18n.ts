@@ -51,7 +51,7 @@ export const DICTIONARY = {
     },
     sidebar: {
       brand: 'CAESAR CENTRAL HUB',
-      version: 'v3.0.4',
+      version: 'v3.0.5',
       subLedger: 'DAHİLİ OPERASYON PORTALI',
       activeSection: 'Operasyon Modülleri',
       roadmapSection: 'Yol Haritası & Yakında',
@@ -165,6 +165,52 @@ export const DICTIONARY = {
       switchToDark: 'Koyu Temaya Geç',
       switchToLight: 'Açık Temaya Geç',
     },
+    confirm: {
+      signOutTitle: 'Oturumu Kapatma Onayı',
+      signOutDesc:
+        'Aktif çalışma oturumunuzu sonlandırıp giriş ekranına dönmek istediğinize emin misiniz?',
+      signOutBtn: 'Evet, Oturumu Kapat',
+      deleteItemTitle: 'Katalog Öğesini Kalıcı Olarak Sil',
+      deleteItemDesc:
+        'Bu katalog kaydını ve ilişkili medya dosyalarını kalıcı olarak silmek üzeresiniz. Bu işlem geri alınamaz. Aktif stok veya geçmiş hareketi bulunan öğeler sistem tarafından korunur.',
+      deleteItemBtn: 'Evet, Öğeyi Sil',
+      saveItemTitle: 'Katalog Güncelleme Onayı',
+      saveItemDesc:
+        'Düzenlenen katalog bilgilerini canlı veritabanına kaydetmeyi onaylıyor musunuz?',
+      saveItemBtn: 'Evet, Değişiklikleri Kaydet',
+      deletePhotoTitle: 'Medya Fotoğrafını Sil',
+      deletePhotoDesc:
+        'Seçili fotoğrafı ürün albümünden kalıcı olarak kaldırmak istediğinize emin misiniz?',
+      deletePhotoBtn: 'Evet, Fotoğrafı Sil',
+      inboundTitle: 'Stok Giriş İşlemini Onayla',
+      inboundDesc:
+        'Belirtilen malzeme girişini canlı stok bakiyesine ve hareket defterine kaydetmeyi onaylıyor musunuz?',
+      inboundBtn: 'Girişi Kaydet',
+      outboundTitle: 'Şantiye Çıkış İşlemini Onayla',
+      outboundDesc:
+        'Belirtilen malzeme çıkışını rezerve/hareket defterine kaydetmeyi onaylıyor musunuz?',
+      outboundBtn: 'Çıkışı Kaydet',
+      saveUserTitle: 'Personel Yetki & Profil Güncelleme Onayı',
+      saveUserDesc:
+        'Bu personel kartındaki profil, ekip veya yetki kademesi değişikliklerini canlı veritabanına uygulamayı onaylıyor musunuz?',
+      saveUserBtn: 'Değişiklikleri Uygula',
+      resetMfaTitle: 'Tüm MFA Kayıtlarını Sıfırla',
+      resetMfaDesc:
+        'Bu kullanıcının tüm Passkey (WebAuthn) ve Doğrulayıcı Uygulama (TOTP) kayıtlarını sıfırlamak istediğinize emin misiniz?',
+      resetMfaBtn: 'Evet, MFA Sıfırla',
+      revokeInviteTitle: 'Davetiyeyi İptal Et',
+      revokeInviteDesc:
+        'Bu bekleyen kurumsal davetiyeyi iptal etmek istediğinize emin misiniz?',
+      revokeInviteBtn: 'Evet, İptal Et',
+      reqApproveTitle: 'Satınalma Onayını Kesinleştir',
+      reqApproveDesc:
+        'Seçili satınalma talebini / taleplerini onaylayıp kesinleştirmek istediğinize emin misiniz?',
+      reqApproveBtn: 'Evet, Onayla',
+      reqRejectTitle: 'Satınalma Talebini Reddet',
+      reqRejectDesc:
+        'Seçili satınalma talebini / taleplerini reddetmek istediğinize emin misiniz?',
+      reqRejectBtn: 'Evet, Reddet',
+    },
     depot: {
       title: 'DEPO YÖNETİMİ',
       subtitle: 'Canlı Stok, Hareketler ve Demirbaşlar',
@@ -273,8 +319,12 @@ export const DICTIONARY = {
       custodyMaintenance: 'BAKIMDA',
       custodyRetired: 'HURDAYA AYRILDI',
 
-      // Search & Filters
+      // Search, Sort & Filters
       searchPlaceholder: 'Barkod, Kod, Malzeme, İrsaliye veya Seri No Ara...',
+      scanBarcodeTooltip: 'Barkod Tara',
+      sortLabel: 'Sıralama:',
+      sortAlphaAsc: 'Alfabetik (A–Z)',
+      sortLastModified: 'Son Güncelleme',
 
       // Empty States
       emptyBalances: 'Henüz kayıtlı stok bakiyesi bulunmuyor.',
@@ -556,6 +606,9 @@ export const DICTIONARY = {
       noHistoryAssets: 'Bu malzemeye ait seri numaralı varlık kaydı bulunmuyor.',
       savedToastTitle: 'Katalog Güncellendi',
       savedToastSub: 'Değişiklikler canlı veritabanına başarıyla kaydedildi.',
+      btnDeleteItem: 'Öğeyi Sil',
+      deletedToastTitle: 'Katalog Öğesi Silindi',
+      deletedToastSub: 'Kayıt katalogdan ve depolama alanından kalıcı olarak kaldırıldı.',
     },
     personnel: {
       title: 'Personel & 2D RBAC Yetki Yönetim Merkezi',
@@ -738,7 +791,7 @@ export const DICTIONARY = {
     },
     sidebar: {
       brand: 'CAESAR CENTRAL HUB',
-      version: 'v3.0.4',
+      version: 'v3.0.5',
       subLedger: 'INTERNAL OPERATIONS PORTAL',
       activeSection: 'Operational Modules',
       roadmapSection: 'Roadmap & Upcoming',
@@ -852,6 +905,52 @@ export const DICTIONARY = {
       switchToDark: 'Switch to Dark Mode',
       switchToLight: 'Switch to Light Mode',
     },
+    confirm: {
+      signOutTitle: 'Confirm Sign Out',
+      signOutDesc:
+        'Are you sure you want to end your active session and return to the sign-in screen?',
+      signOutBtn: 'Yes, Sign Out',
+      deleteItemTitle: 'Permanently Delete Catalog Item',
+      deleteItemDesc:
+        'You are about to permanently remove this catalog item and its media assets. This action cannot be undone. Items with active stock or historical transactions are protected.',
+      deleteItemBtn: 'Yes, Delete Item',
+      saveItemTitle: 'Confirm Catalog Update',
+      saveItemDesc:
+        'Confirm saving your modified catalog details to the live database?',
+      saveItemBtn: 'Yes, Save Changes',
+      deletePhotoTitle: 'Delete Album Photo',
+      deletePhotoDesc:
+        'Are you sure you want to permanently remove this photo from the item album?',
+      deletePhotoBtn: 'Yes, Delete Photo',
+      inboundTitle: 'Confirm Inbound Stock Receipt',
+      inboundDesc:
+        'Confirm posting this inbound receipt into live stock balances and the movement ledger?',
+      inboundBtn: 'Post Inbound Receipt',
+      outboundTitle: 'Confirm Outbound Handover',
+      outboundDesc:
+        'Confirm posting this outbound handover to the live movement ledger?',
+      outboundBtn: 'Post Outbound Handover',
+      saveUserTitle: 'Confirm Governance & Profile Update',
+      saveUserDesc:
+        'Confirm applying these profile, team, or role tier changes to the live database?',
+      saveUserBtn: 'Apply Changes',
+      resetMfaTitle: 'Reset All MFA Enrollments',
+      resetMfaDesc:
+        'Are you sure you want to clear all enrolled Passkeys (WebAuthn) and TOTP factors for this user?',
+      resetMfaBtn: 'Yes, Reset MFA',
+      revokeInviteTitle: 'Revoke Pending Invitation',
+      revokeInviteDesc:
+        'Are you sure you want to revoke this corporate invitation link?',
+      revokeInviteBtn: 'Yes, Revoke Invite',
+      reqApproveTitle: 'Confirm Requisition Approval',
+      reqApproveDesc:
+        'Are you sure you want to ratify and finalize the selected purchase requisition(s)?',
+      reqApproveBtn: 'Yes, Approve',
+      reqRejectTitle: 'Confirm Requisition Rejection',
+      reqRejectDesc:
+        'Are you sure you want to void and reject the selected purchase requisition(s)?',
+      reqRejectBtn: 'Yes, Reject',
+    },
     depot: {
       title: 'DEPOT MANAGEMENT',
       subtitle: 'Live Stock, Movements & Assets',
@@ -960,8 +1059,12 @@ export const DICTIONARY = {
       custodyMaintenance: 'UNDER MAINTENANCE',
       custodyRetired: 'RETIRED / SCRAPPED',
 
-      // Search & Filters
+      // Search, Sort & Filters
       searchPlaceholder: 'Search Barcode, SKU, Material, Dispatch or S/N...',
+      scanBarcodeTooltip: 'Scan Barcode',
+      sortLabel: 'Sort:',
+      sortAlphaAsc: 'Alphabetical (A–Z)',
+      sortLastModified: 'Last Modified',
 
       // Empty States
       emptyBalances: 'No stock balances recorded in this depot yet.',
@@ -1242,6 +1345,9 @@ export const DICTIONARY = {
       noHistoryAssets: 'No serialized assets registered for this item.',
       savedToastTitle: 'Catalog Item Updated',
       savedToastSub: 'Changes have been saved to the live database.',
+      btnDeleteItem: 'Delete Item',
+      deletedToastTitle: 'Catalog Item Deleted',
+      deletedToastSub: 'Item has been permanently removed from catalog and storage.',
     },
     personnel: {
       title: 'Personnel & 2D RBAC Governance Center',

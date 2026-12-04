@@ -405,3 +405,24 @@ Milestone v2.9.8 is completed and verified clean:
   - Added `POST /api/auth/change-password` verifying `currentPassword` (or Passkey-verified session via `isPasskeyVerifiedSession`) without disturbing active 48h session cookies, and added an **Account Password / Security** section inside `components/UserProfileModal.tsx`.
 - **Version Sync (`package.json`, `lib/i18n.ts`)**:
   - Bumped application version to `v3.0.4`.
+
+
+---
+
+### Milestone v3.0.5 — Unified Depot Barcode Search, Role-Locked Catalog Deletion, Table Sorting, Sensitive-Action Confirmation Guards & Symmetric TR/EN Localization
+
+#### Implemented Changes
+- **Unified Barcode Scanner Trigger & Global Search Integration (`components/DepoManagementWorkspace.tsx`, `app/page.tsx`)**:
+  - Added an inline, right-aligned barcode scan trigger icon button inside the Global Search Input (`Scan Barcode` / `Barkod Tara`) sharing the exact same `MobileBarcodeScannerModal` instance used by the Header scan button and the Global QR FAB.
+  - Wired `View Item` from both the Depot workspace scanner and the Global QR FAB (`pendingDepotInspectItem` handoff in `app/page.tsx`) to populate the search bar and open `ItemDetailsModal` directly.
+- **Role-Locked, FK-Safe Catalog Item Deletion (`app/api/depot/catalog/route.ts`, `components/ItemDetailsModal.tsx`)**:
+  - Added `DELETE /api/depot/catalog` protected by `getSessionFromRequest(request)` and strictly restricted to `['SYSTEM_ADMIN', 'EXECUTIVE', 'DEPOT_MANAGER']` (explicitly rejecting `TECH_OFFICE_MANAGER` and Tiers 3–4 with bilingual `403 Forbidden`).
+  - Verified referential and operational safety prior to deletion: blocks with `409 Conflict` if `on_hand > 0`, `reserved > 0`, real stock movements in `depot_transactions` (`movement_type !== 'CATALOG_MODIFICATION'`), `purchase_requisitions`, or `asset_register` rows exist. For clean erroneous/0-stock items, deletes associated `inventory-media` Storage files, `inventory_item_media` rows, metadata-only audit rows, zero-balance `depot_stock_balances` rows, and the `inventory_catalog` record (`item_id`), logging a `CATALOG_ITEM_DELETED` entry in `user_audit_logs`.
+  - Added a destructive red **Delete Item** (`Öğeyi Sil`) footer action inside `components/ItemDetailsModal.tsx` visible strictly to `SYSTEM_ADMIN`, `EXECUTIVE`, and `DEPOT_MANAGER` (never on table rows).
+- **Table Re-Ordering & CSV Export Alignment (`types/requisition.ts`, `components/DepoManagementWorkspace.tsx`)**:
+  - Extended `InventoryCatalogItem` and `DepotStockBalance` with optional `created_at` and `updated_at` timestamps.
+  - Added a compact `h-10` sort selector beside `Filters` supporting `Alphabetical (A–Z)` (`Alfabetik (A–Z)`, Turkish locale-aware) and `Last Modified` (`Son Güncelleme`) modes, driving both the Live Stock cards/table and `exportDepotBalancesCsv`.
+- **Reusable Confirmation Guard (`components/ConfirmActionModal.tsx`) & Symmetric TR/EN Localization (`lib/i18n.ts`, `package.json`)**:
+  - Built `components/ConfirmActionModal.tsx` (`danger` / `warning` / `primary` variants, Oswald typography, dual Light/Dark surfaces, `h-10` buttons, Escape-key dismiss) and eliminated all native `window.confirm()` / `confirm()` calls.
+  - Wired `ConfirmActionModal` across Sign Out (`app/page.tsx` covering `CorporateHeader` & `DesktopSidebar`), Catalog Deletion / Edit Save / Photo Deletion (`components/ItemDetailsModal.tsx`), Final Inbound & Outbound Stock Movements (`components/DepoManagementWorkspace.tsx`), Batch / Executive Requisition Approval & Rejection (`components/RequisitionWorkspace.tsx`), Admin Governance Saves & MFA Reset (`components/UserDetailDrawer.tsx`), and Invite Revocation (`components/UserManagementWorkspace.tsx`).
+  - Added symmetric EN/TR labels in `lib/i18n.ts` and bumped application version to `v3.0.5` (`package.json`, `lib/i18n.ts`).

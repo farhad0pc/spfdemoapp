@@ -22,6 +22,7 @@ import ItemDetailsModal, {
   getComplianceIssueLabel,
 } from '@/components/ItemDetailsModal';
 import DepotCategoryPieChart from '@/components/DepotCategoryPieChart';
+import ConfirmActionModal from '@/components/ConfirmActionModal';
 import {
   exportDepotBalancesCsv,
   exportDepotAssetsCsv,
@@ -60,6 +61,8 @@ interface DepoManagementWorkspaceProps {
   portfolioBuildings?: PortfolioBuilding[];
   catalogItems?: InventoryCatalogItem[];
   currentUserDisplayName?: string | null;
+  pendingInspectItem?: InventoryCatalogItem | null;
+  onConsumePendingInspectItem?: () => void;
   onBackToRequisitions?: () => void;
   onOpenMonitoring?: () => void;
   onItemRegistered?: (item: InventoryCatalogItem) => void;
@@ -74,6 +77,8 @@ export default function DepoManagementWorkspace({
   portfolioBuildings = [],
   catalogItems = [],
   currentUserDisplayName,
+  pendingInspectItem = null,
+  onConsumePendingInspectItem,
   onBackToRequisitions,
   onOpenMonitoring,
   onItemRegistered,
@@ -83,6 +88,7 @@ export default function DepoManagementWorkspace({
   const t = DICTIONARY[lang].depot;
   const tc = DICTIONARY[lang].common;
   const td = DICTIONARY[lang].itemDetails;
+  const tConfirm = DICTIONARY[lang].confirm;
   const canEdit = canEditDepotStock(currentRole);
   const canViewFinancials = TIER_0_TO_2_FINANCIAL_ROLES.includes(currentRole);
   const canOpenMonitoring =
@@ -103,6 +109,9 @@ export default function DepoManagementWorkspace({
   const [filterDepot, setFilterDepot] = useState<string>('ALL');
   const [filterCategory, setFilterCategory] = useState<string>('ALL');
   const [filterText, setFilterText] = useState<string>('');
+  const [sortMode, setSortMode] = useState<'ALPHA_ASC' | 'LAST_MODIFIED'>(
+    'ALPHA_ASC'
+  );
   const [missingDocsOnly, setMissingDocsOnly] = useState<boolean>(false);
   const [isFilterPopoverOpen, setIsFilterPopoverOpen] =
     useState<boolean>(false);
@@ -111,6 +120,10 @@ export default function DepoManagementWorkspace({
   const [isScannerOpen, setIsScannerOpen] = useState<boolean>(false);
   const [selectedBalanceForDetails, setSelectedBalanceForDetails] =
     useState<DepotStockBalance | null>(null);
+  const [pendingMovementConfirm, setPendingMovementConfirm] = useState<
+    'INBOUND' | 'OUTBOUND' | null
+  >(null);
+  const [movementSubmitting, setMovementSubmitting] = useState<boolean>(false);
 
   const [isInboundModalOpen, setIsInboundModalOpen] = useState<boolean>(false);
   const [isOutboundModalOpen, setIsOutboundModalOpen] =
@@ -360,6 +373,43 @@ export default function DepoManagementWorkspace({
     setIsOutboundModalOpen(true);
   };
 
+  // Hand off pending item selected from Global QR FAB scanner into Search + ItemDetailsModal
+  useEffect(() => {
+    if (!pendingInspectItem) return;
+    const timer = setTimeout(() => {
+      const searchToken =
+        pendingInspectItem.barcode_ean?.trim() ||
+        pendingInspectItem.legacy_code?.trim() ||
+        pendingInspectItem.item_name_tr?.trim() ||
+        '';
+      if (searchToken) {
+        setFilterText(searchToken);
+      }
+      setActiveTab('BALANCES');
+      const existingBalance = balances.find(
+        (b) => b.catalog_item_id === pendingInspectItem.item_id
+      );
+      setSelectedBalanceForDetails(
+        existingBalance || {
+          balance_id: '',
+          depot_id: resolveItemDepot(pendingInspectItem.item_id),
+          catalog_item_id: pendingInspectItem.item_id,
+          quantity_on_hand: 0,
+          quantity_reserved: 0,
+          min_stock_threshold: 5,
+          catalog_item: pendingInspectItem,
+        }
+      );
+      onConsumePendingInspectItem?.();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [
+    pendingInspectItem,
+    balances,
+    resolveItemDepot,
+    onConsumePendingInspectItem,
+  ]);
+
   const normalizeText = useCallback((text: string) => {
     return text.toLocaleLowerCase('tr-TR').trim();
   }, []);
@@ -433,6 +483,77 @@ export default function DepoManagementWorkspace({
       );
     });
   }, [scopedBalancesWithoutCategory, filterCategory, t.pieUncategorized]);
+
+  // Latest modification / movement timestamp per catalog item for deterministic sorting
+  const latestActivityMsByItemId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const tx of transactions) {
+      const ts = Date.parse(tx.created_at || '');
+      if (!Number.isFinite(ts)) continue;
+      const prev = map.get(tx.catalog_item_id) || 0;
+      if (ts > prev) {
+        map.set(tx.catalog_item_id, ts);
+      }
+    }
+    return map;
+  }, [transactions]);
+
+  // Sorted & Filtered Balances (feeds both Live Stock table/cards and CSV export)
+  const sortedFilteredBalances = useMemo(() => {
+    const list = [...filteredBalances];
+    const resolveDisplayName = (b: DepotStockBalance) =>
+      (
+        (lang === 'tr'
+          ? b.catalog_item?.item_name_tr
+          : b.catalog_item?.item_name_en || b.catalog_item?.item_name_tr) ||
+        b.catalog_item?.legacy_code ||
+        b.catalog_item_id ||
+        ''
+      ).trim();
+
+    if (sortMode === 'LAST_MODIFIED') {
+      const resolveModifiedMs = (b: DepotStockBalance) => {
+        const candidates = [
+          b.catalog_item?.updated_at,
+          b.updated_at,
+          b.last_scanned_at,
+          b.catalog_item?.created_at,
+          b.created_at,
+        ];
+        let best = latestActivityMsByItemId.get(b.catalog_item_id) || 0;
+        for (const c of candidates) {
+          if (!c) continue;
+          const ms = Date.parse(c);
+          if (Number.isFinite(ms) && ms > best) {
+            best = ms;
+          }
+        }
+        return best;
+      };
+
+      return list.sort((a, b) => {
+        const diff = resolveModifiedMs(b) - resolveModifiedMs(a);
+        if (diff !== 0) return diff;
+        const nameCmp = resolveDisplayName(a).localeCompare(
+          resolveDisplayName(b),
+          'tr',
+          { sensitivity: 'base' }
+        );
+        if (nameCmp !== 0) return nameCmp;
+        return a.catalog_item_id.localeCompare(b.catalog_item_id);
+      });
+    }
+
+    return list.sort((a, b) => {
+      const nameCmp = resolveDisplayName(a).localeCompare(
+        resolveDisplayName(b),
+        'tr',
+        { sensitivity: 'base' }
+      );
+      if (nameCmp !== 0) return nameCmp;
+      return a.catalog_item_id.localeCompare(b.catalog_item_id);
+    });
+  }, [filteredBalances, sortMode, lang, latestActivityMsByItemId]);
 
   // Filtered Assets
   const filteredAssets = useMemo(() => {
@@ -531,7 +652,9 @@ export default function DepoManagementWorkspace({
   };
 
   const activeExportRowCount =
-    activeTab === 'BALANCES' ? filteredBalances.length : filteredAssets.length;
+    activeTab === 'BALANCES'
+      ? sortedFilteredBalances.length
+      : filteredAssets.length;
 
   const handleExportActiveTabCsv = () => {
     if (activeExportRowCount === 0) return;
@@ -552,7 +675,7 @@ export default function DepoManagementWorkspace({
     };
 
     if (activeTab === 'BALANCES') {
-      exportDepotBalancesCsv(filteredBalances, exportOptions);
+      exportDepotBalancesCsv(sortedFilteredBalances, exportOptions);
     } else {
       exportDepotAssetsCsv(filteredAssets, exportOptions);
     }
@@ -1127,6 +1250,25 @@ export default function DepoManagementWorkspace({
               </span>
             </button>
 
+            {/* Table Re-Ordering Selector (Alphabetical A-Z / Last Modified) */}
+            {activeTab === 'BALANCES' && (
+              <div className="flex items-center">
+                <select
+                  aria-label={t.sortLabel}
+                  value={sortMode}
+                  onChange={(e) =>
+                    setSortMode(
+                      e.target.value as 'ALPHA_ASC' | 'LAST_MODIFIED'
+                    )
+                  }
+                  className="min-h-[44px] h-11 sm:h-10 px-3.5 rounded-xl text-xs font-bold bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                >
+                  <option value="ALPHA_ASC">{t.sortAlphaAsc}</option>
+                  <option value="LAST_MODIFIED">{t.sortLastModified}</option>
+                </select>
+              </div>
+            )}
+
             {/* Unified Filters Popover Trigger Button (Bottom-Sheet on Mobile < sm, Popover on sm:+) */}
             <div className="relative">
               <button
@@ -1280,17 +1422,17 @@ export default function DepoManagementWorkspace({
           </div>
         </div>
 
-        {/* Global Search Input */}
+        {/* Global Search Input + Inline Barcode Scan Trigger */}
         <div className="relative">
           <input
             type="text"
             value={filterText}
             onChange={(e) => setFilterText(e.target.value)}
             placeholder={t.searchPlaceholder}
-            className="w-full min-h-[44px] h-11 sm:h-10 pl-10 pr-3.5 py-2 rounded-xl text-xs font-light border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-sans"
+            className="w-full min-h-[44px] h-11 sm:h-10 pl-10 pr-12 py-2 rounded-xl text-xs font-light border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-sans"
           />
           <svg
-            className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"
+            className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
             fill="none"
             stroke="currentColor"
             viewBox="0 0 24 24"
@@ -1302,6 +1444,27 @@ export default function DepoManagementWorkspace({
               d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
             />
           </svg>
+          <button
+            type="button"
+            onClick={() => setIsScannerOpen(true)}
+            title={t.scanBarcodeTooltip}
+            aria-label={t.scanBarcodeTooltip}
+            className="absolute right-1.5 top-1/2 -translate-y-1/2 w-9 h-9 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/60 border border-transparent hover:border-blue-200 dark:hover:border-blue-800 transition-colors cursor-pointer"
+          >
+            <svg
+              className="w-4 h-4"
+              fill="none"
+              stroke="currentColor"
+              viewBox="0 0 24 24"
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth="2"
+                d="M4 7V5a1 1 0 011-1h3m8 0h3a1 1 0 011 1v2M4 17v2a1 1 0 001 1h3m8 0h3a1 1 0 001-1v-2M7 9v6m3-6v6m4-6v6m3-6v6"
+              />
+            </svg>
+          </button>
         </div>
 
         {/* =============================================================== */}
@@ -1315,7 +1478,7 @@ export default function DepoManagementWorkspace({
                 <div className="p-8 text-center text-xs font-light text-slate-400 rounded-xl border border-slate-200 dark:border-slate-800">
                   {tc.loading}
                 </div>
-              ) : filteredBalances.length === 0 ? (
+              ) : sortedFilteredBalances.length === 0 ? (
                 <div className="p-8 text-center rounded-xl border border-slate-200 dark:border-slate-800 space-y-3">
                   <p className="text-xs font-light text-slate-400">
                     {t.emptyBalances}
@@ -1331,7 +1494,7 @@ export default function DepoManagementWorkspace({
                   )}
                 </div>
               ) : (
-                filteredBalances.map((b) => {
+                sortedFilteredBalances.map((b) => {
                   const item = b.catalog_item;
                   const baseCost = item?.base_cost_eur || 0;
                   const markup = item?.commercial_markup_pct ?? 15;
@@ -1525,7 +1688,7 @@ export default function DepoManagementWorkspace({
                         {tc.loading}
                       </td>
                     </tr>
-                  ) : filteredBalances.length === 0 ? (
+                  ) : sortedFilteredBalances.length === 0 ? (
                     <tr>
                       <td colSpan={8} className="px-4 py-10 text-center">
                         <div className="flex flex-col items-center justify-center space-y-3">
@@ -1545,7 +1708,7 @@ export default function DepoManagementWorkspace({
                       </td>
                     </tr>
                   ) : (
-                    filteredBalances.map((b) => {
+                    sortedFilteredBalances.map((b) => {
                       const item = b.catalog_item;
                       const baseCost = item?.base_cost_eur || 0;
                       const markup = item?.commercial_markup_pct ?? 15;
@@ -1871,6 +2034,15 @@ export default function DepoManagementWorkspace({
         }}
         onViewExistingItem={(matchedItem: InventoryCatalogItem) => {
           setIsScannerOpen(false);
+          const searchToken =
+            matchedItem.barcode_ean?.trim() ||
+            matchedItem.legacy_code?.trim() ||
+            matchedItem.item_name_tr?.trim() ||
+            '';
+          if (searchToken) {
+            setFilterText(searchToken);
+          }
+          setActiveTab('BALANCES');
           const existingBalance = balances.find(
             (b) => b.catalog_item_id === matchedItem.item_id
           );
@@ -1944,6 +2116,15 @@ export default function DepoManagementWorkspace({
           await fetchLiveDepotData();
           await onCatalogUpdated?.();
           onShowToast?.(td.savedToastTitle, td.savedToastSub);
+        }}
+        onDeleted={async (deletedItemId) => {
+          setSelectedBalanceForDetails(null);
+          setBalances((prev) =>
+            prev.filter((b) => b.catalog_item_id !== deletedItemId)
+          );
+          await fetchLiveDepotData();
+          await onCatalogUpdated?.();
+          onShowToast?.(td.deletedToastTitle, td.deletedToastSub);
         }}
       />
 
@@ -2124,7 +2305,7 @@ export default function DepoManagementWorkspace({
               </button>
               <button
                 type="button"
-                onClick={handleCreateInbound}
+                onClick={() => setPendingMovementConfirm('INBOUND')}
                 disabled={!inboundCatalogId || inboundQty <= 0}
                 className="min-h-[44px] px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold cursor-pointer"
               >
@@ -2310,7 +2491,7 @@ export default function DepoManagementWorkspace({
               </button>
               <button
                 type="button"
-                onClick={handleCreateOutbound}
+                onClick={() => setPendingMovementConfirm('OUTBOUND')}
                 disabled={!outboundCatalogId || outboundQty <= 0}
                 className="min-h-[44px] px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold cursor-pointer"
               >
@@ -2320,6 +2501,49 @@ export default function DepoManagementWorkspace({
           </div>
         </div>
       )}
+
+      {/* Confirmation Guard for Final Stock Movement Posting */}
+      <ConfirmActionModal
+        isOpen={Boolean(pendingMovementConfirm)}
+        variant="primary"
+        title={
+          pendingMovementConfirm === 'OUTBOUND'
+            ? tConfirm.outboundTitle
+            : tConfirm.inboundTitle
+        }
+        description={
+          pendingMovementConfirm === 'OUTBOUND'
+            ? tConfirm.outboundDesc
+            : tConfirm.inboundDesc
+        }
+        contextBadge={
+          pendingMovementConfirm === 'OUTBOUND'
+            ? `${outboundDepotId} • ×${outboundQty}`
+            : `${inboundDepotId} • ×${inboundQty}`
+        }
+        confirmLabel={
+          pendingMovementConfirm === 'OUTBOUND'
+            ? tConfirm.outboundBtn
+            : tConfirm.inboundBtn
+        }
+        cancelLabel={tc.cancel}
+        loading={movementSubmitting}
+        onConfirm={async () => {
+          const mode = pendingMovementConfirm;
+          setMovementSubmitting(true);
+          try {
+            if (mode === 'OUTBOUND') {
+              await handleCreateOutbound();
+            } else if (mode === 'INBOUND') {
+              await handleCreateInbound();
+            }
+          } finally {
+            setMovementSubmitting(false);
+            setPendingMovementConfirm(null);
+          }
+        }}
+        onCancel={() => setPendingMovementConfirm(null)}
+      />
     </div>
   );
 }

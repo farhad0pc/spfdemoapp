@@ -33,6 +33,7 @@ import {
   formatBytesLabel,
 } from '@/lib/imageCompression';
 import WebcamCaptureModal from '@/components/WebcamCaptureModal';
+import ConfirmActionModal from '@/components/ConfirmActionModal';
 import UserDetailDrawer from '@/components/UserDetailDrawer';
 
 interface UserManagementWorkspaceProps {
@@ -74,6 +75,7 @@ export default function UserManagementWorkspace({
   );
   const d = DICTIONARY[lang].personnel;
   const common = DICTIONARY[lang].common;
+  const tConfirm = DICTIONARY[lang].confirm;
 
   // Strictly Tiers 0-1 (SYSTEM_ADMIN, EXECUTIVE) can manage avatars & admin-activate pending invites
   const canManageAvatars =
@@ -95,9 +97,13 @@ export default function UserManagementWorkspace({
     'ROSTER' | 'TEAMS' | 'INVITATIONS'
   >('ROSTER');
 
-  // Governance Drawer State
+  // Governance Drawer & Pending Revoke Confirmation State
   const [selectedUserForDrawer, setSelectedUserForDrawer] =
     useState<CorporateUserProfile | null>(null);
+  const [pendingRevokeInviteId, setPendingRevokeInviteId] = useState<
+    string | null
+  >(null);
+  const [revokingInvite, setRevokingInvite] = useState(false);
 
   // Invite Modal State
   const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
@@ -419,15 +425,14 @@ export default function UserManagementWorkspace({
   };
 
   // Handle Revoke Invite
-  const handleRevokeInvite = async (invitationId: string) => {
-    if (
-      !confirm(
-        lang === 'tr'
-          ? 'Bu daveti iptal etmek istediğinize emin misiniz?'
-          : 'Revoke this invitation?'
-      )
-    )
-      return;
+  const handleRevokeInvite = (invitationId: string) => {
+    setPendingRevokeInviteId(invitationId);
+  };
+
+  const handleExecuteRevokeInvite = async () => {
+    if (!pendingRevokeInviteId) return;
+    const invitationId = pendingRevokeInviteId;
+    setRevokingInvite(true);
     try {
       const res = await fetch('/api/auth/revoke-invite', {
         method: 'POST',
@@ -443,6 +448,9 @@ export default function UserManagementWorkspace({
       }
     } catch {
       // Ignore
+    } finally {
+      setRevokingInvite(false);
+      setPendingRevokeInviteId(null);
     }
   };
 
@@ -2296,6 +2304,18 @@ export default function UserManagementWorkspace({
           setIsAvatarCameraOpen(false);
           void handleAvatarFileSelected(captured.file);
         }}
+      />
+
+      <ConfirmActionModal
+        isOpen={Boolean(pendingRevokeInviteId)}
+        variant="danger"
+        title={tConfirm.revokeInviteTitle}
+        description={tConfirm.revokeInviteDesc}
+        confirmLabel={revokingInvite ? common.loading : tConfirm.revokeInviteBtn}
+        cancelLabel={common.cancel}
+        loading={revokingInvite}
+        onConfirm={handleExecuteRevokeInvite}
+        onCancel={() => setPendingRevokeInviteId(null)}
       />
     </div>
   );

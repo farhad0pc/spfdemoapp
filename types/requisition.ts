@@ -68,6 +68,8 @@ export interface InventoryCatalogItem {
   attributes?: Record<string, unknown> | null;
   // Milestone v2.9.0 Media Album pointer
   primary_image_url?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
 }
 
 export interface PortfolioProject {
@@ -156,6 +158,8 @@ export interface DepotStockBalance {
   quantity_reserved: number;
   min_stock_threshold: number;
   last_scanned_at?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
   catalog_item?: InventoryCatalogItem;
 }
 
