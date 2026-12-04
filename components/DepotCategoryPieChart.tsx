@@ -3,6 +3,7 @@
 import React, { useMemo, useState } from 'react';
 import { DepotStockBalance } from '@/types/requisition';
 import { DICTIONARY, formatNumber } from '@/lib/i18n';
+import { getCategoryDisplayLabel } from '@/lib/depotCategories';
 
 export type PieMetricMode = 'ON_HAND' | 'SKUS';
 
@@ -69,6 +70,7 @@ function describeDonutArc(
 
 interface CategoryDatum {
   category: string;
+  displayLabel: string;
   onHand: number;
   skuCount: number;
   color: string;
@@ -119,6 +121,10 @@ export default function DepotCategoryPieChart({
 
     const colored: CategoryDatum[] = sorted.map((item, idx) => ({
       ...item,
+      displayLabel:
+        item.category === t.pieUncategorized
+          ? t.pieUncategorized
+          : getCategoryDisplayLabel(item.category, lang) || item.category,
       color: getCategoryColor(idx),
     }));
 
@@ -259,11 +265,19 @@ export default function DepotCategoryPieChart({
                 <circle
                   cx={100}
                   cy={100}
-                  r={70}
+                  r={69}
                   fill="none"
                   stroke={slices[0].color}
-                  strokeWidth={28}
-                  className="cursor-pointer transition-opacity duration-150"
+                  strokeWidth={30}
+                  style={{
+                    transform:
+                      hoveredCategory === slices[0].category ||
+                      selectedCategory === slices[0].category
+                        ? 'scale(1.04)'
+                        : 'scale(1)',
+                    transformOrigin: '100px 100px',
+                  }}
+                  className="cursor-pointer transition-all duration-150 ease-out"
                   onMouseEnter={() => setHoveredCategory(slices[0].category)}
                   onMouseLeave={() => setHoveredCategory(null)}
                   onClick={() => handleSliceClick(slices[0].category)}
@@ -276,13 +290,11 @@ export default function DepotCategoryPieChart({
                     (selectedCategory !== 'ALL' && !isSelected) ||
                     (hoveredCategory !== null && !isHovered && !isSelected);
 
-                  const outerR = isHovered || isSelected ? 89 : 84;
-                  const innerR = 54;
                   const pathD = describeDonutArc(
                     100,
                     100,
-                    outerR,
-                    innerR,
+                    84,
+                    54,
                     slice.startAngle,
                     slice.endAngle
                   );
@@ -294,7 +306,12 @@ export default function DepotCategoryPieChart({
                       fill={slice.color}
                       stroke="currentColor"
                       strokeWidth={1.5}
-                      className={`text-white dark:text-[#0f172a] cursor-pointer transition-all duration-150 ${
+                      style={{
+                        transform:
+                          isHovered || isSelected ? 'scale(1.045)' : 'scale(1)',
+                        transformOrigin: '100px 100px',
+                      }}
+                      className={`text-white dark:text-[#0f172a] cursor-pointer transition-all duration-150 ease-out ${
                         isDimmed ? 'opacity-40' : 'opacity-100'
                       }`}
                       onMouseEnter={() => setHoveredCategory(slice.category)}
@@ -307,14 +324,14 @@ export default function DepotCategoryPieChart({
             </svg>
 
             {/* Center Donut Readout */}
-            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-6">
+            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-6 transition-opacity duration-150 ease-out">
               {activeSlice ? (
                 <>
                   <span className="text-base font-bold text-slate-900 dark:text-white leading-none">
                     {activeSlice.pct.toFixed(1)}%
                   </span>
                   <span className="text-[10px] font-light text-slate-500 dark:text-slate-400 truncate max-w-[92px] mt-1">
-                    {activeSlice.category}
+                    {activeSlice.displayLabel}
                   </span>
                   <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400 mt-0.5">
                     {formatNumber(activeSlice.value, lang)}
@@ -339,26 +356,40 @@ export default function DepotCategoryPieChart({
             </div>
           </div>
 
-          {/* Hover Tooltip / Interactive Category Legend */}
+          {/* Fixed-Height Reserved Readout Slot + Interactive Category Legend (Zero Layout Shift) */}
           <div className="w-full flex-1 min-w-0 flex flex-col gap-1.5">
-            {activeSlice && (
-              <div className="px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-[11px]">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span
-                    className="w-2.5 h-2.5 rounded-full shrink-0"
-                    style={{ backgroundColor: activeSlice.color }}
-                  />
-                  <span className="font-bold text-slate-900 dark:text-white truncate">
-                    {activeSlice.category}
+            <div className="h-9 px-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-[11px] shrink-0 overflow-hidden transition-all duration-150 ease-out">
+              {activeSlice ? (
+                <>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0 transition-colors duration-150"
+                      style={{ backgroundColor: activeSlice.color }}
+                    />
+                    <span className="font-bold text-slate-900 dark:text-white truncate">
+                      {activeSlice.displayLabel}
+                    </span>
+                  </div>
+                  <span className="font-light text-slate-600 dark:text-slate-300 shrink-0 tabular-nums">
+                    {formatNumber(activeSlice.onHand, lang)}{' '}
+                    {lang === 'tr' ? 'adet' : 'units'} · {activeSlice.skuCount}{' '}
+                    SKU
                   </span>
-                </div>
-                <span className="font-light text-slate-600 dark:text-slate-300 shrink-0">
-                  {formatNumber(activeSlice.onHand, lang)}{' '}
-                  {lang === 'tr' ? 'adet' : 'units'} · {activeSlice.skuCount}{' '}
-                  SKU
-                </span>
-              </div>
-            )}
+                </>
+              ) : (
+                <>
+                  <span className="font-bold text-slate-500 dark:text-slate-400 truncate uppercase text-[10px] tracking-wider">
+                    {activeMetric === 'ON_HAND'
+                      ? t.pieMetricOnHand
+                      : t.pieMetricSkus}
+                  </span>
+                  <span className="font-light text-slate-400 dark:text-slate-500 shrink-0 tabular-nums text-[10px]">
+                    {formatNumber(totalValue, lang)} · {slices.length}{' '}
+                    {lang === 'tr' ? 'Kategori' : 'Categories'}
+                  </span>
+                </>
+              )}
+            </div>
 
             <div className="max-h-[138px] overflow-y-auto pr-1 space-y-1">
               {slices.map((slice) => {
@@ -371,7 +402,7 @@ export default function DepotCategoryPieChart({
                     onMouseEnter={() => setHoveredCategory(slice.category)}
                     onMouseLeave={() => setHoveredCategory(null)}
                     onClick={() => handleSliceClick(slice.category)}
-                    className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-lg text-[11px] transition-colors cursor-pointer text-left ${
+                    className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-lg text-[11px] transition-colors duration-150 cursor-pointer text-left ${
                       isSelected
                         ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 font-bold'
                         : isHovered
@@ -385,10 +416,10 @@ export default function DepotCategoryPieChart({
                         style={{ backgroundColor: slice.color }}
                       />
                       <span className="truncate font-bold">
-                        {slice.category}
+                        {slice.displayLabel}
                       </span>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0 font-light text-[10px] text-slate-500 dark:text-slate-400">
+                    <div className="flex items-center gap-1.5 shrink-0 font-light text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
                       <span>{formatNumber(slice.value, lang)}</span>
                       <span className="text-slate-400 dark:text-slate-500">
                         ({slice.pct.toFixed(0)}%)

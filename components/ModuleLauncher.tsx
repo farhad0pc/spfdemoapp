@@ -4,10 +4,13 @@
 
 import React from 'react';
 import { DICTIONARY, Language } from '@/lib/i18n';
+import { RoleTier } from '@/types/requisition';
+import { hasModuleAccess } from '@/lib/rbac';
 import {
   ActiveModuleKey,
   LauncherModuleKey,
   ModuleDefinition,
+  ModuleId,
   getLauncherModules,
   isActiveModuleKey,
 } from '@/lib/moduleRegistry';
@@ -137,11 +140,22 @@ export function renderLauncherModuleIcon(key: LauncherModuleKey) {
 interface ModuleLauncherProps {
   lang: Language;
   onSelectModule: (moduleKey: ActiveModuleKey) => void;
+  currentRole?: RoleTier;
+  promptOverride?: string;
+  unauthorizedWarning?: {
+    moduleKey: ModuleId;
+    requiredTierLabel: string;
+  } | null;
+  onDismissWarning?: () => void;
 }
 
 export default function ModuleLauncher({
   lang,
   onSelectModule,
+  currentRole,
+  promptOverride,
+  unauthorizedWarning = null,
+  onDismissWarning,
 }: ModuleLauncherProps) {
   const tl = DICTIONARY[lang].launcher;
   const launcherModules = getLauncherModules();
@@ -172,9 +186,50 @@ export default function ModuleLauncher({
           {tl.subtitle}
         </p>
         <p className="mt-1.5 text-xs font-light text-slate-500 dark:text-slate-400">
-          {tl.selectModulePrompt}
+          {promptOverride || tl.selectModulePrompt}
         </p>
       </div>
+
+      {unauthorizedWarning && (
+        <div
+          role="alert"
+          className="w-full max-w-3xl mb-6 px-4 py-3 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200 flex items-start justify-between gap-3 shadow-sm animate-fade-in"
+        >
+          <div className="flex items-start gap-2.5 min-w-0">
+            <svg
+              className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5"
+              fill="none"
+              stroke="currentColor"
+              viewBox="0 0 24 24"
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth="2"
+                d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"
+              />
+            </svg>
+            <div className="text-xs space-y-0.5 min-w-0">
+              <div className="font-bold uppercase tracking-wide">
+                {tl.unauthorizedTileTitle} — {tl.modules[unauthorizedWarning.moduleKey]}
+              </div>
+              <p className="font-light text-rose-700 dark:text-rose-300">
+                {tl.unauthorizedTileBody} ({unauthorizedWarning.requiredTierLabel})
+              </p>
+            </div>
+          </div>
+          {onDismissWarning && (
+            <button
+              type="button"
+              onClick={onDismissWarning}
+              aria-label={tl.dismissWarning}
+              className="w-8 h-8 rounded-lg flex items-center justify-center text-rose-600 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/60 transition-colors cursor-pointer shrink-0"
+            >
+              ✕
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Prioritized 6-Tile 3x2 Responsive Grid (Milestone v2.9.6 & v2.9.8):
           Row 1 (ACTIVE, clickable): Purchasing & Orders | Depot & Stock Management | User Management & RBAC
@@ -185,6 +240,8 @@ export default function ModuleLauncher({
         {launcherModules.map((mod) => {
           const title = tl.modules[mod.id];
           const isActive = mod.status === 'ACTIVE';
+          const isAuthorized =
+            !currentRole || hasModuleAccess(currentRole, mod.id);
 
           if (isActive) {
             return (
@@ -192,8 +249,17 @@ export default function ModuleLauncher({
                 key={mod.id}
                 type="button"
                 onClick={() => onSelectModule(mod.id as ActiveModuleKey)}
-                className={`group relative w-[200px] h-[200px] md:w-full md:h-auto md:aspect-square md:max-w-[230px] md:mx-auto rounded-2xl bg-white dark:bg-[#0f172a] border-2 border-slate-200 dark:border-slate-800 p-5 flex flex-col items-center justify-center text-center shadow-md hover:shadow-xl hover:-translate-y-1 transition-all duration-200 cursor-pointer ${mod.accentClass}`}
+                className={`group relative w-[200px] h-[200px] md:w-full md:h-auto md:aspect-square md:max-w-[230px] md:mx-auto rounded-2xl bg-white dark:bg-[#0f172a] border-2 p-5 flex flex-col items-center justify-center text-center shadow-md transition-all duration-200 cursor-pointer ${
+                  isAuthorized
+                    ? `border-slate-200 dark:border-slate-800 hover:shadow-xl hover:-translate-y-1 ${mod.accentClass}`
+                    : 'border-slate-200/80 dark:border-slate-800/80 opacity-65 hover:border-rose-400 dark:hover:border-rose-500'
+                }`}
               >
+                {!isAuthorized && (
+                  <span className="absolute top-3 right-3 px-2 py-0.5 rounded-full text-[9px] font-bold tracking-wider uppercase bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                    {tl.restrictedBadge}
+                  </span>
+                )}
                 <div
                   className={`w-14 h-14 rounded-2xl border flex items-center justify-center mb-4 transition-transform duration-200 group-hover:scale-110 ${mod.iconBgClass}`}
                 >

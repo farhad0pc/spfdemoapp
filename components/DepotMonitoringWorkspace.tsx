@@ -12,6 +12,7 @@ import { canConfirmDepotHandover } from '@/lib/rbac';
 import { DICTIONARY } from '@/lib/i18n';
 import { exportDepotTransactionsCsv } from '@/lib/csvExport';
 import { hasMovementDocAlert } from '@/components/DepoManagementWorkspace';
+import { compressImageToWebP } from '@/lib/imageCompression';
 
 const TIER_0_TO_2_FINANCIAL_ROLES: RoleTier[] = [
   'SYSTEM_ADMIN',
@@ -27,7 +28,34 @@ type LogTypeFilter =
   | 'ALL'
   | 'INBOUND_RECEIPT'
   | 'OUTBOUND_HANDOVER'
-  | 'CATALOG_MODIFICATION';
+  | 'OPENING_STOCK'
+  | 'CATALOG_CREATED'
+  | 'CATALOG_UPDATED';
+
+type DocStatusFilter = 'ALL' | 'COMPLETE' | 'DOCS_PENDING';
+
+type DatePreset =
+  | 'ALL'
+  | 'TODAY'
+  | 'LAST_7_DAYS'
+  | 'LAST_30_DAYS'
+  | 'THIS_MONTH'
+  | 'CUSTOM';
+
+function formatLocalDateIso(d: Date): string {
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function isCatalogAuditType(movementType: string): boolean {
+  return (
+    movementType === 'CATALOG_MODIFICATION' ||
+    movementType === 'CATALOG_CREATED' ||
+    movementType === 'CATALOG_UPDATED'
+  );
+}
 
 function formatChangedFieldsBadgeList(
   changedFields: Record<string, unknown> | null | undefined
@@ -62,10 +90,19 @@ function formatChangedFieldsBadgeList(
   return { action, items: [] };
 }
 
+export interface FocusedMonitoringItem {
+  item_id: string;
+  legacy_code?: string | null;
+  item_name_tr: string;
+  item_name_en?: string | null;
+}
+
 interface DepotMonitoringWorkspaceProps {
   currentRole: RoleTier;
   lang: 'tr' | 'en';
   portfolioProjects?: PortfolioProject[];
+  focusedItem?: FocusedMonitoringItem | null;
+  onClearFocusedItem?: () => void;
   onBackToInventory?: () => void;
 }
 
@@ -73,6 +110,8 @@ export default function DepotMonitoringWorkspace({
   currentRole,
   lang,
   portfolioProjects = [],
+  focusedItem = null,
+  onClearFocusedItem,
   onBackToInventory,
 }: DepotMonitoringWorkspaceProps) {
   const tm = DICTIONARY[lang].monitoring;
@@ -87,14 +126,15 @@ export default function DepotMonitoringWorkspace({
   const [transactions, setTransactions] = useState<DepotTransaction[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
 
-  // Filter State
+  // Filter & Report Builder State
   const [logTypeFilter, setLogTypeFilter] = useState<LogTypeFilter>('ALL');
   const [filterProject, setFilterProject] = useState<string>('ALL');
   const [filterDepot, setFilterDepot] = useState<string>('ALL');
   const [filterCategory, setFilterCategory] = useState<string>('ALL');
+  const [datePreset, setDatePreset] = useState<DatePreset>('ALL');
   const [dateFrom, setDateFrom] = useState<string>('');
   const [dateTo, setDateTo] = useState<string>('');
-  const [missingDocsOnly, setMissingDocsOnly] = useState<boolean>(false);
+  const [docStatusFilter, setDocStatusFilter] = useState<DocStatusFilter>('ALL');
   const [filterText, setFilterText] = useState<string>('');
   const [isFilterPopoverOpen, setIsFilterPopoverOpen] =
     useState<boolean>(false);
@@ -106,6 +146,10 @@ export default function DepotMonitoringWorkspace({
   const [docDrawerIrsaliye, setDocDrawerIrsaliye] = useState<string>('');
   const [docDrawerInvoice, setDocDrawerInvoice] = useState<string>('');
   const [docDrawerSupplier, setDocDrawerSupplier] = useState<string>('');
+  const [docDrawerReceiptFile, setDocDrawerReceiptFile] = useState<File | null>(
+    null
+  );
+  const [docDrawerSaving, setDocDrawerSaving] = useState<boolean>(false);
 
   const fetchMonitoringData = useCallback(async () => {
     try {
@@ -222,6 +266,44 @@ export default function DepotMonitoringWorkspace({
     return val.toLocaleLowerCase('tr-TR').trim();
   }, []);
 
+  const handleDatePresetChange = (preset: DatePreset) => {
+    setDatePreset(preset);
+    if (preset === 'ALL') {
+      setDateFrom('');
+      setDateTo('');
+      return;
+    }
+    if (preset === 'CUSTOM') {
+      return;
+    }
+    const now = new Date();
+    const todayStr = formatLocalDateIso(now);
+    if (preset === 'TODAY') {
+      setDateFrom(todayStr);
+      setDateTo(todayStr);
+      return;
+    }
+    if (preset === 'LAST_7_DAYS') {
+      const start = new Date(now);
+      start.setDate(now.getDate() - 6);
+      setDateFrom(formatLocalDateIso(start));
+      setDateTo(todayStr);
+      return;
+    }
+    if (preset === 'LAST_30_DAYS') {
+      const start = new Date(now);
+      start.setDate(now.getDate() - 29);
+      setDateFrom(formatLocalDateIso(start));
+      setDateTo(todayStr);
+      return;
+    }
+    if (preset === 'THIS_MONTH') {
+      const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+      setDateFrom(formatLocalDateIso(monthStart));
+      setDateTo(todayStr);
+    }
+  };
+
   const filteredTransactions = useMemo(() => {
     const query = normalizeText(filterText);
     const allowedDepotIdsForProject =
@@ -237,8 +319,20 @@ export default function DepotMonitoringWorkspace({
     const toMs = dateTo ? Date.parse(`${dateTo}T23:59:59.999`) : null;
 
     return transactions.filter((tx) => {
-      if (logTypeFilter !== 'ALL' && tx.movement_type !== logTypeFilter) {
+      if (focusedItem && tx.catalog_item_id !== focusedItem.item_id) {
         return false;
+      }
+      if (logTypeFilter !== 'ALL') {
+        if (logTypeFilter === 'CATALOG_UPDATED') {
+          if (
+            tx.movement_type !== 'CATALOG_UPDATED' &&
+            tx.movement_type !== 'CATALOG_MODIFICATION'
+          ) {
+            return false;
+          }
+        } else if (tx.movement_type !== logTypeFilter) {
+          return false;
+        }
       }
       if (
         allowedDepotIdsForProject &&
@@ -255,7 +349,10 @@ export default function DepotMonitoringWorkspace({
       ) {
         return false;
       }
-      if (missingDocsOnly && !hasMovementDocAlert(tx)) {
+      if (docStatusFilter === 'DOCS_PENDING' && !hasMovementDocAlert(tx)) {
+        return false;
+      }
+      if (docStatusFilter === 'COMPLETE' && hasMovementDocAlert(tx)) {
         return false;
       }
 
@@ -296,13 +393,14 @@ export default function DepotMonitoringWorkspace({
     });
   }, [
     transactions,
+    focusedItem,
     logTypeFilter,
     filterProject,
     filterDepot,
     filterCategory,
     dateFrom,
     dateTo,
-    missingDocsOnly,
+    docStatusFilter,
     filterText,
     depotLocations,
     normalizeText,
@@ -317,7 +415,7 @@ export default function DepotMonitoringWorkspace({
     transactions.forEach((tx) => {
       if (tx.movement_type === 'INBOUND_RECEIPT') inbound++;
       else if (tx.movement_type === 'OUTBOUND_HANDOVER') outbound++;
-      else if (tx.movement_type === 'CATALOG_MODIFICATION') modifications++;
+      else if (isCatalogAuditType(tx.movement_type)) modifications++;
       if (hasMovementDocAlert(tx)) missingDocs++;
     });
 
@@ -338,7 +436,7 @@ export default function DepotMonitoringWorkspace({
     if (filterCategory !== 'ALL') count++;
     if (dateFrom) count++;
     if (dateTo) count++;
-    if (missingDocsOnly) count++;
+    if (docStatusFilter !== 'ALL') count++;
     return count;
   }, [
     logTypeFilter,
@@ -347,7 +445,7 @@ export default function DepotMonitoringWorkspace({
     filterCategory,
     dateFrom,
     dateTo,
-    missingDocsOnly,
+    docStatusFilter,
   ]);
 
   const handleResetFilters = () => {
@@ -355,24 +453,26 @@ export default function DepotMonitoringWorkspace({
     setFilterProject('ALL');
     setFilterDepot('ALL');
     setFilterCategory('ALL');
+    setDatePreset('ALL');
     setDateFrom('');
     setDateTo('');
-    setMissingDocsOnly(false);
+    setDocStatusFilter('ALL');
     setFilterText('');
   };
 
   const handleExportCsv = () => {
     if (filteredTransactions.length === 0) return;
-    const scopeSlug =
-      logTypeFilter !== 'ALL'
-        ? logTypeFilter
-        : filterProject !== 'ALL'
-        ? filterProject
-        : filterDepot !== 'ALL'
-        ? filterDepot
-        : filterCategory !== 'ALL'
-        ? filterCategory
-        : 'all';
+    const scopeSlug = focusedItem
+      ? focusedItem.legacy_code || focusedItem.item_id
+      : logTypeFilter !== 'ALL'
+      ? logTypeFilter
+      : filterProject !== 'ALL'
+      ? filterProject
+      : filterDepot !== 'ALL'
+      ? filterDepot
+      : filterCategory !== 'ALL'
+      ? filterCategory
+      : 'all';
 
     exportDepotTransactionsCsv(filteredTransactions, {
       lang,
@@ -413,33 +513,80 @@ export default function DepotMonitoringWorkspace({
     setDocDrawerIrsaliye(tx.irsaliye_number || '');
     setDocDrawerInvoice(tx.invoice_number || '');
     setDocDrawerSupplier(tx.supplier_name || '');
+    setDocDrawerReceiptFile(null);
     setIsDocDrawerOpen(true);
   };
 
   const handleSaveMissingDocs = async () => {
     if (!selectedTxForDocs || !canViewFinancials) return;
+    setDocDrawerSaving(true);
     const cleanIrsaliye = docDrawerIrsaliye.trim();
     const cleanInvoice = docDrawerInvoice.trim();
     const cleanSupplier = docDrawerSupplier.trim();
-    const isNowMissing = !cleanIrsaliye || !cleanInvoice;
-
-    setTransactions((prev) =>
-      prev.map((tx) =>
-        tx.transaction_id === selectedTxForDocs.transaction_id
-          ? {
-              ...tx,
-              irsaliye_number: cleanIrsaliye || null,
-              invoice_number: cleanInvoice || null,
-              supplier_name: cleanSupplier || null,
-              has_missing_docs: isNowMissing,
-            }
-          : tx
-      )
-    );
-
-    setIsDocDrawerOpen(false);
+    let uploadedReceiptUrl = selectedTxForDocs.receipt_document_url || null;
 
     try {
+      if (docDrawerReceiptFile) {
+        let uploadBlob: Blob = docDrawerReceiptFile;
+        if (docDrawerReceiptFile.type.startsWith('image/')) {
+          const compressed = await compressImageToWebP(
+            docDrawerReceiptFile,
+            1280,
+            0.8
+          );
+          uploadBlob = compressed.file;
+        }
+        const form = new FormData();
+        form.append('purpose', 'OPENING_STOCK_RECEIPT');
+        form.append('catalog_item_id', selectedTxForDocs.catalog_item_id);
+        form.append('transaction_id', selectedTxForDocs.transaction_id);
+        form.append('actor_role', currentRole);
+        form.append(
+          'file',
+          uploadBlob,
+          docDrawerReceiptFile.name || 'opening-stock-receipt'
+        );
+
+        const uploadRes = await fetch('/api/depot/media', {
+          method: 'POST',
+          body: form,
+        });
+        if (uploadRes.ok) {
+          const uploadJson = (await uploadRes.json()) as {
+            receipt_document_url?: string | null;
+          };
+          if (uploadJson.receipt_document_url) {
+            uploadedReceiptUrl = uploadJson.receipt_document_url;
+          }
+        }
+      }
+
+      const isOpening = selectedTxForDocs.movement_type === 'OPENING_STOCK';
+      const isNowMissing = isOpening
+        ? !uploadedReceiptUrl && !cleanIrsaliye
+        : !cleanIrsaliye || !cleanInvoice;
+      const confirmedNow = isOpening
+        ? Boolean(uploadedReceiptUrl || cleanIrsaliye)
+        : selectedTxForDocs.delivery_confirmed;
+
+      setTransactions((prev) =>
+        prev.map((tx) =>
+          tx.transaction_id === selectedTxForDocs.transaction_id
+            ? {
+                ...tx,
+                irsaliye_number: cleanIrsaliye || null,
+                invoice_number: cleanInvoice || null,
+                supplier_name: cleanSupplier || null,
+                receipt_document_url: uploadedReceiptUrl,
+                delivery_confirmed: confirmedNow,
+                has_missing_docs: isNowMissing,
+              }
+            : tx
+        )
+      );
+
+      setIsDocDrawerOpen(false);
+
       // Never pass `has_missing_docs` in UPDATE payloads (PostgreSQL GENERATED ALWAYS column)
       await supabase
         .from('depot_transactions')
@@ -447,18 +594,38 @@ export default function DepotMonitoringWorkspace({
           irsaliye_number: cleanIrsaliye || null,
           invoice_number: cleanInvoice || null,
           supplier_name: cleanSupplier || null,
+          ...(isOpening ? { delivery_confirmed: confirmedNow } : {}),
         })
         .eq('transaction_id', selectedTxForDocs.transaction_id);
     } catch (err) {
       console.error('[MONITORING UPDATE DOCS ERROR]', err);
+    } finally {
+      setDocDrawerSaving(false);
     }
   };
 
   const renderMovementBadge = (tx: DepotTransaction) => {
-    if (tx.movement_type === 'CATALOG_MODIFICATION') {
+    if (tx.movement_type === 'CATALOG_CREATED') {
+      return (
+        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/60">
+          {td.catalogCreatedType}
+        </span>
+      );
+    }
+    if (
+      tx.movement_type === 'CATALOG_UPDATED' ||
+      tx.movement_type === 'CATALOG_MODIFICATION'
+    ) {
       return (
         <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300 border border-violet-200 dark:border-violet-800/60">
-          {td.modificationType}
+          {td.catalogUpdatedType}
+        </span>
+      );
+    }
+    if (tx.movement_type === 'OPENING_STOCK') {
+      return (
+        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-cyan-100 text-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-800/60">
+          {td.openingStockType}
         </span>
       );
     }
@@ -553,9 +720,13 @@ export default function DepotMonitoringWorkspace({
             </div>
             <button
               type="button"
-              onClick={() => setMissingDocsOnly((prev) => !prev)}
+              onClick={() =>
+                setDocStatusFilter((prev) =>
+                  prev === 'DOCS_PENDING' ? 'ALL' : 'DOCS_PENDING'
+                )
+              }
               className={`col-span-2 sm:col-span-1 text-left px-3 py-2 rounded-xl border transition-colors cursor-pointer ${
-                missingDocsOnly
+                docStatusFilter === 'DOCS_PENDING'
                   ? 'bg-red-100/80 dark:bg-red-950/50 border-red-400 dark:border-red-700 ring-1 ring-red-400/50'
                   : 'bg-red-50/75 dark:bg-red-950/25 border-red-200/80 dark:border-red-900/50 hover:border-red-300'
               }`}
@@ -576,25 +747,67 @@ export default function DepotMonitoringWorkspace({
         </div>
       </div>
 
+      {/* Track 2: Focused Item Context Bar (SKU • Name + Return to Inventory & Stock + Clear Filter) */}
+      {focusedItem && (
+        <div className="px-4 py-2.5 rounded-2xl bg-blue-50/90 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/70 flex flex-wrap items-center justify-between gap-3 shadow-2xs animate-fade-in">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-blue-600 text-white shrink-0">
+              {tm.focusedItemBadge}
+            </span>
+            <span className="font-mono text-xs font-bold text-blue-800 dark:text-blue-300 shrink-0">
+              {focusedItem.legacy_code || focusedItem.item_id}
+            </span>
+            <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+              •{' '}
+              {lang === 'tr'
+                ? focusedItem.item_name_tr
+                : focusedItem.item_name_en || focusedItem.item_name_tr}
+            </span>
+          </div>
+          <div className="flex items-center flex-wrap gap-2 shrink-0">
+            {onBackToInventory && (
+              <button
+                type="button"
+                onClick={onBackToInventory}
+                className="h-9 px-3 rounded-xl bg-white dark:bg-slate-900 border border-blue-300 dark:border-blue-700 text-xs font-bold text-blue-700 dark:text-blue-300 hover:bg-blue-100/70 dark:hover:bg-blue-900/40 transition-colors cursor-pointer"
+              >
+                {tm.btnReturnToInventoryList}
+              </button>
+            )}
+            {onClearFocusedItem && (
+              <button
+                type="button"
+                onClick={onClearFocusedItem}
+                className="h-9 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+              >
+                {tm.btnClearItemFilter}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Unified Movements & Modifications Ledger Container */}
       <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 shadow-xs space-y-4">
-        {/* Top Toolbar: Log Type Quick Pills + Export CSV + Unified Filters Popover */}
+        {/* Top Toolbar: Event Type Quick Pills + Export CSV + Unified Filters Popover */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
           {/* Quick Log Type Selector Pills */}
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
                 { key: 'ALL', label: tm.logTypeAll },
                 { key: 'INBOUND_RECEIPT', label: tm.logTypeInbound },
                 { key: 'OUTBOUND_HANDOVER', label: tm.logTypeOutbound },
-                { key: 'CATALOG_MODIFICATION', label: tm.logTypeMod },
+                { key: 'OPENING_STOCK', label: tm.logTypeOpeningStock },
+                { key: 'CATALOG_CREATED', label: tm.logTypeCatalogCreated },
+                { key: 'CATALOG_UPDATED', label: tm.logTypeCatalogUpdated },
               ] as { key: LogTypeFilter; label: string }[]
             ).map((opt) => (
               <button
                 key={opt.key}
                 type="button"
                 onClick={() => setLogTypeFilter(opt.key)}
-                className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                   logTypeFilter === opt.key
                     ? 'bg-blue-600 text-white shadow-xs'
                     : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -714,8 +927,14 @@ export default function DepotMonitoringWorkspace({
                         <option value="OUTBOUND_HANDOVER">
                           {tm.logTypeOutbound}
                         </option>
-                        <option value="CATALOG_MODIFICATION">
-                          {tm.logTypeMod}
+                        <option value="OPENING_STOCK">
+                          {tm.logTypeOpeningStock}
+                        </option>
+                        <option value="CATALOG_CREATED">
+                          {tm.logTypeCatalogCreated}
+                        </option>
+                        <option value="CATALOG_UPDATED">
+                          {tm.logTypeCatalogUpdated}
                         </option>
                       </select>
                     </div>
@@ -786,7 +1005,10 @@ export default function DepotMonitoringWorkspace({
                         <input
                           type="date"
                           value={dateFrom}
-                          onChange={(e) => setDateFrom(e.target.value)}
+                          onChange={(e) => {
+                            setDatePreset('CUSTOM');
+                            setDateFrom(e.target.value);
+                          }}
                           className={CONTROL_CLASS}
                         />
                       </div>
@@ -797,25 +1019,33 @@ export default function DepotMonitoringWorkspace({
                         <input
                           type="date"
                           value={dateTo}
-                          onChange={(e) => setDateTo(e.target.value)}
+                          onChange={(e) => {
+                            setDatePreset('CUSTOM');
+                            setDateTo(e.target.value);
+                          }}
                           className={CONTROL_CLASS}
                         />
                       </div>
                     </div>
 
-                    {/* Missing Docs Only Toggle */}
-                    <div className="pt-1">
-                      <label className="min-h-[44px] h-11 sm:h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 flex items-center space-x-2.5 cursor-pointer hover:border-red-400 transition-colors">
-                        <input
-                          type="checkbox"
-                          checked={missingDocsOnly}
-                          onChange={(e) => setMissingDocsOnly(e.target.checked)}
-                          className="rounded border-slate-300 dark:border-slate-700 text-red-600 focus:ring-red-500"
-                        />
-                        <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
-                          {td.filterIncompleteOnly}
-                        </span>
+                    {/* Document Status */}
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                        {tm.filterDocStatus}
                       </label>
+                      <select
+                        value={docStatusFilter}
+                        onChange={(e) =>
+                          setDocStatusFilter(e.target.value as DocStatusFilter)
+                        }
+                        className={`${CONTROL_CLASS} cursor-pointer`}
+                      >
+                        <option value="ALL">{tm.docStatusAll}</option>
+                        <option value="COMPLETE">{tm.docStatusComplete}</option>
+                        <option value="DOCS_PENDING">
+                          {tm.docStatusPending}
+                        </option>
+                      </select>
                     </div>
 
                     <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex justify-end">
@@ -832,6 +1062,155 @@ export default function DepotMonitoringWorkspace({
               )}
             </div>
           </div>
+        </div>
+
+        {/* Track 4: Compact Inline CSV Report Builder Filter Bar */}
+        <div className="p-3 rounded-xl bg-slate-50/80 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              {tm.reportBuilderTitle}
+            </span>
+            {activeFilterCount > 0 && (
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                className="text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+              >
+                {td.resetFilters}
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+            {/* 1. Date Range Preset */}
+            <div>
+              <label className="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                {tm.reportDateRange}
+              </label>
+              <select
+                value={datePreset}
+                onChange={(e) =>
+                  handleDatePresetChange(e.target.value as DatePreset)
+                }
+                className={`${CONTROL_CLASS} cursor-pointer`}
+              >
+                <option value="ALL">{tm.presetAllDates}</option>
+                <option value="TODAY">{tm.presetToday}</option>
+                <option value="LAST_7_DAYS">{tm.presetLast7Days}</option>
+                <option value="LAST_30_DAYS">{tm.presetLast30Days}</option>
+                <option value="THIS_MONTH">{tm.presetThisMonth}</option>
+                <option value="CUSTOM">{tm.presetCustom}</option>
+              </select>
+            </div>
+
+            {/* 2. Location / Depot */}
+            <div>
+              <label className="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                {td.filterDepot}
+              </label>
+              <select
+                value={filterDepot}
+                onChange={(e) => setFilterDepot(e.target.value)}
+                className={`${CONTROL_CLASS} cursor-pointer`}
+              >
+                <option value="ALL">{td.allDepots}</option>
+                {depotLocations.map((d) => (
+                  <option key={d.depot_id} value={d.depot_id}>
+                    {d.depot_name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* 3. Project */}
+            <div>
+              <label className="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                {td.filterProject}
+              </label>
+              <select
+                value={filterProject}
+                onChange={(e) => setFilterProject(e.target.value)}
+                className={`${CONTROL_CLASS} cursor-pointer`}
+              >
+                <option value="ALL">{td.allProjects}</option>
+                {portfolioProjects.map((p) => (
+                  <option key={p.project_id} value={p.project_id}>
+                    {p.project_name} ({p.project_id})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* 4. Event Type */}
+            <div>
+              <label className="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                {tm.filterLogType}
+              </label>
+              <select
+                value={logTypeFilter}
+                onChange={(e) =>
+                  setLogTypeFilter(e.target.value as LogTypeFilter)
+                }
+                className={`${CONTROL_CLASS} cursor-pointer`}
+              >
+                <option value="ALL">{tm.logTypeAll}</option>
+                <option value="INBOUND_RECEIPT">{tm.logTypeInbound}</option>
+                <option value="OUTBOUND_HANDOVER">{tm.logTypeOutbound}</option>
+                <option value="OPENING_STOCK">{tm.logTypeOpeningStock}</option>
+                <option value="CATALOG_CREATED">
+                  {tm.logTypeCatalogCreated}
+                </option>
+                <option value="CATALOG_UPDATED">
+                  {tm.logTypeCatalogUpdated}
+                </option>
+              </select>
+            </div>
+
+            {/* 5. Document Status */}
+            <div>
+              <label className="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                {tm.filterDocStatus}
+              </label>
+              <select
+                value={docStatusFilter}
+                onChange={(e) =>
+                  setDocStatusFilter(e.target.value as DocStatusFilter)
+                }
+                className={`${CONTROL_CLASS} cursor-pointer`}
+              >
+                <option value="ALL">{tm.docStatusAll}</option>
+                <option value="COMPLETE">{tm.docStatusComplete}</option>
+                <option value="DOCS_PENDING">{tm.docStatusPending}</option>
+              </select>
+            </div>
+          </div>
+
+          {datePreset === 'CUSTOM' && (
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <div>
+                <label className="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                  {tm.filterDateFrom}
+                </label>
+                <input
+                  type="date"
+                  value={dateFrom}
+                  onChange={(e) => setDateFrom(e.target.value)}
+                  className={CONTROL_CLASS}
+                />
+              </div>
+              <div>
+                <label className="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                  {tm.filterDateTo}
+                </label>
+                <input
+                  type="date"
+                  value={dateTo}
+                  onChange={(e) => setDateTo(e.target.value)}
+                  className={CONTROL_CLASS}
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Search Input */}
@@ -872,7 +1251,8 @@ export default function DepotMonitoringWorkspace({
             filteredTransactions.map((tx) => {
               const item = tx.catalog_item;
               const isOutbound = tx.movement_type === 'OUTBOUND_HANDOVER';
-              const isMod = tx.movement_type === 'CATALOG_MODIFICATION';
+              const isOpening = tx.movement_type === 'OPENING_STOCK';
+              const isMod = isCatalogAuditType(tx.movement_type);
               const modSummary = formatChangedFieldsBadgeList(
                 tx.changed_fields
               );
@@ -969,6 +1349,16 @@ export default function DepotMonitoringWorkspace({
                       {lang === 'tr' ? 'Evrak Tamamla' : 'Resolve Docs'}
                     </button>
                   )}
+                  {isOpening && tx.receipt_document_url && (
+                    <a
+                      href={tx.receipt_document_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="block w-full text-center min-h-[36px] px-3 py-1.5 text-[11px] font-bold text-cyan-700 dark:text-cyan-300 bg-cyan-50 dark:bg-cyan-950/50 border border-cyan-200 dark:border-cyan-800 rounded-xl"
+                    >
+                      {tm.viewOpeningReceipt}
+                    </a>
+                  )}
                 </div>
               );
             })
@@ -1013,7 +1403,8 @@ export default function DepotMonitoringWorkspace({
                 filteredTransactions.map((tx) => {
                   const item = tx.catalog_item;
                   const isOutbound = tx.movement_type === 'OUTBOUND_HANDOVER';
-                  const isMod = tx.movement_type === 'CATALOG_MODIFICATION';
+                  const isOpening = tx.movement_type === 'OPENING_STOCK';
+                  const isMod = isCatalogAuditType(tx.movement_type);
                   const modSummary = formatChangedFieldsBadgeList(
                     tx.changed_fields
                   );
@@ -1154,6 +1545,43 @@ export default function DepotMonitoringWorkspace({
                           <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-light bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400">
                             {lang === 'tr' ? 'Denetim Kaydı' : 'Audit Entry'}
                           </span>
+                        ) : isOpening ? (
+                          <div className="flex flex-col space-y-1">
+                            {tx.receipt_document_url ? (
+                              <a
+                                href={tx.receipt_document_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-[11px] font-bold text-cyan-700 dark:text-cyan-300 underline"
+                              >
+                                {tm.viewOpeningReceipt}
+                              </a>
+                            ) : tx.irsaliye_number ? (
+                              <div className="text-[11px]">
+                                <span className="text-[10px] text-slate-400 font-light mr-1">
+                                  {lang === 'tr' ? 'İrsaliye:' : 'Dispatch:'}
+                                </span>
+                                <span className="font-mono text-slate-800 dark:text-slate-200 font-light">
+                                  {tx.irsaliye_number}
+                                </span>
+                              </div>
+                            ) : (
+                              <span className="text-rose-500 text-[11px] font-bold">
+                                {td.docsPendingBadge}
+                              </span>
+                            )}
+                            {canViewFinancials && hasMovementDocAlert(tx) && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenDocDrawer(tx)}
+                                className="mt-1 min-h-[32px] px-2.5 py-1 text-[10px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 rounded-lg hover:bg-amber-100 transition-colors w-fit cursor-pointer"
+                              >
+                                {lang === 'tr'
+                                  ? 'Evrak Tamamla'
+                                  : 'Resolve Docs'}
+                              </button>
+                            )}
+                          </div>
                         ) : (
                           <div className="flex flex-col space-y-1">
                             <div className="text-[11px]">
@@ -1205,6 +1633,16 @@ export default function DepotMonitoringWorkspace({
                           <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300">
                             ✓ {lang === 'tr' ? 'KAYDEDİLDİ' : 'LOGGED'}
                           </span>
+                        ) : isOpening ? (
+                          hasMovementDocAlert(tx) ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                              ⏳ {td.docsPendingBadge}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-100 text-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-800">
+                              ✓ {td.docsOk}
+                            </span>
+                          )
                         ) : tx.delivery_confirmed ? (
                           <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-400">
                             ✓ {td.delivered}
@@ -1299,6 +1737,22 @@ export default function DepotMonitoringWorkspace({
                     className={CONTROL_CLASS}
                   />
                 </div>
+
+                {selectedTxForDocs.movement_type === 'OPENING_STOCK' && (
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 space-y-2">
+                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 uppercase">
+                      {tm.uploadOpeningReceiptLabel}
+                    </label>
+                    <input
+                      type="file"
+                      accept="image/*,application/pdf"
+                      onChange={(e) =>
+                        setDocDrawerReceiptFile(e.target.files?.[0] || null)
+                      }
+                      className="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-blue-50 file:text-blue-700 dark:file:bg-blue-950/60 dark:file:text-blue-300 cursor-pointer"
+                    />
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1313,9 +1767,10 @@ export default function DepotMonitoringWorkspace({
               <button
                 type="button"
                 onClick={handleSaveMissingDocs}
-                className="min-h-[44px] px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold cursor-pointer"
+                disabled={docDrawerSaving}
+                className="min-h-[44px] px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold cursor-pointer disabled:opacity-60"
               >
-                {td.btnSaveDocs}
+                {docDrawerSaving ? tc.saving : td.btnSaveDocs}
               </button>
             </div>
           </div>

@@ -1,4 +1,4 @@
-export type RoleTier = 
+export type RoleTier =
   | 'SYSTEM_ADMIN'
   | 'EXECUTIVE'
   | 'TECH_OFFICE_MANAGER'
@@ -11,12 +11,12 @@ export type RoleTier =
   | 'PURCHASING_JUNIOR'
   | 'DEPOT_JUNIOR_STAFF';
 
-export type TicketStatus = 
-  | 'DRAFTING' 
-  | 'TECH_REVIEW' 
-  | 'PURCHASING_SOURCING' 
-  | 'EXECUTIVE_RATIFICATION' 
-  | 'APPROVED' 
+export type TicketStatus =
+  | 'DRAFTING'
+  | 'TECH_REVIEW'
+  | 'PURCHASING_SOURCING'
+  | 'EXECUTIVE_RATIFICATION'
+  | 'APPROVED'
   | 'REJECTED';
 
 export type PackagingUnitType = 'SINGLE_ITEM' | 'ATOMIC_SET';
@@ -168,7 +168,10 @@ export type DepotMovementType =
   | 'OUTBOUND_HANDOVER'
   | 'STOCK_ADJUSTMENT'
   | 'AFTERSALES_RETURN'
-  | 'CATALOG_MODIFICATION';
+  | 'CATALOG_MODIFICATION'
+  | 'OPENING_STOCK'
+  | 'CATALOG_CREATED'
+  | 'CATALOG_UPDATED';
 
 export interface DepotTransaction {
   transaction_id: string;
@@ -184,6 +187,7 @@ export interface DepotTransaction {
   irsaliye_doc_url?: string | null;
   invoice_number?: string | null;
   invoice_doc_url?: string | null;
+  receipt_document_url?: string | null;
   supplier_name?: string | null;
   unit_cost_eur: number;
   final_valued_cost_eur: number; // unit_cost_eur * (1 + commercial_markup_pct / 100)
@@ -198,11 +202,11 @@ export interface DepotTransaction {
   catalog_item?: InventoryCatalogItem;
 }
 
-export type AssetCustodyStatus = 
-  | 'IN_DEPOT' 
-  | 'HANDED_OVER_TO_AFTERSALES' 
-  | 'INSTALLED_IN_UNIT' 
-  | 'UNDER_MAINTENANCE' 
+export type AssetCustodyStatus =
+  | 'IN_DEPOT'
+  | 'HANDED_OVER_TO_AFTERSALES'
+  | 'INSTALLED_IN_UNIT'
+  | 'UNDER_MAINTENANCE'
   | 'RETIRED';
 
 export interface AssetRegisterItem {
@@ -317,7 +321,7 @@ export interface DetectedBarcode {
 declare global {
   interface Window {
     BarcodeDetector?: {
-      new (options?: BarcodeDetectorOptions): {
+      new(options?: BarcodeDetectorOptions): {
         detect(image: ImageBitmapSource): Promise<DetectedBarcode[]>;
         getSupportedFormats(): Promise<string[]>;
       };

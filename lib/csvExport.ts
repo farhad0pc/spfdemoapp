@@ -404,6 +404,7 @@ export function exportDepotTransactionsCsv(
     'supplier_name',
     'irsaliye_number',
     'invoice_number',
+    'receipt_document_url',
     'target_project_id',
     'target_building_id',
     'target_unit_id',
@@ -417,7 +418,10 @@ export function exportDepotTransactionsCsv(
   const matrix: unknown[][] = rows.map((tx) => {
     const item = tx.catalog_item;
     const depot = depotMap.get(tx.depot_id);
-    const isCatalogMod = tx.movement_type === 'CATALOG_MODIFICATION';
+    const isCatalogMod =
+      tx.movement_type === 'CATALOG_MODIFICATION' ||
+      tx.movement_type === 'CATALOG_CREATED' ||
+      tx.movement_type === 'CATALOG_UPDATED';
     const qty = Number(tx.quantity || 0);
     const unitCost = Number(tx.unit_cost_eur || 0);
     const totalCost = isCatalogMod
@@ -447,6 +451,7 @@ export function exportDepotTransactionsCsv(
       tx.supplier_name ?? item?.supplier_name ?? '',
       tx.irsaliye_number ?? '',
       tx.invoice_number ?? '',
+      tx.receipt_document_url ?? '',
       getExtraField(tx, 'target_project_id') ?? depot?.project_id ?? '',
       tx.target_building_id ?? '',
       tx.target_unit_label ?? getExtraField(tx, 'target_unit_id') ?? '',

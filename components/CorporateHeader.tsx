@@ -2,11 +2,15 @@
 
 /* eslint-disable @next/next/no-img-element */
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { RoleTier, DepartmentCode } from '@/types/requisition';
 import { ROLE_METADATA } from '@/lib/rbac';
 import { DICTIONARY } from '@/lib/i18n';
+import {
+  PWA_INSTALL_OPEN_EVENT,
+  PWA_STANDALONE_CHANGED_EVENT,
+} from '@/components/InstallPwaModal';
 
 interface CorporateHeaderProps {
   currentRole: RoleTier;
@@ -49,6 +53,36 @@ export default function CorporateHeader({
   onLogout,
 }: CorporateHeaderProps) {
   const t = DICTIONARY[lang].header;
+  const tp = DICTIONARY[lang].pwa;
+  const [isStandalonePwa, setIsStandalonePwa] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const checkStandalone = () => {
+      const standalone =
+        window.matchMedia('(display-mode: standalone)').matches ||
+        (navigator as Navigator & { standalone?: boolean }).standalone === true;
+      setIsStandalonePwa(standalone);
+    };
+    const timer = window.setTimeout(checkStandalone, 0);
+    const onStandaloneChange = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ standalone?: boolean }>).detail;
+      if (typeof detail?.standalone === 'boolean') {
+        setIsStandalonePwa(detail.standalone);
+      }
+    };
+    window.addEventListener(
+      PWA_STANDALONE_CHANGED_EVENT,
+      onStandaloneChange as EventListener
+    );
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener(
+        PWA_STANDALONE_CHANGED_EVENT,
+        onStandaloneChange as EventListener
+      );
+    };
+  }, []);
   const activeMeta = ROLE_METADATA[currentRole];
   const departmentColor = activeMeta?.department
     ? DEPT_BADGE_COLORS[activeMeta.department]
@@ -153,6 +187,33 @@ export default function CorporateHeader({
 
           {/* Desktop (md:+) Right: Session Role Badge + User Identity (Opens Profile) + Sign In / Sign Out */}
           <div className="hidden md:flex items-center justify-end gap-3 min-w-0 flex-1">
+            {!isStandalonePwa && (
+              <button
+                type="button"
+                onClick={() =>
+                  window.dispatchEvent(new CustomEvent(PWA_INSTALL_OPEN_EVENT))
+                }
+                title={tp.btnInstallApp}
+                aria-label={tp.btnInstallApp}
+                className="h-9 px-2.5 rounded-xl border border-blue-200 dark:border-blue-800/60 bg-blue-50/70 dark:bg-blue-950/30 hover:bg-blue-100 dark:hover:bg-blue-900/50 text-blue-700 dark:text-blue-300 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+              >
+                <svg
+                  className="w-3.5 h-3.5 shrink-0"
+                  fill="none"
+                  stroke="currentColor"
+                  viewBox="0 0 24 24"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth="2"
+                    d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"
+                  />
+                </svg>
+                <span className="hidden xl:inline">{tp.headerInstallShort}</span>
+              </button>
+            )}
+
             <div className="flex items-center space-x-2 bg-slate-50 dark:bg-slate-800/80 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 shadow-xs min-w-0 overflow-hidden">
               <span
                 className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold shrink-0 ${departmentColor}`}
@@ -242,8 +303,33 @@ export default function CorporateHeader({
             )}
           </div>
 
-          {/* Mobile (< md) Right: Sign In / Sign Out Button */}
-          <div className="flex md:hidden items-center shrink-0">
+          {/* Mobile (< md) Right: Install PWA + Sign In / Sign Out Button */}
+          <div className="flex md:hidden items-center gap-1.5 shrink-0">
+            {!isStandalonePwa && (
+              <button
+                type="button"
+                onClick={() =>
+                  window.dispatchEvent(new CustomEvent(PWA_INSTALL_OPEN_EVENT))
+                }
+                title={tp.btnInstallApp}
+                aria-label={tp.btnInstallApp}
+                className="h-9 w-9 min-w-[36px] rounded-xl border border-blue-200 dark:border-blue-800/60 bg-blue-50/70 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              >
+                <svg
+                  className="w-4 h-4 shrink-0"
+                  fill="none"
+                  stroke="currentColor"
+                  viewBox="0 0 24 24"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth="2"
+                    d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"
+                  />
+                </svg>
+              </button>
+            )}
             {isLoggedIn && onLogout ? (
               <button
                 type="button"

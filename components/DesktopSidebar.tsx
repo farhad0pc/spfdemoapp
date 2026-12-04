@@ -27,6 +27,7 @@ interface DesktopSidebarProps {
   isMobileOpen?: boolean;
   onCloseMobile?: () => void;
   onOpenProfile?: () => void;
+  onGoHome?: () => void;
   currentView: PortalView;
   onSelectView: (view: PortalView) => void;
   onUpcomingClick?: (title: string) => void;
@@ -161,6 +162,7 @@ export default function DesktopSidebar({
   isMobileOpen = false,
   onCloseMobile,
   onOpenProfile,
+  onGoHome,
   currentView,
   onSelectView,
   onUpcomingClick,
@@ -463,7 +465,14 @@ export default function DesktopSidebar({
             <div className="flex-1 overflow-y-auto">
               {/* Mobile Brand Banner + Top-Right ✕ Close Button */}
               <div className="h-16 flex items-center justify-between px-3.5 border-b border-slate-200 dark:border-slate-800">
-                <div className="flex items-center space-x-2.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onGoHome?.();
+                    onCloseMobile?.();
+                  }}
+                  className="flex items-center space-x-2.5 min-w-0 text-left cursor-pointer"
+                >
                   <div className="relative w-10 h-10 shrink-0 flex items-center justify-center bg-transparent">
                     <Image
                       src="https://res.cloudinary.com/iczztnnz/image/upload/v1796022626/caesar_hub_B_no_BG.png"
@@ -487,7 +496,7 @@ export default function DesktopSidebar({
                       </span>
                     </div>
                   </div>
-                </div>
+                </button>
 
                 <button
                   type="button"
@@ -616,7 +625,11 @@ export default function DesktopSidebar({
         <div>
           {/* Brand Banner Block — CAESAR CENTRAL HUB + INTERNAL OPERATIONS PORTAL + v3.0.1 */}
           <div className="h-20 flex items-center px-4 border-b border-slate-200 dark:border-slate-800">
-            <div className="flex items-center space-x-3 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => onGoHome?.()}
+              className="flex items-center space-x-3 overflow-hidden text-left cursor-pointer"
+            >
               <div className="relative w-12 h-12 shrink-0 flex items-center justify-center bg-transparent">
                 <Image
                   src={sidebarEmblemSrc}
@@ -644,7 +657,7 @@ export default function DesktopSidebar({
                   </div>
                 </div>
               )}
-            </div>
+            </button>
           </div>
 
           {renderNavigationModules(isCollapsed)}

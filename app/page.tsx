@@ -30,13 +30,19 @@ import {
   isActiveModuleKey,
 } from '@/lib/moduleRegistry';
 import { DICTIONARY, useCaesarLanguage } from '@/lib/i18n';
-import { renderLauncherModuleIcon } from '@/components/ModuleLauncher';
+import ModuleLauncher, {
+  renderLauncherModuleIcon,
+} from '@/components/ModuleLauncher';
 import CorporateHeader from '@/components/CorporateHeader';
 import DesktopSidebar from '@/components/DesktopSidebar';
 import TechnicalIntakeModule from '@/components/TechnicalIntakeModule';
 import RequisitionWorkspace from '@/components/RequisitionWorkspace';
-import DepoManagementWorkspace from '@/components/DepoManagementWorkspace';
-import DepotMonitoringWorkspace from '@/components/DepotMonitoringWorkspace';
+import DepoManagementWorkspace, {
+  DepotInventoryFilterState,
+} from '@/components/DepoManagementWorkspace';
+import DepotMonitoringWorkspace, {
+  FocusedMonitoringItem,
+} from '@/components/DepotMonitoringWorkspace';
 import UserManagementWorkspace from '@/components/UserManagementWorkspace';
 import UserProfileModal from '@/components/UserProfileModal';
 import MandatoryMfaGateModal from '@/components/MandatoryMfaGateModal';
@@ -53,11 +59,16 @@ import Toast from '@/components/Toast';
 
 export default function PurchasingPortalPage() {
   const [lang] = useCaesarLanguage();
-  const [view, setView] = useState<PortalView>('WORKSPACE');
+  const [view, setView] = useState<PortalView>('LAUNCHER');
   const [accessDeniedTarget, setAccessDeniedTarget] = useState<{
     moduleKey: ModuleId;
     requiredTierLabel: string;
   } | null>(null);
+  const [launcherUnauthorizedWarning, setLauncherUnauthorizedWarning] =
+    useState<{
+      moduleKey: ModuleId;
+      requiredTierLabel: string;
+    } | null>(null);
   const [currentRole, setCurrentRole] = useState<RoleTier>('TECH_OFFICE_USER');
   const [authenticatedRole, setAuthenticatedRole] =
     useState<RoleTier>('TECH_OFFICE_USER');
@@ -93,6 +104,12 @@ export default function PurchasingPortalPage() {
   const [loggingOut, setLoggingOut] = useState<boolean>(false);
   const [pendingDepotInspectItem, setPendingDepotInspectItem] =
     useState<InventoryCatalogItem | null>(null);
+  const [focusedMonitoringItem, setFocusedMonitoringItem] =
+    useState<FocusedMonitoringItem | null>(null);
+  const [savedDepotFilterState, setSavedDepotFilterState] =
+    useState<DepotInventoryFilterState | null>(null);
+  const [restoreDepotFilterState, setRestoreDepotFilterState] =
+    useState<DepotInventoryFilterState | null>(null);
   const [toastState, setToastState] = useState<{
     message: string;
     subMessage?: string;
@@ -100,20 +117,24 @@ export default function PurchasingPortalPage() {
 
   const applyRequestedModuleRouting = useCallback((resolvedRole: RoleTier) => {
     if (typeof window === 'undefined') return;
-    const params = new URLSearchParams(window.location.search);
-    const requestedMod = params.get('module');
+    const url = new URL(window.location.href);
+    const requestedMod = url.searchParams.get('module');
 
     if (!isActiveModuleKey(requestedMod)) {
       setAccessDeniedTarget(null);
-      if (!hasViewAccess(resolvedRole, 'WORKSPACE')) {
-        setView('TECHNICAL_INTAKE');
-      }
+      setLauncherUnauthorizedWarning(null);
+      setView('LAUNCHER');
       return;
     }
+
+    // Consume one-time post-login ?module= intent so browser refreshes/app reopens at / return to Launcher
+    url.searchParams.delete('module');
+    window.history.replaceState(null, '', url.pathname + url.search);
 
     const defaultView = getDefaultViewForModule(resolvedRole, requestedMod);
     if (defaultView && hasModuleAccess(resolvedRole, requestedMod)) {
       setAccessDeniedTarget(null);
+      setLauncherUnauthorizedWarning(null);
       setView(defaultView);
     } else {
       // Strictly NO silent auto-redirect: surface explicit Access Denied screen
@@ -459,20 +480,44 @@ export default function PurchasingPortalPage() {
       });
       return;
     }
+    if (nextView === 'DEPOT_MONITORING') {
+      setFocusedMonitoringItem(null);
+    }
     setAccessDeniedTarget(null);
+    setLauncherUnauthorizedWarning(null);
     setView(nextView);
   };
 
-  const handleChooseAuthorizedModule = (modKey: ActiveModuleKey) => {
-    const nextView = getDefaultViewForModule(currentRole, modKey) || 'WORKSPACE';
-    setAccessDeniedTarget(null);
-    setView(nextView);
-    if (typeof window !== 'undefined') {
-      const nextUrl = `${window.location.pathname}?module=${encodeURIComponent(
-        modKey
-      )}`;
-      window.history.replaceState(null, '', nextUrl);
+  const handleSelectLauncherModule = (modKey: ActiveModuleKey) => {
+    const modDef = getModuleById(modKey);
+    const requiredTierLabel = formatTierRangeLabel(
+      modDef?.allowedTiers || [0, 1, 2]
+    );
+    const defaultView = getDefaultViewForModule(currentRole, modKey);
+
+    if (!hasModuleAccess(currentRole, modKey) || !defaultView) {
+      setLauncherUnauthorizedWarning({
+        moduleKey: modKey,
+        requiredTierLabel,
+      });
+      const tlCopy = DICTIONARY[lang].launcher;
+      setToastState({
+        message: `${tlCopy.unauthorizedTileTitle}: ${tlCopy.modules[modKey]}`,
+        subMessage: `${tlCopy.unauthorizedTileBody} (${requiredTierLabel})`,
+      });
+      return;
     }
+
+    setLauncherUnauthorizedWarning(null);
+    setAccessDeniedTarget(null);
+    setView(defaultView);
+  };
+
+  const handleChooseAuthorizedModule = (modKey: ActiveModuleKey) => {
+    const nextView = getDefaultViewForModule(currentRole, modKey) || 'LAUNCHER';
+    setAccessDeniedTarget(null);
+    setLauncherUnauthorizedWarning(null);
+    setView(nextView);
   };
 
   const handleUpcomingClick = (title: string) => {
@@ -750,6 +795,11 @@ export default function PurchasingPortalPage() {
         isMobileOpen={isMobileDrawerOpen}
         onCloseMobile={() => setIsMobileDrawerOpen(false)}
         onOpenProfile={() => setIsProfileModalOpen(true)}
+        onGoHome={() => {
+          setAccessDeniedTarget(null);
+          setLauncherUnauthorizedWarning(null);
+          setView('LAUNCHER');
+        }}
         currentView={view}
         onSelectView={handleSelectSidebarView}
         onUpcomingClick={handleUpcomingClick}
@@ -887,6 +937,15 @@ export default function PurchasingPortalPage() {
                 </div>
               </div>
             </div>
+          ) : view === 'LAUNCHER' ? (
+            <ModuleLauncher
+              lang={lang}
+              currentRole={currentRole}
+              promptOverride={tl.activeSessionPrompt}
+              unauthorizedWarning={launcherUnauthorizedWarning}
+              onDismissWarning={() => setLauncherUnauthorizedWarning(null)}
+              onSelectModule={handleSelectLauncherModule}
+            />
           ) : view === 'TECHNICAL_INTAKE' ? (
             <TechnicalIntakeModule
               onBack={() => handleSelectSidebarView('WORKSPACE')}
@@ -910,10 +969,27 @@ export default function PurchasingPortalPage() {
               onConsumePendingInspectItem={() =>
                 setPendingDepotInspectItem(null)
               }
-              onBackToRequisitions={() => handleSelectSidebarView('WORKSPACE')}
-              onOpenMonitoring={() =>
-                handleSelectSidebarView('DEPOT_MONITORING')
+              initialFilterState={restoreDepotFilterState}
+              onConsumeInitialFilterState={() =>
+                setRestoreDepotFilterState(null)
               }
+              onBackToRequisitions={() => handleSelectSidebarView('WORKSPACE')}
+              onOpenMonitoring={() => {
+                setFocusedMonitoringItem(null);
+                handleSelectSidebarView('DEPOT_MONITORING');
+              }}
+              onInspectItemMonitoring={(item, snapshot) => {
+                if (!hasViewAccess(currentRole, 'DEPOT_MONITORING')) return;
+                setSavedDepotFilterState(snapshot);
+                setFocusedMonitoringItem({
+                  item_id: item.item_id,
+                  legacy_code: item.legacy_code,
+                  item_name_tr: item.item_name_tr,
+                  item_name_en: item.item_name_en,
+                });
+                setAccessDeniedTarget(null);
+                setView('DEPOT_MONITORING');
+              }}
               onItemRegistered={(newItem) =>
                 setCatalogItems((prev) => [newItem, ...prev])
               }
@@ -925,9 +1001,15 @@ export default function PurchasingPortalPage() {
               currentRole={currentRole}
               lang={lang}
               portfolioProjects={portfolioProjects}
-              onBackToInventory={() =>
-                handleSelectSidebarView('DEPOT_WORKSPACE')
-              }
+              focusedItem={focusedMonitoringItem}
+              onClearFocusedItem={() => setFocusedMonitoringItem(null)}
+              onBackToInventory={() => {
+                if (savedDepotFilterState) {
+                  setRestoreDepotFilterState(savedDepotFilterState);
+                }
+                setFocusedMonitoringItem(null);
+                handleSelectSidebarView('DEPOT_WORKSPACE');
+              }}
             />
           ) : view === 'USER_MANAGEMENT' ? (
             <UserManagementWorkspace

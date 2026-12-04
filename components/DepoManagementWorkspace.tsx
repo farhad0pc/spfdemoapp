@@ -39,8 +39,15 @@ const CONTROL_CLASS =
   'w-full min-h-[44px] h-11 sm:h-10 px-3.5 py-2 rounded-xl text-xs font-light border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500';
 
 export function hasMovementDocAlert(tx: DepotTransaction): boolean {
-  if (tx.movement_type === 'CATALOG_MODIFICATION') {
+  if (
+    tx.movement_type === 'CATALOG_MODIFICATION' ||
+    tx.movement_type === 'CATALOG_CREATED' ||
+    tx.movement_type === 'CATALOG_UPDATED'
+  ) {
     return false;
+  }
+  if (tx.movement_type === 'OPENING_STOCK') {
+    return !tx.receipt_document_url?.trim() && !tx.irsaliye_number?.trim();
   }
   if (tx.movement_type === 'INBOUND_RECEIPT') {
     return !tx.irsaliye_number?.trim() || !tx.invoice_number?.trim();
@@ -54,6 +61,16 @@ export function hasMovementDocAlert(tx: DepotTransaction): boolean {
   return Boolean(tx.has_missing_docs);
 }
 
+export interface DepotInventoryFilterState {
+  activeTab: 'BALANCES' | 'ASSETS';
+  filterProject: string;
+  filterDepot: string;
+  filterCategory: string;
+  filterText: string;
+  sortMode: 'ALPHA_ASC' | 'LAST_MODIFIED';
+  missingDocsOnly: boolean;
+}
+
 interface DepoManagementWorkspaceProps {
   currentRole: RoleTier;
   lang: 'tr' | 'en';
@@ -63,8 +80,14 @@ interface DepoManagementWorkspaceProps {
   currentUserDisplayName?: string | null;
   pendingInspectItem?: InventoryCatalogItem | null;
   onConsumePendingInspectItem?: () => void;
+  initialFilterState?: DepotInventoryFilterState | null;
+  onConsumeInitialFilterState?: () => void;
   onBackToRequisitions?: () => void;
   onOpenMonitoring?: () => void;
+  onInspectItemMonitoring?: (
+    item: InventoryCatalogItem,
+    savedState: DepotInventoryFilterState
+  ) => void;
   onItemRegistered?: (item: InventoryCatalogItem) => void;
   onCatalogUpdated?: () => Promise<void> | void;
   onShowToast?: (message: string, subMessage?: string) => void;
@@ -79,8 +102,11 @@ export default function DepoManagementWorkspace({
   currentUserDisplayName,
   pendingInspectItem = null,
   onConsumePendingInspectItem,
+  initialFilterState = null,
+  onConsumeInitialFilterState,
   onBackToRequisitions,
   onOpenMonitoring,
+  onInspectItemMonitoring,
   onItemRegistered,
   onCatalogUpdated,
   onShowToast,
@@ -92,7 +118,8 @@ export default function DepoManagementWorkspace({
   const canEdit = canEditDepotStock(currentRole);
   const canViewFinancials = TIER_0_TO_2_FINANCIAL_ROLES.includes(currentRole);
   const canOpenMonitoring =
-    Boolean(onOpenMonitoring) && hasViewAccess(currentRole, 'DEPOT_MONITORING');
+    hasViewAccess(currentRole, 'DEPOT_MONITORING') &&
+    (Boolean(onInspectItemMonitoring) || Boolean(onOpenMonitoring));
 
   // Core Ledger State
   const [depotLocations, setDepotLocations] = useState<DepotLocation[]>([]);
@@ -279,12 +306,17 @@ export default function DepoManagementWorkspace({
     };
   }, [fetchLiveDepotData]);
 
-  // Compute Last Inventory Modification strictly from MAX(created_at) where movement_type === 'CATALOG_MODIFICATION'
+  // Compute Last Inventory Modification strictly from MAX(created_at) across catalog lifecycle/modification logs
   const lastInventoryModificationFormatted = useMemo(() => {
     let latestMs = 0;
     let latestIso: string | null = null;
     for (const tx of transactions) {
-      if (tx.movement_type !== 'CATALOG_MODIFICATION' || !tx.created_at) {
+      if (
+        (tx.movement_type !== 'CATALOG_MODIFICATION' &&
+          tx.movement_type !== 'CATALOG_CREATED' &&
+          tx.movement_type !== 'CATALOG_UPDATED') ||
+        !tx.created_at
+      ) {
         continue;
       }
       const ms = Date.parse(tx.created_at);
@@ -371,6 +403,40 @@ export default function DepoManagementWorkspace({
     setOutboundCatalogId(targetId);
     setOutboundDepotId(resolvedDepot);
     setIsOutboundModalOpen(true);
+  };
+
+  // Restore inventory search/sort/filter snapshot when returning from item-scoped Monitoring
+  useEffect(() => {
+    if (!initialFilterState) return;
+    const timer = setTimeout(() => {
+      setActiveTab(initialFilterState.activeTab);
+      setFilterProject(initialFilterState.filterProject);
+      setFilterDepot(initialFilterState.filterDepot);
+      setFilterCategory(initialFilterState.filterCategory);
+      setFilterText(initialFilterState.filterText);
+      setSortMode(initialFilterState.sortMode);
+      setMissingDocsOnly(initialFilterState.missingDocsOnly);
+      onConsumeInitialFilterState?.();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [initialFilterState, onConsumeInitialFilterState]);
+
+  const handleTriggerItemMonitoring = (item?: InventoryCatalogItem | null) => {
+    if (!item || !canOpenMonitoring) return;
+    const snapshot: DepotInventoryFilterState = {
+      activeTab,
+      filterProject,
+      filterDepot,
+      filterCategory,
+      filterText,
+      sortMode,
+      missingDocsOnly,
+    };
+    if (onInspectItemMonitoring) {
+      onInspectItemMonitoring(item, snapshot);
+    } else {
+      onOpenMonitoring?.();
+    }
   };
 
   // Hand off pending item selected from Global QR FAB scanner into Search + ItemDetailsModal
@@ -1202,22 +1268,8 @@ export default function DepoManagementWorkspace({
             </button>
           </div>
 
-          {/* Shortcut Button, Export CSV & Unified Filters Popover */}
+          {/* Export CSV, Sort & Unified Filters Popover */}
           <div className="flex items-center flex-wrap gap-2">
-            {canOpenMonitoring && onOpenMonitoring && (
-              <button
-                type="button"
-                onClick={onOpenMonitoring}
-                className="min-h-[44px] h-11 sm:h-10 px-3.5 rounded-xl text-xs font-bold flex items-center space-x-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-900 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
-              >
-                <span>{t.btnMonitoringLogs}</span>
-                {kpis.missingMovementDocsCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-red-500 text-white">
-                    {kpis.missingMovementDocsCount}
-                  </span>
-                )}
-              </button>
-            )}
 
             {/* Full-Schema Filter-Aware CSV Export Button */}
             <button
@@ -1656,6 +1708,29 @@ export default function DepoManagementWorkspace({
                         >
                           {t.btnFastOutbound}
                         </button>
+                        {canOpenMonitoring && item && (
+                          <button
+                            type="button"
+                            onClick={() => handleTriggerItemMonitoring(item)}
+                            title={t.btnItemMonitoringTooltip}
+                            aria-label={t.btnItemMonitoringTooltip}
+                            className="min-h-[44px] min-w-[44px] px-2.5 py-2 rounded-xl text-xs font-bold bg-slate-100 hover:bg-blue-50 dark:bg-slate-800 dark:hover:bg-blue-950/50 text-slate-600 hover:text-blue-600 dark:text-slate-300 dark:hover:text-blue-400 border border-slate-200 dark:border-slate-700 hover:border-blue-300 dark:hover:border-blue-800 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                          >
+                            <svg
+                              className="w-4 h-4"
+                              fill="none"
+                              stroke="currentColor"
+                              viewBox="0 0 24 24"
+                            >
+                              <path
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                strokeWidth="2"
+                                d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"
+                              />
+                            </svg>
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -1883,6 +1958,32 @@ export default function DepoManagementWorkspace({
                               >
                                 {t.btnFastOutbound}
                               </button>
+                              {canOpenMonitoring && item && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleTriggerItemMonitoring(item);
+                                  }}
+                                  title={t.btnItemMonitoringTooltip}
+                                  aria-label={t.btnItemMonitoringTooltip}
+                                  className="w-7 h-7 rounded-lg flex items-center justify-center bg-slate-100 hover:bg-blue-50 dark:bg-slate-800 dark:hover:bg-blue-950/60 text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 border border-slate-200 dark:border-slate-700 hover:border-blue-300 dark:hover:border-blue-800 transition-colors cursor-pointer shrink-0"
+                                >
+                                  <svg
+                                    className="w-3.5 h-3.5"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    viewBox="0 0 24 24"
+                                  >
+                                    <path
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                      strokeWidth="2"
+                                      d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"
+                                    />
+                                  </svg>
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>

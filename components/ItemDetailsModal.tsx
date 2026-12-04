@@ -1669,8 +1669,12 @@ export default function ItemDetailsModal({
                         {itemTransactions.map((tx) => {
                           const isOut =
                             tx.movement_type === 'OUTBOUND_HANDOVER';
+                          const isOpening =
+                            tx.movement_type === 'OPENING_STOCK';
                           const isMod =
-                            tx.movement_type === 'CATALOG_MODIFICATION';
+                            tx.movement_type === 'CATALOG_MODIFICATION' ||
+                            tx.movement_type === 'CATALOG_CREATED' ||
+                            tx.movement_type === 'CATALOG_UPDATED';
                           const changeSummary = summarizeChangedFields(
                             tx.changed_fields
                           );
@@ -1690,7 +1694,16 @@ export default function ItemDetailsModal({
                                 </div>
                                 {isMod && (
                                   <span className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300">
-                                    {td.modificationType}
+                                    {tx.movement_type === 'CATALOG_CREATED'
+                                      ? td.catalogCreatedType
+                                      : tx.movement_type === 'CATALOG_UPDATED'
+                                      ? td.catalogUpdatedType
+                                      : td.modificationType}
+                                  </span>
+                                )}
+                                {isOpening && (
+                                  <span className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-cyan-100 text-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300">
+                                    {td.openingStockType}
                                   </span>
                                 )}
                               </td>
@@ -1741,6 +1754,25 @@ export default function ItemDetailsModal({
                               <td className="px-3.5 py-2.5 font-mono text-[11px] font-light text-slate-500">
                                 {isMod ? (
                                   <span className="text-slate-400">—</span>
+                                ) : isOpening ? (
+                                  <div className="flex flex-col gap-0.5">
+                                    {tx.receipt_document_url ? (
+                                      <a
+                                        href={tx.receipt_document_url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="text-cyan-600 dark:text-cyan-400 underline font-sans font-bold"
+                                      >
+                                        {t.openingReceiptAttached}
+                                      </a>
+                                    ) : tx.irsaliye_number ? (
+                                      <span>{tx.irsaliye_number}</span>
+                                    ) : (
+                                      <span className="text-rose-500 font-sans font-bold">
+                                        {td.docsPendingBadge}
+                                      </span>
+                                    )}
+                                  </div>
                                 ) : (
                                   <>
                                     {tx.irsaliye_number || td.docMissing} /{' '}

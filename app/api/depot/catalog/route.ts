@@ -135,6 +135,7 @@ async function writeCatalogModificationAudit(params: {
   markupPct: number;
   changedFields: Record<string, unknown>;
   notes: string;
+  movementType?: 'CATALOG_CREATED' | 'CATALOG_UPDATED' | 'CATALOG_MODIFICATION';
   createdAt?: string;
 }): Promise<void> {
   const nowIso = params.createdAt || new Date().toISOString();
@@ -149,7 +150,7 @@ async function writeCatalogModificationAudit(params: {
       transaction_code: generateTransactionCode('MOD'),
       depot_id: params.depotId,
       catalog_item_id: params.catalogItemId,
-      movement_type: 'CATALOG_MODIFICATION',
+      movement_type: params.movementType || 'CATALOG_UPDATED',
       quantity: 0,
       unit_cost_eur: baseCost,
       final_valued_cost_eur: valuedCost,
@@ -344,23 +345,28 @@ export async function POST(request: NextRequest) {
       const irsaliye = body.irsaliye_number
         ? String(body.irsaliye_number).trim()
         : null;
+      const receiptDocUrl = body.receipt_document_url
+        ? String(body.receipt_document_url).trim()
+        : null;
+      const hasOpeningDocs = Boolean(receiptDocUrl || irsaliye);
 
       const txInsertPayload = {
         transaction_id: crypto.randomUUID(),
         transaction_code: txCode,
         depot_id: targetDepotId,
         catalog_item_id: itemId,
-        movement_type: 'INBOUND_RECEIPT',
+        movement_type: 'OPENING_STOCK',
         quantity: initialQty,
         irsaliye_number: irsaliye,
+        receipt_document_url: receiptDocUrl,
         supplier_name: newCatalogRecord.supplier_name,
         unit_cost_eur: baseCostEur,
         final_valued_cost_eur: valuedCost,
-        delivery_confirmed: true,
-        confirmed_at: nowIso,
+        delivery_confirmed: hasOpeningDocs,
+        confirmed_at: hasOpeningDocs ? nowIso : null,
         created_at: nowIso,
         actor_name: actorDisplay,
-        notes: `Depot Registry Intake (${itemNameTr})`,
+        notes: `Opening Stock Initialization (${itemNameTr})`,
       };
 
       const { data: txData } = await supabaseAdmin
@@ -373,7 +379,7 @@ export async function POST(request: NextRequest) {
         ? { ...txData, catalog_item: insertedItem }
         : {
             ...txInsertPayload,
-            has_missing_docs: !irsaliye,
+            has_missing_docs: !hasOpeningDocs,
             catalog_item: insertedItem,
           };
 
@@ -415,6 +421,7 @@ export async function POST(request: NextRequest) {
       actorName: actorDisplay,
       unitCostEur: baseCostEur,
       markupPct,
+      movementType: 'CATALOG_CREATED',
       changedFields: {
         action: 'CATALOG_CREATED',
         fields: {
@@ -636,6 +643,7 @@ export async function PATCH(request: NextRequest) {
       actorName: actorDisplay,
       unitCostEur: Number(typedUpdated.base_cost_eur || 0),
       markupPct: Number(typedUpdated.commercial_markup_pct ?? 15),
+      movementType: 'CATALOG_UPDATED',
       changedFields: {
         action: changedKeys.length > 0 ? 'CATALOG_UPDATED' : 'CATALOG_VERIFIED',
         fields: diffFields,
@@ -743,7 +751,11 @@ export async function DELETE(request: NextRequest) {
         .from('depot_transactions')
         .select('transaction_id', { count: 'exact', head: true })
         .eq('catalog_item_id', itemId)
-        .neq('movement_type', 'CATALOG_MODIFICATION'),
+        .not(
+          'movement_type',
+          'in',
+          '("CATALOG_MODIFICATION","CATALOG_CREATED","CATALOG_UPDATED")'
+        ),
       supabaseAdmin
         .from('purchase_requisitions')
         .select('id', { count: 'exact', head: true })

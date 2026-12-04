@@ -6,6 +6,7 @@ export type ModuleId = ActiveModuleKey | RoadmapModuleKey | 'devtools';
 export type LauncherModuleKey = ModuleId;
 
 export type PortalView =
+  | 'LAUNCHER'
   | 'WORKSPACE'
   | 'TECHNICAL_INTAKE'
   | 'DEPOT_WORKSPACE'

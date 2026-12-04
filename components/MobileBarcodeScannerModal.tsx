@@ -290,6 +290,7 @@ export default function MobileBarcodeScannerModal({
   const [regFormKey, setRegFormKey] = useState<number>(0);
   const [regInitialQty, setRegInitialQty] = useState<number>(1);
   const [regIrsaliye, setRegIrsaliye] = useState<string>('');
+  const [regReceiptFile, setRegReceiptFile] = useState<File | null>(null);
   const [regSubmitting, setRegSubmitting] = useState<boolean>(false);
   const [regError, setRegError] = useState<string | null>(null);
   const [regSuccessMessage, setRegSuccessMessage] = useState<string | null>(
@@ -314,6 +315,7 @@ export default function MobileBarcodeScannerModal({
   const detectorRef = useRef<ZXingBarcodeDetector | null>(null);
   const seenCodesRef = useRef<Set<string>>(new Set());
   const regDevicePhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const regReceiptInputRef = useRef<HTMLInputElement | null>(null);
   const desktopBridgeChannelRef = useRef<ReturnType<
     typeof supabase.channel
   > | null>(null);
@@ -1431,8 +1433,58 @@ export default function MobileBarcodeScannerModal({
 
       let createdItem = data.item as InventoryCatalogItem;
       let createdBalance = data.balance as DepotStockBalance;
-      const createdTx = (data.transaction as DepotTransaction) || null;
+      let createdTx = (data.transaction as DepotTransaction) || null;
       const createdAsset = (data.asset as AssetRegisterItem) || null;
+
+      // Milestone v3.0.6: Upload optional Opening Stock Receipt (WebP photo or PDF)
+      if (
+        Math.max(0, Number(regInitialQty) || 0) > 0 &&
+        regReceiptFile &&
+        createdItem?.item_id &&
+        createdTx?.transaction_id
+      ) {
+        try {
+          let fileToUpload: Blob = regReceiptFile;
+          if (regReceiptFile.type.startsWith('image/')) {
+            const compressed = await compressImageToWebP(
+              regReceiptFile,
+              1280,
+              0.8
+            );
+            fileToUpload = compressed.file;
+          }
+          const receiptFormData = new FormData();
+          receiptFormData.append('purpose', 'OPENING_STOCK_RECEIPT');
+          receiptFormData.append('catalog_item_id', createdItem.item_id);
+          receiptFormData.append('transaction_id', createdTx.transaction_id);
+          receiptFormData.append('actor_role', currentRole);
+          receiptFormData.append(
+            'file',
+            fileToUpload,
+            regReceiptFile.name || 'opening-stock-receipt'
+          );
+
+          const receiptRes = await fetch('/api/depot/media', {
+            method: 'POST',
+            body: receiptFormData,
+          });
+          if (receiptRes.ok) {
+            const receiptData = (await receiptRes.json()) as {
+              receipt_document_url?: string | null;
+            };
+            if (receiptData.receipt_document_url) {
+              createdTx = {
+                ...createdTx,
+                receipt_document_url: receiptData.receipt_document_url,
+                delivery_confirmed: true,
+                has_missing_docs: false,
+              };
+            }
+          }
+        } catch {
+          // Non-fatal: opening stock remains logged as DOCS PENDING
+        }
+      }
 
       // Milestone v2.9.0: Automatically upload optional Reference Photo right after item creation
       if (regRefPhoto?.file && createdItem?.item_id) {
@@ -1524,6 +1576,7 @@ export default function MobileBarcodeScannerModal({
       }
 
       setRegAttributes({});
+      setRegReceiptFile(null);
       if (regRefPhoto?.previewUrl) {
         URL.revokeObjectURL(regRefPhoto.previewUrl);
       }
@@ -2814,6 +2867,58 @@ export default function MobileBarcodeScannerModal({
                     className={`${CONTROL_CLASS} font-mono`}
                   />
                 </div>
+
+                {Math.max(0, Number(regInitialQty) || 0) > 0 && (
+                  <div className="sm:col-span-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="block text-[10px] font-bold uppercase text-slate-600 dark:text-slate-300">
+                          {d.lblOpeningReceipt}
+                        </span>
+                        <span className="block text-[11px] font-light text-slate-500 dark:text-slate-400">
+                          {d.openingReceiptHint}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          ref={regReceiptInputRef}
+                          type="file"
+                          accept="image/*,application/pdf"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0] || null;
+                            setRegReceiptFile(f);
+                            e.target.value = '';
+                          }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => regReceiptInputRef.current?.click()}
+                          className="h-9 px-3 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-400 transition-colors cursor-pointer"
+                        >
+                          {regReceiptFile
+                            ? d.btnChangeOpeningReceipt
+                            : d.btnUploadOpeningReceipt}
+                        </button>
+                        {regReceiptFile && (
+                          <button
+                            type="button"
+                            onClick={() => setRegReceiptFile(null)}
+                            className="h-9 px-2.5 rounded-xl text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {regReceiptFile && (
+                      <div className="flex items-center gap-2 text-[11px] font-mono text-emerald-700 dark:text-emerald-300">
+                        <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                        <span className="truncate">{regReceiptFile.name}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className="sm:col-span-2">
                   <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">

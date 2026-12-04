@@ -84,6 +84,7 @@ function extractGoogleDriveFileId(rawUrl: string): string | null {
 
 function resolveExtensionFromMime(mime: string): string {
   const clean = mime.toLowerCase();
+  if (clean.includes('pdf')) return 'pdf';
   if (clean.includes('webp')) return 'webp';
   if (clean.includes('png')) return 'png';
   if (clean.includes('jpeg') || clean.includes('jpg')) return 'jpg';
@@ -109,7 +110,12 @@ async function ensureBucketExists(): Promise<void> {
       await supabaseAdmin.storage.createBucket(STORAGE_BUCKET, {
         public: true,
         fileSizeLimit: MAX_FILE_SIZE_BYTES,
-        allowedMimeTypes: ['image/webp', 'image/jpeg', 'image/png'],
+        allowedMimeTypes: [
+          'image/webp',
+          'image/jpeg',
+          'image/png',
+          'application/pdf',
+        ],
       });
     }
   } catch {
@@ -167,7 +173,7 @@ async function recordMediaModificationAudit(params: {
         transaction_code: generateModTransactionCode(),
         depot_id: depotId,
         catalog_item_id: params.catalogItemId,
-        movement_type: 'CATALOG_MODIFICATION',
+        movement_type: 'CATALOG_UPDATED',
         quantity: 0,
         unit_cost_eur: baseCost,
         final_valued_cost_eur: valuedCost,
@@ -266,6 +272,8 @@ export async function POST(request: NextRequest) {
     const contentType = request.headers.get('content-type') || '';
 
     let catalogItemId = '';
+    let uploadPurpose = 'SKU_PHOTO';
+    let receiptTransactionId = '';
     let sourceType: MediaSourceType = 'LOCAL';
     let setPrimaryRequested = false;
     let actorRoleOverride: RoleTier | null = null;
@@ -275,6 +283,12 @@ export async function POST(request: NextRequest) {
     if (contentType.includes('multipart/form-data')) {
       const formData = await request.formData();
       catalogItemId = String(formData.get('catalog_item_id') || '').trim();
+      uploadPurpose = String(formData.get('purpose') || 'SKU_PHOTO')
+        .trim()
+        .toUpperCase();
+      receiptTransactionId = String(
+        formData.get('transaction_id') || ''
+      ).trim();
       const rawSource = String(formData.get('source_type') || 'LOCAL')
         .trim()
         .toUpperCase();
@@ -308,7 +322,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json(
           {
             error:
-              'Yüklenecek görsel dosyası bulunamadı. / File is required.',
+              'Yüklenecek dosya bulunamadı. / File is required.',
           },
           { status: 400 }
         );
@@ -325,11 +339,17 @@ export async function POST(request: NextRequest) {
       }
 
       uploadMimeType = fileEntry.type || 'image/webp';
-      if (!uploadMimeType.startsWith('image/')) {
+      const isAllowedReceiptMime =
+        uploadPurpose === 'OPENING_STOCK_RECEIPT' &&
+        (uploadMimeType.startsWith('image/') ||
+          uploadMimeType === 'application/pdf');
+      if (!isAllowedReceiptMime && !uploadMimeType.startsWith('image/')) {
         return NextResponse.json(
           {
             error:
-              'Yalnızca görsel dosyaları yüklenebilir. / Only image files are allowed.',
+              uploadPurpose === 'OPENING_STOCK_RECEIPT'
+                ? 'Yalnızca görsel veya PDF dosyaları yüklenebilir. / Only image or PDF files are allowed.'
+                : 'Yalnızca görsel dosyaları yüklenebilir. / Only image files are allowed.',
           },
           { status: 400 }
         );
@@ -337,6 +357,60 @@ export async function POST(request: NextRequest) {
 
       const arrayBuf = await fileEntry.arrayBuffer();
       uploadBuffer = Buffer.from(arrayBuf);
+
+      if (uploadPurpose === 'OPENING_STOCK_RECEIPT') {
+        if (!catalogItemId) {
+          return NextResponse.json(
+            { error: 'catalog_item_id alanı zorunludur.' },
+            { status: 400 }
+          );
+        }
+
+        await ensureBucketExists();
+        const receiptExt = resolveExtensionFromMime(uploadMimeType);
+        const receiptPath = `receipts/${catalogItemId}/${crypto.randomUUID()}.${receiptExt}`;
+
+        const { error: receiptUploadError } = await supabaseAdmin.storage
+          .from(STORAGE_BUCKET)
+          .upload(receiptPath, uploadBuffer, {
+            contentType: uploadMimeType,
+            cacheControl: '31536000',
+            upsert: false,
+          });
+
+        if (receiptUploadError) {
+          return NextResponse.json(
+            {
+              error:
+                'Açılış stoğu evrakı yüklenemedi: ' +
+                receiptUploadError.message,
+            },
+            { status: 500 }
+          );
+        }
+
+        const { data: receiptUrlData } = supabaseAdmin.storage
+          .from(STORAGE_BUCKET)
+          .getPublicUrl(receiptPath);
+        const receiptPublicUrl = receiptUrlData.publicUrl;
+
+        if (receiptTransactionId) {
+          await supabaseAdmin
+            .from('depot_transactions')
+            .update({
+              receipt_document_url: receiptPublicUrl,
+              delivery_confirmed: true,
+              confirmed_at: new Date().toISOString(),
+            })
+            .eq('transaction_id', receiptTransactionId)
+            .eq('catalog_item_id', catalogItemId);
+        }
+
+        return NextResponse.json({
+          success: true,
+          receipt_document_url: receiptPublicUrl,
+        });
+      }
     } else {
       const body = (await request.json()) as {
         catalog_item_id?: string;

@@ -40,11 +40,18 @@ function forwardDeepLinkParams(source: NextRequest, targetUrl: URL): void {
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  // 1. Always pass through static assets, Next.js internals, favicon, and local WASM binaries
+  // 1. Always pass through static assets, PWA manifest/SW/icons, Next.js internals, and local WASM binaries
   if (
     pathname.startsWith('/_next') ||
     pathname.startsWith('/wasm') ||
-    pathname === '/favicon.ico'
+    pathname.startsWith('/icons') ||
+    pathname === '/favicon.ico' ||
+    pathname === '/manifest.webmanifest' ||
+    pathname === '/manifest.json' ||
+    pathname === '/sw.js' ||
+    pathname === '/icon-192.png' ||
+    pathname === '/icon-512.png' ||
+    pathname === '/apple-touch-icon.png'
   ) {
     return NextResponse.next();
   }
@@ -261,5 +268,7 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/((?!_next/static|_next/image|favicon.ico|wasm/).*)'],
+  matcher: [
+    '/((?!_next/static|_next/image|favicon.ico|manifest\\.webmanifest|manifest\\.json|sw\\.js|icon-192\\.png|icon-512\\.png|apple-touch-icon\\.png|icons/|wasm/).*)',
+  ],
 };

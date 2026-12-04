@@ -426,3 +426,38 @@ Milestone v2.9.8 is completed and verified clean:
   - Built `components/ConfirmActionModal.tsx` (`danger` / `warning` / `primary` variants, Oswald typography, dual Light/Dark surfaces, `h-10` buttons, Escape-key dismiss) and eliminated all native `window.confirm()` / `confirm()` calls.
   - Wired `ConfirmActionModal` across Sign Out (`app/page.tsx` covering `CorporateHeader` & `DesktopSidebar`), Catalog Deletion / Edit Save / Photo Deletion (`components/ItemDetailsModal.tsx`), Final Inbound & Outbound Stock Movements (`components/DepoManagementWorkspace.tsx`), Batch / Executive Requisition Approval & Rejection (`components/RequisitionWorkspace.tsx`), Admin Governance Saves & MFA Reset (`components/UserDetailDrawer.tsx`), and Invite Revocation (`components/UserManagementWorkspace.tsx`).
   - Added symmetric EN/TR labels in `lib/i18n.ts` and bumped application version to `v3.0.5` (`package.json`, `lib/i18n.ts`).
+
+
+---
+
+### Milestone v3.0.6 — Pie Chart Stability, Item-Level Monitoring Deep-Link, Cross-Device PWA Installability, Clean Lifecycle & Opening Stock Tracking, CSV Report Builder, Category Contingency Layer & Active-Session Launcher Reset (`2026-12-04`)
+
+#### Schema & Database Migrations
+- **`supabase/migrations/20261204_depot_lifecycle_opening_stock.sql`**:
+  - Added `receipt_document_url TEXT` to `public.depot_transactions`.
+  - Extended `depot_transactions_movement_type_check` additively to support `'OPENING_STOCK'`, `'CATALOG_CREATED'`, and `'CATALOG_UPDATED'` alongside existing types.
+  - Rebuilt `has_missing_docs` (`GENERATED ALWAYS ... STORED`) so `'CATALOG_CREATED'`, `'CATALOG_UPDATED'`, and `'CATALOG_MODIFICATION'` evaluate to `FALSE`, and `'OPENING_STOCK'` evaluates to `TRUE` when both `receipt_document_url` and `irsaliye_number` are empty (surfacing `DOCS PENDING`, never `DELIVERED`).
+  - Extended `inventory-media` storage bucket `allowed_mime_types` to permit `'application/pdf'` receipts alongside `'image/webp'`, `'image/jpeg'`, and `'image/png'`.
+
+#### Implemented Changes
+- **Track 1 — Pie Chart Hover Stability (`components/DepotCategoryPieChart.tsx`)**:
+  - Eliminated the conditional hover banner layout-shift loop by rendering a fixed-height (`h-9`) reserved readout slot above the legend list and applying GPU-composited `transform: scale(1.045)` + `opacity` transitions (`transition-all duration-150 ease-out`) with constant SVG donut arc geometry.
+- **Track 2 — Item-Level Monitoring Deep-Link & Contextual Return Flow (`components/DepoManagementWorkspace.tsx`, `components/DepotMonitoringWorkspace.tsx`, `app/page.tsx`)**:
+  - Removed the top-of-table `Monitoring & Logs →` pill button and added a compact per-item history icon button on both desktop rows and mobile cards (Tiers 0–3).
+  - Clicking an item's activity icon opens `DepotMonitoringWorkspace` filtered strictly to `catalog_item_id`, displaying a slim bilingual context bar (`SKU • Name`) with **`← Return to Inventory & Stock`** (`← Envanter & Stok Listesine Dön`, restoring the prior search/sort/filter snapshot) and **`Clear Filter`** (`Filtreyi Temizle`).
+- **Track 3 — Cross-Device PWA Installability & Guided Install Modal (`proxy.ts`, `app/manifest.ts`, `public/sw.js`, `components/InstallPwaModal.tsx`, `components/CorporateHeader.tsx`, `app/layout.tsx`)**:
+  - Updated `proxy.ts` bypass rules and `config.matcher` so `/manifest.webmanifest`, `/manifest.json`, `/sw.js`, `/favicon.ico`, `/icon-192.png`, `/icon-512.png`, `/apple-touch-icon.png`, and `/icons/*` return `200 OK` without unauthenticated login redirects.
+  - Updated `app/manifest.ts` with `id`, `scope: "/"`, `start_url: "/"`, `display: "standalone"`, and `192×192` / `512×512` `any` + `maskable` PNG icons; added lightweight network-first root Service Worker `public/sw.js`.
+  - Built dismissible bilingual `components/InstallPwaModal.tsx` (`localStorage` suppression + standalone detection) providing one-tap `beforeinstallprompt` install for Android/Desktop Chrome, a 2-step Redmi/Xiaomi MIUI/HyperOS shortcut permission note, and an iOS Safari 2-step Share → Add to Home Screen guide, plus a non-standalone header re-open button in `CorporateHeader.tsx`.
+- **Track 4 — Clean Lifecycle Events, Opening Stock Document Tracking & CSV Report Builder (`types/requisition.ts`, `app/api/depot/catalog/route.ts`, `app/api/depot/media/route.ts`, `components/MobileBarcodeScannerModal.tsx`, `components/ItemDetailsModal.tsx`, `components/DepotMonitoringWorkspace.tsx`, `lib/csvExport.ts`)**:
+  - Separated catalog creation (`CATALOG_CREATED`), catalog/media updates (`CATALOG_UPDATED`), and initial legacy stock (`OPENING_STOCK`) from supplier `INBOUND_RECEIPT` workflows.
+  - Enabled optional WebP photo or PDF opening stock receipt upload (`purpose: 'OPENING_STOCK_RECEIPT'` stored under `receipts/{catalog_item_id}/...` in `inventory-media`); omitted receipts mark `OPENING_STOCK` as **`DOCS PENDING`** (`Evrak Eksik`) rather than `DELIVERED`.
+  - Added a compact inline **CSV Report Builder** filter bar above the Monitoring table (Date Range presets + Custom From/To, Location/Depot/Project, Event Type, Document Status `All` / `Complete` / `Docs Pending`) wired directly to `exportDepotTransactionsCsv` (**CSV only** for `v3.0.6`).
+- **Track 5 — Category Taxonomy Contingency Layer (`lib/depotCategories.ts`)**:
+  - Implemented `DEPOT_CATEGORY_REGISTRY`, `DEPOT_CATEGORY_MERGE_ALIASES`, `resolveCanonicalCategory`, `getCategoryDisplayLabel`, and `getCanonicalDepotCategories` without altering live database category strings today.
+- **Track 6 — Active-Session Launcher Landing, 5-Tier RBAC Barrier & Version Sync (`lib/moduleRegistry.ts`, `app/page.tsx`, `components/ModuleLauncher.tsx`, `components/DesktopSidebar.tsx`, `lib/i18n.ts`, `package.json`)**:
+  - Added `'LAUNCHER'` to `PortalView` and defaulted authenticated `/` initial load, browser refresh, and app reopen to `ModuleLauncher` (`3×2` hub) while preserving the active 48h session and explicit deep-links (`/auth/accept-invite`, `?scan_bridge=`).
+  - Enforced 5-Tier RBAC barriers on Launcher tiles with explicit bilingual (`TR`/`EN`) unauthorized access warnings, made the sidebar brand banner return to the Launcher, synced UTF-8 Turkish diacritics, and bumped version to `3.0.6` / `v3.0.6`.
+
+#### Deferred Roadmap Items
+- **Dedicated PDF Executive Summary Template for Monitoring & Reports**: Deferred to a future reporting milestone; `v3.0.6` Monitoring & Reports exports are strictly CSV-only.
