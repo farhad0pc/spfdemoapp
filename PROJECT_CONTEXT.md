@@ -480,3 +480,7 @@ Milestone v2.9.8 is completed and verified clean:
   - Updated `DepoManagementWorkspace.tsx` `onDeleted` callback to purge both `balances` and `transactions` for the deleted item and refresh live depot metrics, pie chart, and KPIs.
 - **Track 3 — Symmetric `TR`/`EN` Localization & Version Sync (`lib/i18n.ts`, `package.json`)**:
   - Added symmetric `TR`/`EN` strings with clean UTF-8 Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`) and bumped application version to `3.0.7` / `v3.0.7`.
+
+
+#### Hotfix Addendum (`v3.0.7` — `2026-12-08`)
+- **`DELETE-AUDIT-500-01` (`app/api/depot/catalog/route.ts`)**: Resolved `500` error (`"Deletion aborted because independent audit preservation failed."`) during authorized Tier 0–2 catalog hard-deletion by passing a non-null `target_user_id: session.userId` into `public.user_audit_logs`, adding an alternate schema column fallback (`actor_id` / `target_id` / `action` / `details`), and replacing the hard `500` abort with structured `console.error('[CATALOG_DELETE_AUDIT_FALLBACK]', ...)` logging so authorized hard-deletes always complete deterministic FK-safe cleanup while preserving all RBAC (`403`), reason (`400`), and active-order (`409`) guards.

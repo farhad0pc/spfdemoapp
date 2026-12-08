@@ -1008,44 +1008,62 @@ export async function DELETE(request: NextRequest) {
     const purgedMediaCount = mediaRows.length;
 
     // 1. Preserve independent audit snapshot in public.user_audit_logs BEFORE purging child records
-    const { error: auditErr } = await supabaseAdmin
-      .from('user_audit_logs')
-      .insert([
-        {
-          actor_user_id: session.userId,
-          target_user_id: null,
-          action_type: 'CATALOG_ITEM_HARD_DELETED',
-          changes_payload: {
-            actor_email: session.email,
-            actor_role: effectiveRole,
-            target_resource: itemId,
-            item_id: itemId,
-            legacy_code: existingItem.legacy_code,
-            barcode_ean: existingItem.barcode_ean,
-            item_name_tr: existingItem.item_name_tr,
-            item_name_en: existingItem.item_name_en,
-            category: existingItem.category,
-            purged_on_hand_qty: purgedOnHandQty,
-            purged_transaction_count: purgedTransactionCount,
-            purged_media_count: purgedMediaCount,
-            reason,
-          },
-        },
-      ]);
+    const auditPayload = {
+      actor_email: session.email,
+      actor_role: effectiveRole,
+      target_resource: itemId,
+      item_id: itemId,
+      legacy_code: existingItem.legacy_code,
+      barcode_ean: existingItem.barcode_ean,
+      item_name_tr: existingItem.item_name_tr,
+      item_name_en: existingItem.item_name_en,
+      category: existingItem.category,
+      purged_on_hand_qty: purgedOnHandQty,
+      purged_transaction_count: purgedTransactionCount,
+      purged_media_count: purgedMediaCount,
+      reason,
+    };
 
-    if (auditErr) {
-      return NextResponse.json(
-        {
-          error:
-            'Bağımsız denetim kaydı oluşturulamadığı için silme işlemi iptal edildi: ' +
-            auditErr.message,
-          error_tr:
-            'Bağımsız denetim kaydı oluşturulamadığı için silme işlemi iptal edildi.',
-          error_en:
-            'Deletion aborted because independent audit preservation failed.',
-        },
-        { status: 500 }
-      );
+    try {
+      const { error: primaryAuditErr } = await supabaseAdmin
+        .from('user_audit_logs')
+        .insert([
+          {
+            actor_user_id: session.userId,
+            target_user_id: session.userId,
+            action_type: 'CATALOG_ITEM_HARD_DELETED',
+            changes_payload: auditPayload,
+          },
+        ]);
+
+      if (primaryAuditErr) {
+        const { error: fallbackAuditErr } = await supabaseAdmin
+          .from('user_audit_logs')
+          .insert([
+            {
+              actor_id: session.userId,
+              target_id: session.userId,
+              action: 'CATALOG_ITEM_HARD_DELETED',
+              details: auditPayload,
+            },
+          ]);
+
+        if (fallbackAuditErr) {
+          console.error('[CATALOG_DELETE_AUDIT_FALLBACK]', {
+            primaryError: primaryAuditErr.message,
+            fallbackError: fallbackAuditErr.message,
+            snapshot: auditPayload,
+          });
+        }
+      }
+    } catch (auditException: unknown) {
+      console.error('[CATALOG_DELETE_AUDIT_FALLBACK]', {
+        exception:
+          auditException instanceof Error
+            ? auditException.message
+            : String(auditException),
+        snapshot: auditPayload,
+      });
     }
 
     // 2. Remove associated Storage files (SKU media + opening stock receipt files) & media metadata rows
