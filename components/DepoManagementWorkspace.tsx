@@ -2,7 +2,7 @@
 
 /* eslint-disable @next/next/no-img-element */
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import {
   InventoryCatalogItem,
@@ -27,6 +27,13 @@ import {
   exportDepotBalancesCsv,
   exportDepotAssetsCsv,
 } from '@/lib/csvExport';
+import { useCurrency } from '@/lib/currencyContext';
+import {
+  CURRENCY_SYMBOLS,
+  convertCurrencyFromGbp,
+  resolveItemUnitCostGbp,
+  resolveItemValuedPriceGbp,
+} from '@/lib/fxRates';
 
 const TIER_0_TO_2_FINANCIAL_ROLES: RoleTier[] = [
   'SYSTEM_ADMIN',
@@ -42,7 +49,8 @@ export function hasMovementDocAlert(tx: DepotTransaction): boolean {
   if (
     tx.movement_type === 'CATALOG_MODIFICATION' ||
     tx.movement_type === 'CATALOG_CREATED' ||
-    tx.movement_type === 'CATALOG_UPDATED'
+    tx.movement_type === 'CATALOG_UPDATED' ||
+    tx.movement_type === 'CATALOG_DELETED'
   ) {
     return false;
   }
@@ -112,6 +120,7 @@ export default function DepoManagementWorkspace({
   onShowToast,
 }: DepoManagementWorkspaceProps) {
   const t = DICTIONARY[lang].depot;
+  const { displayCurrency, rates, formatMoneyFromGbp } = useCurrency();
   const tc = DICTIONARY[lang].common;
   const td = DICTIONARY[lang].itemDetails;
   const tConfirm = DICTIONARY[lang].confirm;
@@ -147,6 +156,16 @@ export default function DepoManagementWorkspace({
   const [isScannerOpen, setIsScannerOpen] = useState<boolean>(false);
   const [selectedBalanceForDetails, setSelectedBalanceForDetails] =
     useState<DepotStockBalance | null>(null);
+  const [pendingDeletion, setPendingDeletion] = useState<{
+    item: InventoryCatalogItem;
+    balance: DepotStockBalance | null;
+    reason: string;
+    deadlineMs: number;
+    remainingMs: number;
+    totalMs: number;
+    executing: boolean;
+  } | null>(null);
+  const pendingDeletionExecRef = useRef<boolean>(false);
   const [pendingMovementConfirm, setPendingMovementConfirm] = useState<
     'INBOUND' | 'OUTBOUND' | null
   >(null);
@@ -393,7 +412,8 @@ export default function DepoManagementWorkspace({
     setInboundCatalogId(targetId);
     setInboundDepotId(resolvedDepot);
     const selected = allCatalogItems.find((c) => c.item_id === targetId);
-    if (selected?.base_cost_eur) setInboundCostEur(selected.base_cost_eur);
+    const resolvedUnitGbp = resolveItemUnitCostGbp(selected, rates);
+    if (resolvedUnitGbp > 0) setInboundCostEur(resolvedUnitGbp);
     setIsInboundModalOpen(true);
   };
 
@@ -420,6 +440,175 @@ export default function DepoManagementWorkspace({
     }, 0);
     return () => clearTimeout(timer);
   }, [initialFilterState, onConsumeInitialFilterState]);
+
+  const executeFinalCatalogDelete = useCallback(
+    async (target: {
+      item: InventoryCatalogItem;
+      balance: DepotStockBalance | null;
+      reason: string;
+    }) => {
+      setPendingDeletion((prev) =>
+        prev ? { ...prev, executing: true, remainingMs: 0 } : null
+      );
+
+      try {
+        const res = await fetch(
+          `/api/depot/catalog?item_id=${encodeURIComponent(
+            target.item.item_id
+          )}`,
+          {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              item_id: target.item.item_id,
+              actor_role: currentRole,
+              reason: target.reason,
+            }),
+          }
+        );
+        const data = (await res.json()) as Record<string, unknown>;
+
+        if (!res.ok) {
+          const localizedErr =
+            lang === 'tr'
+              ? (typeof data.error_tr === 'string' && data.error_tr) ||
+                (typeof data.error === 'string' && data.error)
+              : (typeof data.error_en === 'string' && data.error_en) ||
+                (typeof data.error === 'string' && data.error);
+          setPendingDeletion(null);
+          pendingDeletionExecRef.current = false;
+          setSelectedBalanceForDetails(
+            target.balance || {
+              balance_id: '',
+              depot_id: resolveItemDepot(target.item.item_id),
+              catalog_item_id: target.item.item_id,
+              quantity_on_hand: 0,
+              quantity_reserved: 0,
+              min_stock_threshold: 5,
+              catalog_item: target.item,
+            }
+          );
+          onShowToast?.(
+            tc.error,
+            localizedErr ||
+              (lang === 'tr'
+                ? 'Katalog öğesi silinemedi.'
+                : 'Failed to delete catalog item.')
+          );
+          return;
+        }
+
+        setPendingDeletion(null);
+        pendingDeletionExecRef.current = false;
+        setBalances((prev) =>
+          prev.filter((b) => b.catalog_item_id !== target.item.item_id)
+        );
+        setTransactions((prev) =>
+          prev.filter((tx) => tx.catalog_item_id !== target.item.item_id)
+        );
+        await fetchLiveDepotData();
+        await onCatalogUpdated?.();
+        onShowToast?.(td.deletedToastTitle, td.deletedToastSub);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setPendingDeletion(null);
+        pendingDeletionExecRef.current = false;
+        setSelectedBalanceForDetails(
+          target.balance || {
+            balance_id: '',
+            depot_id: resolveItemDepot(target.item.item_id),
+            catalog_item_id: target.item.item_id,
+            quantity_on_hand: 0,
+            quantity_reserved: 0,
+            min_stock_threshold: 5,
+            catalog_item: target.item,
+          }
+        );
+        onShowToast?.(tc.error, msg);
+      }
+    },
+    [
+      currentRole,
+      lang,
+      resolveItemDepot,
+      fetchLiveDepotData,
+      onCatalogUpdated,
+      onShowToast,
+      tc.error,
+      td.deletedToastTitle,
+      td.deletedToastSub,
+    ]
+  );
+
+  useEffect(() => {
+    if (!pendingDeletion || pendingDeletion.executing) return;
+    const interval = window.setInterval(() => {
+      const remaining = Math.max(0, pendingDeletion.deadlineMs - Date.now());
+      if (remaining <= 0) {
+        window.clearInterval(interval);
+        if (!pendingDeletionExecRef.current) {
+          pendingDeletionExecRef.current = true;
+          void executeFinalCatalogDelete({
+            item: pendingDeletion.item,
+            balance: pendingDeletion.balance,
+            reason: pendingDeletion.reason,
+          });
+        }
+        return;
+      }
+      setPendingDeletion((prev) =>
+        prev && !prev.executing ? { ...prev, remainingMs: remaining } : prev
+      );
+    }, 100);
+
+    return () => window.clearInterval(interval);
+  }, [pendingDeletion, executeFinalCatalogDelete]);
+
+  const handleScheduleDeletion = useCallback(
+    (payload: {
+      item: InventoryCatalogItem;
+      balance: DepotStockBalance | null;
+      reason: string;
+    }) => {
+      const totalMs = 5000;
+      pendingDeletionExecRef.current = false;
+      setPendingDeletion({
+        item: payload.item,
+        balance: payload.balance,
+        reason: payload.reason,
+        deadlineMs: Date.now() + totalMs,
+        remainingMs: totalMs,
+        totalMs,
+        executing: false,
+      });
+    },
+    []
+  );
+
+  const handleAbortPendingDeletion = useCallback(() => {
+    if (!pendingDeletion || pendingDeletion.executing) return;
+    const { item, balance } = pendingDeletion;
+    pendingDeletionExecRef.current = false;
+    setPendingDeletion(null);
+    setSelectedBalanceForDetails(
+      balance || {
+        balance_id: '',
+        depot_id: resolveItemDepot(item.item_id),
+        catalog_item_id: item.item_id,
+        quantity_on_hand: 0,
+        quantity_reserved: 0,
+        min_stock_threshold: 5,
+        catalog_item: item,
+      }
+    );
+    onShowToast?.(t.deleteAbortedTitle, t.deleteAbortedSub);
+  }, [
+    pendingDeletion,
+    resolveItemDepot,
+    onShowToast,
+    t.deleteAbortedTitle,
+    t.deleteAbortedSub,
+  ]);
 
   const handleTriggerItemMonitoring = (item?: InventoryCatalogItem | null) => {
     if (!item || !canOpenMonitoring) return;
@@ -554,6 +743,7 @@ export default function DepoManagementWorkspace({
   const latestActivityMsByItemId = useMemo(() => {
     const map = new Map<string, number>();
     for (const tx of transactions) {
+      if (!tx.catalog_item_id) continue;
       const ts = Date.parse(tx.created_at || '');
       if (!Number.isFinite(ts)) continue;
       const prev = map.get(tx.catalog_item_id) || 0;
@@ -656,17 +846,21 @@ export default function DepoManagementWorkspace({
     ).size;
 
     let inStockCount = 0;
-    let lowOrZeroStockCount = 0;
-    let totalValuedEur = 0;
+    let lowStockCount = 0;
+    let outOfStockCount = 0;
+    let totalValuedGbp = 0;
     let catalogIncompleteCount = 0;
 
     filteredBalances.forEach((b) => {
       const minThreshold = Number(b.min_stock_threshold ?? 10);
       const qtyOnHand = Number(b.quantity_on_hand || 0);
-      if (qtyOnHand > minThreshold) {
+      if (qtyOnHand > 0) {
         inStockCount++;
+        if (qtyOnHand < minThreshold) {
+          lowStockCount++;
+        }
       } else {
-        lowOrZeroStockCount++;
+        outOfStockCount++;
       }
 
       if (getItemComplianceIssues(b.catalog_item).length > 0) {
@@ -674,12 +868,11 @@ export default function DepoManagementWorkspace({
       }
 
       const item = b.catalog_item;
-      const cost = Number(item?.base_cost_eur || 0);
-      const markup = Number(item?.commercial_markup_pct ?? 15);
-      const itemValuedPrice = cost * (1 + markup / 100);
-      totalValuedEur += qtyOnHand * itemValuedPrice;
+      const itemValuedGbp = resolveItemValuedPriceGbp(item, rates);
+      totalValuedGbp += qtyOnHand * itemValuedGbp;
     });
 
+    const lowOrZeroStockCount = lowStockCount + outOfStockCount;
     const missingMovementDocsCount = transactions.filter((tx) =>
       hasMovementDocAlert(tx)
     ).length;
@@ -691,14 +884,16 @@ export default function DepoManagementWorkspace({
       activeSkus,
       distinctCategories,
       inStockCount,
+      lowStockCount,
+      outOfStockCount,
       lowOrZeroStockCount,
-      totalValuedEur,
+      totalValuedGbp,
       catalogIncompleteCount,
       missingMovementDocsCount,
       totalComplianceAlerts,
       assetCount,
     };
-  }, [filteredBalances, transactions, assets]);
+  }, [filteredBalances, transactions, assets, rates]);
 
   const activeFilterCount = useMemo(() => {
     let count = 0;
@@ -738,6 +933,8 @@ export default function DepoManagementWorkspace({
       canViewFinancials,
       depotLocations,
       scopeSlug,
+      displayCurrency,
+      rates,
     };
 
     if (activeTab === 'BALANCES') {
@@ -789,9 +986,10 @@ export default function DepoManagementWorkspace({
       .toString(16)
       .substring(2, 6)
       .toUpperCase()}`;
-    const cost = Number(inboundCostEur) || catalogItem.base_cost_eur || 0;
+    const costGbp = Number(inboundCostEur) || resolveItemUnitCostGbp(catalogItem, rates);
     const markup = catalogItem.commercial_markup_pct ?? 15;
-    const finalValued = Number((cost * (1 + markup / 100)).toFixed(2));
+    const costEur = convertCurrencyFromGbp(costGbp, 'EUR', rates);
+    const finalValuedEur = Number((costEur * (1 + markup / 100)).toFixed(2));
     const isMissing = !inboundIrsaliye || !inboundInvoice;
     const nowIso = new Date().toISOString();
 
@@ -805,8 +1003,8 @@ export default function DepoManagementWorkspace({
       irsaliye_number: inboundIrsaliye || null,
       invoice_number: inboundInvoice || null,
       supplier_name: inboundSupplier || null,
-      unit_cost_eur: cost,
-      final_valued_cost_eur: finalValued,
+      unit_cost_eur: costEur,
+      final_valued_cost_eur: finalValuedEur,
       has_missing_docs: isMissing,
       delivery_confirmed: true,
       confirmed_at: nowIso,
@@ -892,8 +1090,8 @@ export default function DepoManagementWorkspace({
           irsaliye_number: inboundIrsaliye || null,
           invoice_number: inboundInvoice || null,
           supplier_name: inboundSupplier || null,
-          unit_cost_eur: cost,
-          final_valued_cost_eur: finalValued,
+          unit_cost_eur: costEur,
+          final_valued_cost_eur: finalValuedEur,
           delivery_confirmed: true,
           confirmed_at: nowIso,
           actor_name: currentUserDisplayName || null,
@@ -929,9 +1127,12 @@ export default function DepoManagementWorkspace({
       .toString(16)
       .substring(2, 6)
       .toUpperCase()}`;
-    const cost = Number(catalogItem.base_cost_eur || 0);
+    const costGbp = resolveItemUnitCostGbp(catalogItem, rates);
     const markup = Number(catalogItem.commercial_markup_pct ?? 15);
-    const finalValued = Number((cost * (1 + markup / 100)).toFixed(2));
+    const costOutEur = convertCurrencyFromGbp(costGbp, 'EUR', rates);
+    const finalValuedOutEur = Number(
+      (costOutEur * (1 + markup / 100)).toFixed(2)
+    );
     const isMissing = !outboundIrsaliye || !outboundReqId;
     const nowIso = new Date().toISOString();
 
@@ -946,8 +1147,8 @@ export default function DepoManagementWorkspace({
       target_building_id: outboundBuildingId || null,
       target_unit_label: outboundUnitLabel || null,
       irsaliye_number: outboundIrsaliye || null,
-      unit_cost_eur: cost,
-      final_valued_cost_eur: finalValued,
+      unit_cost_eur: costOutEur,
+      final_valued_cost_eur: finalValuedOutEur,
       has_missing_docs: isMissing,
       delivery_confirmed: false,
       created_at: nowIso,
@@ -995,8 +1196,8 @@ export default function DepoManagementWorkspace({
           target_building_id: outboundBuildingId || null,
           target_unit_label: outboundUnitLabel || null,
           irsaliye_number: outboundIrsaliye || null,
-          unit_cost_eur: cost,
-          final_valued_cost_eur: finalValued,
+          unit_cost_eur: costOutEur,
+          final_valued_cost_eur: finalValuedOutEur,
           delivery_confirmed: false,
           actor_name: currentUserDisplayName || null,
         },
@@ -1145,36 +1346,52 @@ export default function DepoManagementWorkspace({
                 {kpis.inStockCount}
               </span>
               <span className="text-xs font-light text-slate-400">
-                {lang === 'tr' ? 'Sağlıklı' : 'In Stock'} •{' '}
+                {lang === 'tr' ? 'Stokta' : 'In Stock'} •{' '}
                 <span
                   className={
-                    kpis.lowOrZeroStockCount > 0
-                      ? 'text-amber-600 font-bold'
+                    kpis.lowStockCount > 0
+                      ? 'text-amber-600 dark:text-amber-400 font-bold'
                       : ''
                   }
                 >
-                  {kpis.lowOrZeroStockCount}{' '}
-                  {lang === 'tr' ? 'Kritik/Sıfır' : 'Low/Zero'}
+                  {kpis.lowStockCount}{' '}
+                  {lang === 'tr' ? 'Kritik' : 'Low'}
+                </span>
+                {' • '}
+                <span
+                  className={
+                    kpis.outOfStockCount > 0
+                      ? 'text-rose-600 dark:text-rose-400 font-bold'
+                      : ''
+                  }
+                >
+                  {kpis.outOfStockCount}{' '}
+                  {lang === 'tr' ? 'Sıfır' : 'Zero'}
                 </span>
               </span>
             </div>
           </div>
 
-          {/* KPI 3: Live Inventory Valuation (€) */}
+          {/* KPI 3: Live Inventory Valuation (GBP Base + Display Currency) */}
           <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 shadow-xs min-w-0 flex flex-col justify-between">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block truncate">
-              {t.kpiValuation}
-            </span>
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block truncate">
+                {t.kpiValuation}
+              </span>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 shrink-0">
+                {CURRENCY_SYMBOLS[displayCurrency]} {displayCurrency}
+              </span>
+            </div>
             <div className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
               <span className="text-lg sm:text-2xl font-light text-blue-600 dark:text-blue-400 break-all">
-                €
-                {kpis.totalValuedEur.toLocaleString('en-US', {
-                  minimumFractionDigits: 2,
-                  maximumFractionDigits: 2,
-                })}
+                {formatMoneyFromGbp(kpis.totalValuedGbp)}
               </span>
               <span className="text-xs font-light text-slate-400">
-                {t.kpiValuationSub}
+                {displayCurrency === 'GBP'
+                  ? t.kpiValuationSub
+                  : lang === 'tr'
+                    ? `Baz: £ GBP • ${displayCurrency}`
+                    : `GBP Base • ${displayCurrency}`}
               </span>
             </div>
           </div>
@@ -1548,13 +1765,11 @@ export default function DepoManagementWorkspace({
               ) : (
                 sortedFilteredBalances.map((b) => {
                   const item = b.catalog_item;
-                  const baseCost = item?.base_cost_eur || 0;
-                  const markup = item?.commercial_markup_pct ?? 15;
-                  const valued = Number(
-                    (baseCost * (1 + markup / 100)).toFixed(2)
-                  );
+                  const baseCostGbp = resolveItemUnitCostGbp(item, rates);
+                  const valuedGbp = resolveItemValuedPriceGbp(item, rates);
                   const isLowStock =
-                    b.quantity_on_hand <= b.min_stock_threshold;
+                    b.quantity_on_hand <= 0 ||
+                    b.quantity_on_hand < b.min_stock_threshold;
                   const complianceIssues = getItemComplianceIssues(item);
                   const materialTitle =
                     lang === 'tr'
@@ -1664,16 +1879,10 @@ export default function DepoManagementWorkspace({
                           </span>
                           <div className="mt-0.5">
                             <span className="text-xs font-light text-slate-500 dark:text-slate-400">
-                              €
-                              {baseCost.toLocaleString('en-US', {
-                                minimumFractionDigits: 2,
-                              })}
+                              {formatMoneyFromGbp(baseCostGbp)}
                             </span>{' '}
                             <span className="text-sm font-bold text-emerald-600 dark:text-emerald-400">
-                              → €
-                              {valued.toLocaleString('en-US', {
-                                minimumFractionDigits: 2,
-                              })}
+                              → {formatMoneyFromGbp(valuedGbp)}
                             </span>
                           </div>
                         </div>
@@ -1785,13 +1994,11 @@ export default function DepoManagementWorkspace({
                   ) : (
                     sortedFilteredBalances.map((b) => {
                       const item = b.catalog_item;
-                      const baseCost = item?.base_cost_eur || 0;
-                      const markup = item?.commercial_markup_pct ?? 15;
-                      const valued = Number(
-                        (baseCost * (1 + markup / 100)).toFixed(2)
-                      );
+                      const baseCostGbp = resolveItemUnitCostGbp(item, rates);
+                      const valuedGbp = resolveItemValuedPriceGbp(item, rates);
                       const isLowStock =
-                        b.quantity_on_hand <= b.min_stock_threshold;
+                        b.quantity_on_hand <= 0 ||
+                        b.quantity_on_hand < b.min_stock_threshold;
                       const complianceIssues = getItemComplianceIssues(item);
 
                       return (
@@ -1917,16 +2124,10 @@ export default function DepoManagementWorkspace({
                             {b.quantity_reserved} {item?.unit_of_measure}
                           </td>
                           <td className="px-4 py-3 text-right font-light text-slate-600 dark:text-slate-400">
-                            €
-                            {baseCost.toLocaleString('en-US', {
-                              minimumFractionDigits: 2,
-                            })}
+                            {formatMoneyFromGbp(baseCostGbp)}
                           </td>
                           <td className="px-4 py-3 text-right font-light text-emerald-600 dark:text-emerald-400">
-                            €
-                            {valued.toLocaleString('en-US', {
-                              minimumFractionDigits: 2,
-                            })}
+                            {formatMoneyFromGbp(valuedGbp)}
                           </td>
                           <td
                             className="px-4 py-3 text-center"
@@ -2241,6 +2442,7 @@ export default function DepoManagementWorkspace({
           await onCatalogUpdated?.();
           onShowToast?.(td.deletedToastTitle, td.deletedToastSub);
         }}
+        onScheduleDelete={handleScheduleDeletion}
       />
 
       {/* ================================================= */}
@@ -2300,8 +2502,8 @@ export default function DepoManagementWorkspace({
                     const selected = allCatalogItems.find(
                       (c) => c.item_id === nextId
                     );
-                    if (selected?.base_cost_eur)
-                      setInboundCostEur(selected.base_cost_eur);
+                    const nextGbp = resolveItemUnitCostGbp(selected, rates);
+                    if (nextGbp > 0) setInboundCostEur(nextGbp);
                   }}
                   className={`${CONTROL_CLASS} cursor-pointer`}
                 >
@@ -2659,6 +2861,72 @@ export default function DepoManagementWorkspace({
         }}
         onCancel={() => setPendingMovementConfirm(null)}
       />
+
+      {/* Two-Stage 5-Second Abortable Hard-Deletion Countdown Bar */}
+      {pendingDeletion && (
+        <div
+          role="status"
+          aria-live="assertive"
+          className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-[85] w-[calc(100vw-1.5rem)] max-w-lg rounded-2xl bg-slate-900 dark:bg-slate-950 text-white border border-rose-500/50 shadow-2xl overflow-hidden animate-fade-in"
+        >
+          <div className="h-1 w-full bg-slate-800">
+            <div
+              className="h-full bg-rose-500 transition-[width] duration-100 linear"
+              style={{
+                width: `${Math.max(
+                  0,
+                  Math.min(
+                    100,
+                    (pendingDeletion.remainingMs / pendingDeletion.totalMs) * 100
+                  )
+                )}%`,
+              }}
+            />
+          </div>
+          <div className="px-4 py-3 flex items-center justify-between gap-3">
+            <div className="min-w-0 flex items-center gap-3">
+              <div className="w-9 h-9 rounded-xl bg-rose-500/20 border border-rose-500/40 text-rose-300 font-mono font-bold text-xs flex items-center justify-center shrink-0">
+                {pendingDeletion.executing
+                  ? '…'
+                  : `${Math.max(
+                      1,
+                      Math.ceil(pendingDeletion.remainingMs / 1000)
+                    )}s`}
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-bold uppercase tracking-wide text-rose-300 truncate">
+                  {pendingDeletion.executing
+                    ? tc.loading
+                    : t.deletingCountdownTitle(
+                        Math.max(
+                          1,
+                          Math.ceil(pendingDeletion.remainingMs / 1000)
+                        )
+                      )}
+                </div>
+                <div className="text-[11px] font-light text-slate-300 truncate">
+                  {pendingDeletion.item.legacy_code ||
+                    pendingDeletion.item.item_id}{' '}
+                  •{' '}
+                  {lang === 'tr'
+                    ? pendingDeletion.item.item_name_tr
+                    : pendingDeletion.item.item_name_en ||
+                      pendingDeletion.item.item_name_tr}
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={pendingDeletion.executing}
+              onClick={handleAbortPendingDeletion}
+              className="h-10 px-4 rounded-xl bg-white text-slate-950 hover:bg-rose-50 text-xs font-bold uppercase tracking-wider shrink-0 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              {t.btnAbortDeletion}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

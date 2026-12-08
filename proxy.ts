@@ -21,6 +21,7 @@ import { isPasskeyVerifiedSession } from '@/lib/webauthn';
 const PUBLIC_PAGE_PREFIXES = ['/login', '/auth/accept-invite'];
 const PUBLIC_API_PREFIXES = [
   '/api/approve',
+  '/api/fx/rates',
   '/api/auth/login',
   '/api/auth/logout',
   '/api/auth/accept-invite',

@@ -10,12 +10,22 @@ import {
   getComplianceIssueLabel,
 } from '@/components/ItemDetailsModal';
 import { DICTIONARY } from '@/lib/i18n';
+import {
+  DisplayCurrency,
+  FALLBACK_RATES_FROM_GBP,
+  convertCurrencyFromGbp,
+  convertCurrencyToGbp,
+  resolveItemUnitCostGbp,
+  resolveItemValuedPriceGbp,
+} from '@/lib/fxRates';
 
 export interface CsvExportOptions {
   lang: 'tr' | 'en';
   canViewFinancials: boolean;
   depotLocations?: DepotLocation[];
   scopeSlug?: string;
+  displayCurrency?: DisplayCurrency;
+  rates?: Record<DisplayCurrency, number>;
 }
 
 /**
@@ -172,6 +182,26 @@ function formatChangedFieldsSummary(
     const joined = entries.join('; ');
     return action ? (joined ? `${action} (${joined})` : action) : joined;
   }
+
+  const rawSnapshot = changedFields.item_snapshot;
+  if (rawSnapshot && typeof rawSnapshot === 'object') {
+    const snap = rawSnapshot as Record<string, unknown>;
+    const parts: string[] = [];
+    if (snap.legacy_code) parts.push(`SKU: ${String(snap.legacy_code)}`);
+    if (snap.item_name_tr) parts.push(`Name: ${String(snap.item_name_tr)}`);
+    if (typeof changedFields.purged_on_hand_qty === 'number') {
+      parts.push(`purged_qty: ${changedFields.purged_on_hand_qty}`);
+    }
+    if (typeof changedFields.purged_transaction_count === 'number') {
+      parts.push(`purged_tx: ${changedFields.purged_transaction_count}`);
+    }
+    if (typeof changedFields.reason === 'string' && changedFields.reason) {
+      parts.push(`reason: ${changedFields.reason}`);
+    }
+    const joined = parts.join('; ');
+    return action ? (joined ? `${action} (${joined})` : action) : joined;
+  }
+
   return formatAttributeSummary(changedFields);
 }
 
@@ -183,8 +213,14 @@ export function exportDepotBalancesCsv(
   rows: DepotStockBalance[],
   options: CsvExportOptions
 ): void {
-  const { lang, canViewFinancials, depotLocations = [], scopeSlug = 'all' } =
-    options;
+  const {
+    lang,
+    canViewFinancials,
+    depotLocations = [],
+    scopeSlug = 'all',
+    displayCurrency = 'GBP',
+    rates = FALLBACK_RATES_FROM_GBP,
+  } = options;
   const complianceOkLabel = DICTIONARY[lang].depot.complianceOk;
 
   const depotMap = new Map<string, DepotLocation>();
@@ -233,12 +269,19 @@ export function exportDepotBalancesCsv(
 
   if (canViewFinancials) {
     headers.push(
+      'base_cost_gbp',
+      'valued_unit_price_gbp',
+      'total_stock_value_gbp',
       'base_cost_eur',
       'commercial_markup_pct',
       'valued_unit_price_eur',
       'total_stock_value_eur',
       'source_unit_price',
       'source_currency',
+      'fx_rate_to_gbp',
+      'fx_source',
+      'display_currency',
+      'display_total_value',
       'price_basis',
       'price_region',
       'price_source',
@@ -277,10 +320,35 @@ export function exportDepotBalancesCsv(
     const qtyReserved = Number(b.quantity_reserved || 0);
     const qtyAvailable = Number((qtyOnHand - qtyReserved).toFixed(4));
 
-    const baseCost = Number(item?.base_cost_eur || 0);
+    const baseCostGbp = resolveItemUnitCostGbp(item, rates);
     const markupPct = Number(item?.commercial_markup_pct ?? 15);
-    const valuedUnitPrice = Number((baseCost * (1 + markupPct / 100)).toFixed(2));
-    const totalStockValue = Number((qtyOnHand * valuedUnitPrice).toFixed(2));
+    const valuedUnitPriceGbp = resolveItemValuedPriceGbp(item, rates);
+    const totalStockValueGbp = Number((qtyOnHand * valuedUnitPriceGbp).toFixed(2));
+    const baseCostEur = Number(
+      convertCurrencyFromGbp(baseCostGbp, 'EUR', rates).toFixed(2)
+    );
+    const valuedUnitPriceEur = Number(
+      convertCurrencyFromGbp(valuedUnitPriceGbp, 'EUR', rates).toFixed(2)
+    );
+    const totalStockValueEur = Number(
+      (qtyOnHand * valuedUnitPriceEur).toFixed(2)
+    );
+    const displayValuedUnit = convertCurrencyFromGbp(
+      valuedUnitPriceGbp,
+      displayCurrency,
+      rates
+    );
+    const displayTotalValue = Number(
+      (qtyOnHand * displayValuedUnit).toFixed(2)
+    );
+    const itemFxRate =
+      item?.fx_rate_to_gbp ??
+      rates[
+        (item?.source_currency?.toUpperCase() as DisplayCurrency) in rates
+          ? (item?.source_currency?.toUpperCase() as DisplayCurrency)
+          : 'GBP'
+      ] ??
+      1;
 
     const issues = getItemComplianceIssues(item);
     const complianceStatus =
@@ -324,12 +392,19 @@ export function exportDepotBalancesCsv(
 
     if (canViewFinancials) {
       rowCells.push(
-        baseCost,
+        baseCostGbp,
+        valuedUnitPriceGbp,
+        totalStockValueGbp,
+        baseCostEur,
         markupPct,
-        valuedUnitPrice,
-        totalStockValue,
+        valuedUnitPriceEur,
+        totalStockValueEur,
         item?.source_unit_price ?? '',
-        item?.source_currency ?? '',
+        item?.source_currency ?? 'GBP',
+        itemFxRate,
+        item?.fx_source ?? 'ECB/Frankfurter',
+        displayCurrency,
+        displayTotalValue,
         getExtraField(item, 'price_basis') ?? '',
         getExtraField(item, 'price_region') ?? '',
         getExtraField(item, 'price_source') ?? '',
@@ -369,14 +444,19 @@ export function exportDepotBalancesCsv(
 }
 
 /**
- * Exports Monitoring & Reports unified Movement & Modification Ledger
- * with full transaction + catalog + audit schema and RBAC financial masking for Tiers 3-4.
+ * Exports Monitoring & Reports unified Movement, Modification & Hard-Deletion Ledger
+ * with unredacted full-schema fields (resolving CATALOG_DELETED metadata from changed_fields.item_snapshot).
  */
 export function exportDepotTransactionsCsv(
   rows: DepotTransaction[],
   options: CsvExportOptions
 ): void {
-  const { canViewFinancials, depotLocations = [], scopeSlug = 'all' } = options;
+  const {
+    depotLocations = [],
+    scopeSlug = 'all',
+    displayCurrency = 'GBP',
+    rates = FALLBACK_RATES_FROM_GBP,
+  } = options;
 
   const depotMap = new Map<string, DepotLocation>();
   depotLocations.forEach((d) => depotMap.set(d.depot_id, d));
@@ -388,19 +468,19 @@ export function exportDepotTransactionsCsv(
     'movement_type',
     'depot_id',
     'item_id',
+    'legacy_code',
     'barcode_ean',
     'item_name_tr',
     'item_name_en',
     'category',
     'quantity',
     'unit_of_measure',
-  ];
-
-  if (canViewFinancials) {
-    headers.push('unit_cost_eur', 'total_cost_eur');
-  }
-
-  headers.push(
+    'unit_cost_gbp',
+    'total_cost_gbp',
+    'unit_cost_eur',
+    'total_cost_eur',
+    'display_currency',
+    'display_total_value',
     'supplier_name',
     'irsaliye_number',
     'invoice_number',
@@ -412,16 +492,22 @@ export function exportDepotTransactionsCsv(
     'actor_name',
     'changed_fields',
     'has_missing_docs',
-    'notes'
-  );
+    'notes',
+  ];
 
   const matrix: unknown[][] = rows.map((tx) => {
     const item = tx.catalog_item;
+    const rawSnapshot = tx.changed_fields?.item_snapshot;
+    const snap =
+      rawSnapshot && typeof rawSnapshot === 'object'
+        ? (rawSnapshot as Record<string, unknown>)
+        : null;
     const depot = depotMap.get(tx.depot_id);
     const isCatalogMod =
       tx.movement_type === 'CATALOG_MODIFICATION' ||
       tx.movement_type === 'CATALOG_CREATED' ||
-      tx.movement_type === 'CATALOG_UPDATED';
+      tx.movement_type === 'CATALOG_UPDATED' ||
+      tx.movement_type === 'CATALOG_DELETED';
     const adjustmentFields =
       tx.movement_type === 'STOCK_ADJUSTMENT'
         ? (tx.changed_fields?.fields as Record<string, unknown> | undefined)
@@ -433,31 +519,76 @@ export function exportDepotTransactionsCsv(
       Number.isFinite(rawDelta) && rawDelta !== 0
         ? rawDelta
         : Number(tx.quantity || 0);
-    const unitCost = Number(tx.unit_cost_eur || 0);
-    const totalCost = isCatalogMod
+    const unitCostEur = Number(tx.unit_cost_eur || 0);
+    const totalCostEur = isCatalogMod
       ? 0
-      : Number((Number(tx.final_valued_cost_eur || unitCost) * qty).toFixed(2));
+      : Number(
+          (Number(tx.final_valued_cost_eur || unitCostEur) * qty).toFixed(2)
+        );
+    const unitCostGbp = Number(
+      convertCurrencyToGbp(unitCostEur, 'EUR', rates).toFixed(2)
+    );
+    const totalCostGbp = isCatalogMod
+      ? 0
+      : Number(convertCurrencyToGbp(totalCostEur, 'EUR', rates).toFixed(2));
+    const displayTotalValue = isCatalogMod
+      ? 0
+      : Number(
+          convertCurrencyFromGbp(totalCostGbp, displayCurrency, rates).toFixed(2)
+        );
 
-    const rowCells: unknown[] = [
+    const resolvedItemId =
+      tx.catalog_item_id ||
+      item?.item_id ||
+      (snap && typeof snap.item_id === 'string' ? snap.item_id : '');
+    const resolvedLegacyCode =
+      item?.legacy_code ||
+      (snap && typeof snap.legacy_code === 'string' ? snap.legacy_code : '');
+    const resolvedBarcode =
+      item?.barcode_ean ||
+      (snap && typeof snap.barcode_ean === 'string' ? snap.barcode_ean : '');
+    const resolvedNameTr =
+      item?.item_name_tr ||
+      (snap && typeof snap.item_name_tr === 'string' ? snap.item_name_tr : '');
+    const resolvedNameEn =
+      item?.item_name_en ||
+      (snap && typeof snap.item_name_en === 'string' ? snap.item_name_en : '');
+    const resolvedCategory =
+      item?.category ||
+      (snap && typeof snap.category === 'string' ? snap.category : '');
+    const resolvedUnit =
+      item?.unit_of_measure ||
+      (snap && typeof snap.unit_of_measure === 'string'
+        ? snap.unit_of_measure
+        : '');
+
+    const deletionReason =
+      tx.movement_type === 'CATALOG_DELETED' &&
+      typeof tx.changed_fields?.reason === 'string' &&
+      tx.changed_fields.reason
+        ? tx.changed_fields.reason
+        : '';
+
+    return [
       tx.transaction_id,
       tx.transaction_code,
       tx.created_at ?? '',
       tx.movement_type,
       tx.depot_id,
-      tx.catalog_item_id,
-      item?.barcode_ean ?? '',
-      item?.item_name_tr ?? '',
-      item?.item_name_en ?? '',
-      item?.category ?? '',
+      resolvedItemId,
+      resolvedLegacyCode,
+      resolvedBarcode,
+      resolvedNameTr,
+      resolvedNameEn,
+      resolvedCategory,
       qty,
-      item?.unit_of_measure ?? '',
-    ];
-
-    if (canViewFinancials) {
-      rowCells.push(unitCost, totalCost);
-    }
-
-    rowCells.push(
+      resolvedUnit,
+      unitCostGbp,
+      totalCostGbp,
+      unitCostEur,
+      totalCostEur,
+      displayCurrency,
+      displayTotalValue,
       tx.supplier_name ?? item?.supplier_name ?? '',
       tx.irsaliye_number ?? '',
       tx.invoice_number ?? '',
@@ -472,10 +603,8 @@ export function exportDepotTransactionsCsv(
         '',
       formatChangedFieldsSummary(tx.changed_fields),
       isCatalogMod ? false : Boolean(tx.has_missing_docs),
-      tx.notes ?? ''
-    );
-
-    return rowCells;
+      tx.notes ?? deletionReason,
+    ];
   });
 
   const csv = serializeCsvMatrix(headers, matrix);

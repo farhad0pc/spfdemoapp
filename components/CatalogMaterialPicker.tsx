@@ -3,6 +3,8 @@
 import React, { useState, useMemo } from 'react';
 import { InventoryCatalogItem } from '@/types/requisition';
 import { DICTIONARY, Language } from '@/lib/i18n';
+import { useCurrency } from '@/lib/currencyContext';
+import { resolveItemUnitCostGbp } from '@/lib/fxRates';
 
 export type CatalogDomainFilter =
   | 'CONSTRUCTION_MATERIALS'
@@ -43,6 +45,7 @@ export default function CatalogMaterialPicker({
   defaultDomain = 'CONSTRUCTION_MATERIALS',
 }: CatalogMaterialPickerProps) {
   const tc = DICTIONARY[lang].catalogPicker;
+  const { rates, formatMoneyFromGbp } = useCurrency();
 
   const [activeDomain, setActiveDomain] =
     useState<CatalogDomainFilter>(defaultDomain);
@@ -197,7 +200,7 @@ export default function CatalogMaterialPicker({
               <span className="font-light text-slate-600 dark:text-slate-300">
                 {tc.unitCostLabel}{' '}
                 <strong className="font-bold text-slate-900 dark:text-white">
-                  €{Number(selectedItem.base_cost_eur || 0).toFixed(2)}
+                  {formatMoneyFromGbp(resolveItemUnitCostGbp(selectedItem, rates))}
                 </strong>{' '}
                 / {selectedItem.unit_of_measure || 'unit'}
               </span>
@@ -378,7 +381,9 @@ export default function CatalogMaterialPicker({
                     lang === 'tr'
                       ? item.item_name_tr
                       : item.item_name_en || item.item_name_tr;
-                  const unitCost = Number(item.base_cost_eur || 0).toFixed(2);
+                  const unitCostFormatted = formatMoneyFromGbp(
+                    resolveItemUnitCostGbp(item, rates)
+                  );
                   const rate = Number(item.consumption_rate || 1).toFixed(2);
 
                   return (
@@ -428,7 +433,7 @@ export default function CatalogMaterialPicker({
                           {item.unit_of_measure || 'unit'}
                         </span>
                         <span className="font-light text-slate-600 dark:text-slate-300">
-                          €{unitCost}
+                          {unitCostFormatted}
                         </span>
                         <span className="font-light text-slate-400 dark:text-slate-500">
                           ×{rate}

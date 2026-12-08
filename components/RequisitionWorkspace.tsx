@@ -12,6 +12,7 @@ import {
 import ExecutiveTelemetryStrip from '@/components/ExecutiveTelemetryStrip';
 import ConfirmActionModal from '@/components/ConfirmActionModal';
 import { DICTIONARY } from '@/lib/i18n';
+import { useCurrency } from '@/lib/currencyContext';
 
 interface RequisitionWorkspaceProps {
   requisitions: PurchaseRequisition[];
@@ -53,6 +54,7 @@ export default function RequisitionWorkspace({
   const d = DICTIONARY[lang].requisitions;
   const common = DICTIONARY[lang].common;
   const tConfirm = DICTIONARY[lang].confirm;
+  const { formatMoneyFromEurLegacy } = useCurrency();
 
   const [selectedTicket, setSelectedTicket] =
     useState<PurchaseRequisition | null>(null);
@@ -425,10 +427,8 @@ export default function RequisitionWorkspace({
                       {d.thBudget}
                     </span>
                     <span className="text-sm font-bold text-slate-900 dark:text-white">
-                      €
-                      {Number(ticket.tech_approved_budget_eur).toLocaleString(
-                        'en-US',
-                        { minimumFractionDigits: 2 }
+                      {formatMoneyFromEurLegacy(
+                        Number(ticket.tech_approved_budget_eur)
                       )}
                     </span>
                   </div>
@@ -446,12 +446,9 @@ export default function RequisitionWorkspace({
                               : 'text-emerald-600 dark:text-emerald-400'
                           }`}
                         >
-                          €
-                          {Number(
-                            ticket.purchasing_actual_quota_eur
-                          ).toLocaleString('en-US', {
-                            minimumFractionDigits: 2,
-                          })}
+                          {formatMoneyFromEurLegacy(
+                            Number(ticket.purchasing_actual_quota_eur)
+                          )}
                         </span>
                         {isOverrun && (
                           <span className="block text-[10px] text-red-500 font-light">
@@ -597,12 +594,9 @@ export default function RequisitionWorkspace({
                         </span>
                       </td>
                       <td className="py-3 px-4 text-right font-light text-slate-900 dark:text-white">
-                        €
-                        {Number(
-                          ticket.tech_approved_budget_eur
-                        ).toLocaleString('en-US', {
-                          minimumFractionDigits: 2,
-                        })}
+                        {formatMoneyFromEurLegacy(
+                          Number(ticket.tech_approved_budget_eur)
+                        )}
                       </td>
                       <td className="py-3 px-4 text-right">
                         {ticket.purchasing_actual_quota_eur !== null ? (
@@ -613,12 +607,9 @@ export default function RequisitionWorkspace({
                                 : 'text-emerald-600 dark:text-emerald-400'
                             }`}
                           >
-                            €
-                            {Number(
-                              ticket.purchasing_actual_quota_eur
-                            ).toLocaleString('en-US', {
-                              minimumFractionDigits: 2,
-                            })}
+                            {formatMoneyFromEurLegacy(
+                              Number(ticket.purchasing_actual_quota_eur)
+                            )}
                             {isOverrun && (
                               <span className="block text-[10px] text-red-500 font-light">
                                 {d.overrunBadge}
@@ -781,7 +772,9 @@ export default function RequisitionWorkspace({
                         ? 'Onaylı Bütçe Limiti:'
                         : 'Approved Budget Ceiling:'}
                     </b>{' '}
-                    €{Number(selectedTicket.tech_approved_budget_eur).toFixed(2)}
+                    {formatMoneyFromEurLegacy(
+                      Number(selectedTicket.tech_approved_budget_eur)
+                    )}
                   </div>
                 </div>
 
@@ -796,14 +789,12 @@ export default function RequisitionWorkspace({
                       </h4>
                       <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
                         {lang === 'tr'
-                          ? `Onaylı bütçeyi (€${Number(
-                              selectedTicket.tech_approved_budget_eur
-                            ).toFixed(
-                              2
+                          ? `Onaylı bütçeyi (${formatMoneyFromEurLegacy(
+                              Number(selectedTicket.tech_approved_budget_eur)
                             )}) kilitler ve Satın Alma birimine devreder.`
-                          : `Locks approved ceiling (€${Number(
-                              selectedTicket.tech_approved_budget_eur
-                            ).toFixed(2)}) and hands over to Purchasing.`}
+                          : `Locks approved ceiling (${formatMoneyFromEurLegacy(
+                              Number(selectedTicket.tech_approved_budget_eur)
+                            )}) and hands over to Purchasing.`}
                       </p>
                       <button
                         type="button"
@@ -887,11 +878,10 @@ export default function RequisitionWorkspace({
                           {lang === 'tr' ? 'Bütçe Aşımı:' : 'Budget Overrun:'}
                         </b>{' '}
                         <span className="font-light">
-                          +€
-                          {(
+                          +{formatMoneyFromEurLegacy(
                             Number(quotaInput) -
-                            selectedTicket.tech_approved_budget_eur
-                          ).toFixed(2)}
+                              selectedTicket.tech_approved_budget_eur
+                          )}
                         </span>
                       </div>
                     )}
@@ -937,14 +927,12 @@ export default function RequisitionWorkspace({
                       </h4>
                       <p className="text-[11px] text-purple-700 dark:text-purple-300">
                         {lang === 'tr'
-                          ? `Yüksek tutarlı (€${Number(
-                              selectedTicket.purchasing_actual_quota_eur
-                            ).toFixed(
-                              2
+                          ? `Yüksek tutarlı (${formatMoneyFromEurLegacy(
+                              Number(selectedTicket.purchasing_actual_quota_eur)
                             )}) satın alma talebini onaylayın veya iptal ediniz.`
-                          : `Ratify or void high-exposure (€${Number(
-                              selectedTicket.purchasing_actual_quota_eur
-                            ).toFixed(2)}) material requisition.`}
+                          : `Ratify or void high-exposure (${formatMoneyFromEurLegacy(
+                              Number(selectedTicket.purchasing_actual_quota_eur)
+                            )}) material requisition.`}
                       </p>
                       <div className="flex space-x-2">
                         <button

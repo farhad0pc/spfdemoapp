@@ -8,6 +8,11 @@ import {
   PackagingUnitType,
   RoleTier,
 } from '@/types/requisition';
+import {
+  convertCurrencyFromGbp,
+  convertCurrencyToGbp,
+  FALLBACK_RATES_FROM_GBP,
+} from '@/lib/fxRates';
 
 const TIER_0_TO_2_CATALOG_EDIT_ROLES: RoleTier[] = [
   'SYSTEM_ADMIN',
@@ -56,7 +61,7 @@ function generateInternalBarcode(): string {
   return `299${ts}${rand}`;
 }
 
-function generateTransactionCode(prefix: 'MOV' | 'MOD'): string {
+function generateTransactionCode(prefix: 'MOV' | 'MOD' | 'DEL'): string {
   const now = new Date();
   const ym = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(
     2,
@@ -229,21 +234,69 @@ export async function POST(request: NextRequest) {
       productDomain
     );
 
-    const baseCostEur = Math.max(0, Number(body.base_cost_eur) || 0);
+    const rawSourceCurrency = String(body.source_currency || 'GBP')
+      .trim()
+      .toUpperCase();
+    const rawBaseCostGbp =
+      body.base_cost_gbp !== undefined &&
+      body.base_cost_gbp !== null &&
+      body.base_cost_gbp !== ''
+        ? Math.max(0, Number(body.base_cost_gbp) || 0)
+        : null;
+    const rawBaseCostEur =
+      body.base_cost_eur !== undefined &&
+      body.base_cost_eur !== null &&
+      body.base_cost_eur !== ''
+        ? Math.max(0, Number(body.base_cost_eur) || 0)
+        : null;
     const sourceUnitPrice =
       body.source_unit_price !== undefined &&
       body.source_unit_price !== null &&
       body.source_unit_price !== ''
         ? Math.max(0, Number(body.source_unit_price))
-        : baseCostEur;
-    const sourceCurrency = String(body.source_currency || 'EUR')
-      .trim()
-      .toUpperCase();
+        : rawBaseCostGbp ?? rawBaseCostEur ?? 0;
+
+    const baseCostGbp =
+      rawBaseCostGbp !== null
+        ? rawBaseCostGbp
+        : sourceUnitPrice > 0
+        ? convertCurrencyToGbp(
+            sourceUnitPrice,
+            rawSourceCurrency,
+            FALLBACK_RATES_FROM_GBP
+          )
+        : rawBaseCostEur !== null
+        ? convertCurrencyToGbp(rawBaseCostEur, 'EUR', FALLBACK_RATES_FROM_GBP)
+        : 0;
+
+    const baseCostEur =
+      rawBaseCostEur !== null && rawBaseCostGbp === null
+        ? rawBaseCostEur
+        : Number(
+            convertCurrencyFromGbp(
+              baseCostGbp,
+              'EUR',
+              FALLBACK_RATES_FROM_GBP
+            ).toFixed(4)
+          );
+
+    const sourceCurrency = rawSourceCurrency || 'GBP';
     const markupPct =
       body.commercial_markup_pct !== undefined &&
       body.commercial_markup_pct !== null
         ? Number(body.commercial_markup_pct)
-        : 15;
+        : 30;
+    const valuedUnitPriceGbp = Number(
+      (baseCostGbp * (1 + markupPct / 100)).toFixed(4)
+    );
+    const fxRateToGbp =
+      sourceUnitPrice > 0 && baseCostGbp > 0
+        ? Number((baseCostGbp / sourceUnitPrice).toFixed(6))
+        : 1;
+    const fxSource =
+      typeof body.fx_source === 'string' && body.fx_source.trim()
+        ? body.fx_source.trim()
+        : 'ECB / Frankfurter Official Reference (v3.0.9)';
     const packagingType: PackagingUnitType =
       body.packaging_unit_type === 'ATOMIC_SET' ? 'ATOMIC_SET' : 'SINGLE_ITEM';
     const setPieceCount =
@@ -264,6 +317,10 @@ export async function POST(request: NextRequest) {
       subcategory: body.subcategory ? String(body.subcategory).trim() : null,
       unit_of_measure: unitOfMeasure,
       base_cost_eur: baseCostEur,
+      base_cost_gbp: baseCostGbp,
+      valued_unit_price_gbp: valuedUnitPriceGbp,
+      fx_rate_to_gbp: fxRateToGbp,
+      fx_source: fxSource,
       consumption_rate: 1.0,
       consumption_metric: 'pcs_per_building',
       record_status: 'active',
@@ -293,11 +350,27 @@ export async function POST(request: NextRequest) {
           : null,
     };
 
-    const { data: insertedItem, error: catalogError } = await supabaseAdmin
+    let { data: insertedItem, error: catalogError } = await supabaseAdmin
       .from('inventory_catalog')
       .insert([newCatalogRecord])
       .select('*')
       .single();
+
+    // Graceful fallback if remote DB has not yet applied 20261208_depot_gbp_baseline_currency.sql
+    if (catalogError && catalogError.message.includes('base_cost_gbp')) {
+      const legacyRecord = { ...newCatalogRecord };
+      delete legacyRecord.base_cost_gbp;
+      delete legacyRecord.valued_unit_price_gbp;
+      delete legacyRecord.fx_rate_to_gbp;
+      delete legacyRecord.fx_source;
+      const retry = await supabaseAdmin
+        .from('inventory_catalog')
+        .insert([legacyRecord])
+        .select('*')
+        .single();
+      insertedItem = retry.data;
+      catalogError = retry.error;
+    }
 
     if (catalogError) {
       return NextResponse.json(
@@ -572,6 +645,9 @@ export async function PATCH(request: NextRequest) {
 
     const numericFields = [
       'base_cost_eur',
+      'base_cost_gbp',
+      'valued_unit_price_gbp',
+      'fx_rate_to_gbp',
       'source_unit_price',
       'commercial_markup_pct',
       'set_piece_count',
@@ -588,6 +664,60 @@ export async function PATCH(request: NextRequest) {
       }
     }
 
+    if (typeof body.fx_source === 'string' && body.fx_source.trim()) {
+      catalogUpdates.fx_source = body.fx_source.trim();
+    }
+
+    // Keep base_cost_gbp, valued_unit_price_gbp, and legacy base_cost_eur synchronized on PATCH
+    const existingRec = existingItem as Record<string, unknown> | null;
+    const effectiveMarkup = Number(
+      catalogUpdates.commercial_markup_pct ??
+        existingRec?.commercial_markup_pct ??
+        30
+    );
+    if (
+      'base_cost_gbp' in catalogUpdates &&
+      catalogUpdates.base_cost_gbp !== null
+    ) {
+      const nextGbp = Math.max(0, Number(catalogUpdates.base_cost_gbp) || 0);
+      catalogUpdates.base_cost_gbp = nextGbp;
+      catalogUpdates.valued_unit_price_gbp = Number(
+        (nextGbp * (1 + effectiveMarkup / 100)).toFixed(4)
+      );
+      if (!('base_cost_eur' in catalogUpdates)) {
+        catalogUpdates.base_cost_eur = Number(
+          convertCurrencyFromGbp(
+            nextGbp,
+            'EUR',
+            FALLBACK_RATES_FROM_GBP
+          ).toFixed(4)
+        );
+      }
+    } else if (
+      'base_cost_eur' in catalogUpdates &&
+      catalogUpdates.base_cost_eur !== null
+    ) {
+      const nextEur = Math.max(0, Number(catalogUpdates.base_cost_eur) || 0);
+      const derivedGbp = convertCurrencyToGbp(
+        nextEur,
+        'EUR',
+        FALLBACK_RATES_FROM_GBP
+      );
+      catalogUpdates.base_cost_gbp = derivedGbp;
+      catalogUpdates.valued_unit_price_gbp = Number(
+        (derivedGbp * (1 + effectiveMarkup / 100)).toFixed(4)
+      );
+    } else if (
+      'commercial_markup_pct' in catalogUpdates &&
+      existingRec?.base_cost_gbp !== null &&
+      existingRec?.base_cost_gbp !== undefined
+    ) {
+      const currentGbp = Math.max(0, Number(existingRec.base_cost_gbp) || 0);
+      catalogUpdates.valued_unit_price_gbp = Number(
+        (currentGbp * (1 + effectiveMarkup / 100)).toFixed(4)
+      );
+    }
+
     if ('is_trackable_asset' in body) {
       catalogUpdates.is_trackable_asset = Boolean(body.is_trackable_asset);
     }
@@ -599,12 +729,28 @@ export async function PATCH(request: NextRequest) {
       catalogUpdates.attributes = body.attributes;
     }
 
-    const { data: updatedItem, error: updateError } = await supabaseAdmin
+    let { data: updatedItem, error: updateError } = await supabaseAdmin
       .from('inventory_catalog')
       .update(catalogUpdates)
       .eq('item_id', itemId)
       .select('*')
       .single();
+
+    if (updateError && updateError.message.includes('base_cost_gbp')) {
+      const legacyUpdates = { ...catalogUpdates };
+      delete legacyUpdates.base_cost_gbp;
+      delete legacyUpdates.valued_unit_price_gbp;
+      delete legacyUpdates.fx_rate_to_gbp;
+      delete legacyUpdates.fx_source;
+      const retry = await supabaseAdmin
+        .from('inventory_catalog')
+        .update(legacyUpdates)
+        .eq('item_id', itemId)
+        .select('*')
+        .single();
+      updatedItem = retry.data;
+      updateError = retry.error;
+    }
 
     if (updateError) {
       return NextResponse.json(
@@ -927,7 +1073,7 @@ export async function DELETE(request: NextRequest) {
     const { data: existingItem, error: fetchErr } = await supabaseAdmin
       .from('inventory_catalog')
       .select(
-        'item_id, legacy_code, barcode_ean, item_name_tr, item_name_en, category'
+        'item_id, legacy_code, barcode_ean, item_name_tr, item_name_en, category, unit_of_measure, product_domain, base_cost_eur, commercial_markup_pct'
       )
       .eq('item_id', itemId)
       .maybeSingle();
@@ -946,11 +1092,11 @@ export async function DELETE(request: NextRequest) {
     const [balancesRes, txRes, reqRes, assetRes, mediaRes] = await Promise.all([
       supabaseAdmin
         .from('depot_stock_balances')
-        .select('balance_id, quantity_on_hand, quantity_reserved')
+        .select('balance_id, depot_id, quantity_on_hand, quantity_reserved')
         .eq('catalog_item_id', itemId),
       supabaseAdmin
         .from('depot_transactions')
-        .select('transaction_id, receipt_document_url')
+        .select('transaction_id, depot_id, receipt_document_url')
         .eq('catalog_item_id', itemId),
       supabaseAdmin
         .from('purchase_requisitions')
@@ -968,6 +1114,7 @@ export async function DELETE(request: NextRequest) {
 
     const activeBalances = (balancesRes.data || []) as {
       balance_id: string;
+      depot_id?: string | null;
       quantity_on_hand: number | null;
       quantity_reserved: number | null;
     }[];
@@ -995,9 +1142,14 @@ export async function DELETE(request: NextRequest) {
 
     const txRows = (txRes.data || []) as {
       transaction_id: string;
+      depot_id?: string | null;
       receipt_document_url?: string | null;
     }[];
     const mediaRows = (mediaRes.data || []) as { storage_path?: string | null }[];
+    const primaryDepotId =
+      activeBalances.find((b) => b.depot_id)?.depot_id ||
+      txRows.find((t) => t.depot_id)?.depot_id ||
+      deriveTargetDepotId(null, 'PRJ-02', existingItem.product_domain);
 
     const purgedOnHandQty = Number(
       activeBalances
@@ -1130,17 +1282,71 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
+    // 6. Insert standalone ledger-visible CATALOG_DELETED entry in public.depot_transactions (catalog_item_id: null)
+    const nowIso = new Date().toISOString();
+    const actorDisplay = session.fullName || session.email;
+    const baseCost = Math.max(0, Number(existingItem.base_cost_eur || 0));
+    const markup = Number(existingItem.commercial_markup_pct ?? 15);
+    const valuedCost = Number((baseCost * (1 + markup / 100)).toFixed(2));
+
+    const deletedLedgerPayload = {
+      transaction_id: crypto.randomUUID(),
+      transaction_code: generateTransactionCode('DEL'),
+      depot_id: primaryDepotId,
+      catalog_item_id: null,
+      movement_type: 'CATALOG_DELETED',
+      quantity: 0,
+      unit_cost_eur: baseCost,
+      final_valued_cost_eur: valuedCost,
+      delivery_confirmed: true,
+      confirmed_at: nowIso,
+      created_at: nowIso,
+      actor_name: actorDisplay,
+      notes: reason,
+      changed_fields: {
+        action: 'CATALOG_DELETED',
+        item_snapshot: {
+          item_id: existingItem.item_id,
+          legacy_code: existingItem.legacy_code,
+          barcode_ean: existingItem.barcode_ean,
+          item_name_tr: existingItem.item_name_tr,
+          item_name_en: existingItem.item_name_en,
+          category: existingItem.category,
+          unit_of_measure: existingItem.unit_of_measure,
+        },
+        purged_on_hand_qty: purgedOnHandQty,
+        purged_transaction_count: purgedTransactionCount,
+        purged_media_count: purgedMediaCount,
+        reason,
+      },
+    };
+
+    const { data: deletedLedgerRow, error: delLedgerErr } = await supabaseAdmin
+      .from('depot_transactions')
+      .insert([deletedLedgerPayload])
+      .select('*')
+      .maybeSingle();
+
+    if (delLedgerErr) {
+      console.error('[CATALOG_DELETED_LEDGER_INSERT_ERROR]', {
+        error: delLedgerErr.message,
+        payload: deletedLedgerPayload,
+      });
+    }
+
     return NextResponse.json({
       success: true,
       item_id: itemId,
       purged_transactions: purgedTransactionCount,
       purged_stock: purgedOnHandQty,
+      ledger_recorded: !delLedgerErr,
+      transaction: deletedLedgerRow || null,
       message:
-        'Katalog öğesi, stok bakiyesi ve hareket geçmişi denetim kaydı korunarak kalıcı olarak silindi. / Catalog item, stock balances, and movement history permanently deleted with audit preservation.',
+        'Katalog öğesi, stok bakiyesi ve hareket geçmişi silinerek İzleme Defterine CATALOG_DELETED kaydı işlendi. / Catalog item, stock balances, and prior movements purged and logged as CATALOG_DELETED in Monitoring.',
       message_tr:
-        'Katalog öğesi, stok bakiyesi ve hareket geçmişi denetim kaydı korunarak kalıcı olarak silindi.',
+        'Katalog öğesi kalıcı olarak silindi ve İzleme Defterine CATALOG_DELETED kaydı işlendi.',
       message_en:
-        'Catalog item, stock balances, and movement history permanently deleted with audit preservation.',
+        'Catalog item permanently deleted and logged as CATALOG_DELETED in Monitoring.',
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);

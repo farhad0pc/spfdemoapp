@@ -484,3 +484,66 @@ Milestone v2.9.8 is completed and verified clean:
 
 #### Hotfix Addendum (`v3.0.7` — `2026-12-08`)
 - **`DELETE-AUDIT-500-01` (`app/api/depot/catalog/route.ts`)**: Resolved `500` error (`"Deletion aborted because independent audit preservation failed."`) during authorized Tier 0–2 catalog hard-deletion by passing a non-null `target_user_id: session.userId` into `public.user_audit_logs`, adding an alternate schema column fallback (`actor_id` / `target_id` / `action` / `details`), and replacing the hard `500` abort with structured `console.error('[CATALOG_DELETE_AUDIT_FALLBACK]', ...)` logging so authorized hard-deletes always complete deterministic FK-safe cleanup while preserving all RBAC (`403`), reason (`400`), and active-order (`409`) guards.
+
+
+---
+
+### Milestone v3.0.8 — Ledger-Visible Hard-Delete (`CATALOG_DELETED`), 5-Second Abortable Deletion Grace Timer, Color-Coded Event Tags, Minimalist Accordion Monitoring Table & Unredacted CSV Export (`2026-12-08`)
+
+#### Schema & Database Migrations
+- **`supabase/migrations/20261208_depot_catalog_deleted_ledger.sql`**:
+  - Altered `public.depot_transactions.catalog_item_id` to `DROP NOT NULL` so standalone deletion audit rows survive catalog record removal.
+  - Extended `depot_transactions_movement_type_check` additively to permit `'CATALOG_DELETED'`.
+  - Rebuilt `has_missing_docs` (`GENERATED ALWAYS ... STORED`) so `'CATALOG_DELETED'` evaluates to `FALSE`.
+
+#### Implemented Changes
+- **Track 1 — Ledger-Visible Hard-Delete (`types/requisition.ts`, `app/api/depot/catalog/route.ts`)**:
+  - Extended `DepotMovementType` with `'CATALOG_DELETED'` and typed `DepotTransaction.catalog_item_id` as `string | null`.
+  - Updated `DELETE /api/depot/catalog` (strictly restricted to `['SYSTEM_ADMIN', 'EXECUTIVE', 'DEPOT_MANAGER']` with mandatory `reason` and active-order `409` protections) to purge Storage media, `inventory_item_media`, `depot_stock_balances`, prior `depot_transactions`, and `inventory_catalog`, and insert a standalone `'CATALOG_DELETED'` ledger row (`DEL-YYYYMM-HEX`, `catalog_item_id: null`, `quantity: 0`, `actor_name`, `notes: reason`, and `changed_fields.item_snapshot`), while retaining `public.user_audit_logs` as secondary governance redundancy.
+- **Track 2 — Two-Stage 5-Second Abortable Deletion Grace Timer (`components/ItemDetailsModal.tsx`, `components/DepoManagementWorkspace.tsx`)**:
+  - Updated `ItemDetailsModal.tsx` (`onScheduleDelete`) to close immediately after reason confirmation and hand off deletion to a 5-second countdown toast bar in `DepoManagementWorkspace.tsx` (`100ms` progress bar + `5s → 1s` countdown + **`Abort Deletion` / `Silmeyi İptal Et`**).
+  - Clicking `Abort Deletion` cancels the timer with zero API mutation and reopens `ItemDetailsModal` untouched; reaching `0s` commits `DELETE /api/depot/catalog` and refreshes balances, KPIs, pie chart, and Monitoring logs.
+- **Track 3 — Color-Coded Event Tag Bar & Minimalist Accordion Monitoring Table (`components/DepotMonitoringWorkspace.tsx`)**:
+  - Replaced wide text filter pills with a macOS Finder / ClickUp / Asana-style **Color-Coded Event Tag Bar** (`All` pill + 7 circular dots with hover tooltips, active ring, and active-filter label chip synchronized with the `Event Type` dropdown).
+  - Streamlined desktop Monitoring table to **5 single-line columns** (`Event & Code`, `Material / Item`, `Qty / Action`, `Performed By`, `Status & Expand`) and mobile cards to **2 compact lines**, paired with **strict single-row accordion expansion** (`expandedRowId`) displaying full targets, change diffs / deleted item snapshots, deletion reasons, prices, docs, receipt links, and action buttons.
+- **Track 4 — Unredacted CSV Export, Localization & Version Sync (`lib/csvExport.ts`, `lib/i18n.ts`, `package.json`)**:
+  - Updated `exportDepotTransactionsCsv` to export all unredacted fields (including `legacy_code`, resolved `CATALOG_DELETED` `changed_fields.item_snapshot` metadata, full deletion reasons, prices, docs, receipt URLs, actor names, and timestamps).
+  - Added symmetric `TR`/`EN` strings with clean UTF-8 Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`) and bumped version to `3.0.8` / `v3.0.8`.
+
+
+---
+
+### Milestone v3.0.9 — GBP (`£`) Database & Calculation Baseline, Official Public FX Engine + Global Currency Toggle FAB, Live Valuation & Stock Health KPI Audit, and Overlapping Accordion Color Tags (`2026-12-08`)
+
+#### Schema & Database Migrations
+- **`supabase/migrations/20261208_depot_gbp_baseline_currency.sql`**:
+  - Added `base_cost_gbp NUMERIC(14,4)`, `valued_unit_price_gbp NUMERIC(14,4)`, `fx_rate_to_gbp NUMERIC(14,6) DEFAULT 1`, and `fx_source TEXT DEFAULT 'ECB/Frankfurter'` on `public.inventory_catalog`.
+  - Non-destructively backfilled legacy items from `source_unit_price` + `source_currency` (and synchronized `base_cost_eur` fallback) while defaulting empty commercial markups cleanly (`COALESCE(commercial_markup_pct, 30)`).
+
+#### Implemented Changes
+- **Track 1 — GBP (`£`) Database Baseline & Catalog API Calibration (`lib/fxRates.ts`, `types/requisition.ts`, `app/api/depot/catalog/route.ts`)**:
+  - Created `lib/fxRates.ts` with canonical currency helpers (`DisplayCurrency`, `convertCurrencyToGbp`, `convertCurrencyFromGbp`, `formatCurrencyAmount`, `resolveItemUnitCostGbp`, `resolveItemValuedPriceGbp`) anchored to `GBP`.
+  - Updated `POST` and `PATCH` in `app/api/depot/catalog/route.ts` to persist `base_cost_gbp`, `valued_unit_price_gbp`, `fx_rate_to_gbp`, and `fx_source` while synchronizing legacy `base_cost_eur` and gracefully falling back if remote DB schema has not yet applied the migration.
+- **Track 2 — Official Public FX Engine, Global Currency Toggle FAB & KPI Fixes (`app/api/fx/rates/route.ts`, `proxy.ts`, `lib/currencyContext.tsx`, `components/CurrencyToggleFab.tsx`, `app/layout.tsx`, `components/DepoManagementWorkspace.tsx`, `components/ItemDetailsModal.tsx`, `components/MobileBarcodeScannerModal.tsx`, `components/DepotMonitoringWorkspace.tsx`, `components/TechnicalIntakeModule.tsx`, `components/RequisitionWorkspace.tsx`, `components/ExecutiveTelemetryStrip.tsx`, `lib/csvExport.ts`)**:
+  - Built `/api/fx/rates` querying public Frankfurter (`https://api.frankfurter.app/latest?from=GBP&to=EUR,TRY,USD`) with 6-hour server caching and deterministic fallback (`GBP: 1, EUR: 1.17, USD: 1.27, TRY: 44.5`), whitelisted on public API routes in `proxy.ts`.
+  - Added `CurrencyProvider` (`caesar_display_currency_v309`, default `'GBP'`) and global `CurrencyToggleFab` (`£ GBP` / `€ EUR` / `₺ TRY` / `$ USD`) mounted cleanly beside `GlobalUtilityFab` in `app/layout.tsx`.
+  - Fixed **Stock Health** KPI in `DepoManagementWorkspace.tsx` (`inStockCount`: `qty > 0`, `lowStockCount`: `0 < qty < min_stock_threshold`, `outOfStockCount`: `qty <= 0`) and fixed **Live Valuation** KPI to compute live sums in `GBP` across active `filteredBalances` and render reactively in the chosen display currency.
+  - Updated Depot rows/cards, `ItemDetailsModal`, `MobileBarcodeScannerModal` (default source currency `'GBP'`), `DepotMonitoringWorkspace`, `TechnicalIntakeModule`, `RequisitionWorkspace`, `ExecutiveTelemetryStrip`, and unredacted CSV exports (`exportDepotBalancesCsv`, `exportDepotTransactionsCsv`) to include GBP baseline columns (`base_cost_gbp`, `valued_unit_price_gbp`, `total_stock_value_gbp`, `fx_rate_to_gbp`, `fx_source`, `display_currency`, `display_total_value`).
+- **Track 3 — Overlapping Horizontal Accordion Color Tags (`components/DepotMonitoringWorkspace.tsx`)**:
+  - Removed the outer pill container box around the 7 circular event tags and replaced them with overlapping `h-6 w-6` (`-ml-1.5 first:ml-0`, `ring-2 ring-white dark:ring-[#0f172a]`) circular tags that expand smoothly horizontally (`transition-all duration-200 ease-out`) on hover or selection to show their colored dot and localized event title (`TR`/`EN`), synced with `All Types` and the `Event Type` filter dropdown.
+- **Track 4 — Localization & Version Sync (`lib/i18n.ts`, `package.json`)**:
+  - Updated `TR`/`EN` strings with clean UTF-8 currency symbols (`£`, `€`, `₺`, `$`) and Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`) and bumped version to `3.0.9` / `v3.0.9`.
+
+
+---
+
+### Milestone v3.0.10 — Crisp Non-Overlapping Accordion Color Tags & Clean Floating FAB Spacing (`2026-12-08`)
+
+#### Implemented Changes
+- **Crisp Non-Overlapping Accordion Event Tags (`components/DepotMonitoringWorkspace.tsx`)**:
+  - Replaced overlapping `-ml-1.5` / `ring-2` dots with side-by-side non-overlapping circular tags (`gap-2`, `h-6`, `rounded-full`) using vivid, high-contrast solid colors (`emerald-500`, `amber-500`, `sky-500`, `blue-600`, `purple-600`, `fuchsia-600`, `rose-600`) with crisp `1px` edge definition (`border border-black/15 dark:border-white/25`) and zero blur.
+  - Preserved smooth horizontal accordion expansion (`transition-all duration-200 ease-out`) on hover and active selection to reveal a crisp white inner dot (`w-2 h-2 rounded-full bg-white`) and localized `TR`/`EN` event title, pushing adjacent circles aside cleanly while staying synchronized with `All Types` and the `Event Type` dropdown.
+- **Unified Non-Overlapping Bottom-Right Utility Dock (`components/CurrencyToggleFab.tsx`, `components/GlobalUtilityFab.tsx`, `app/layout.tsx`)**:
+  - Eliminated mobile/desktop overlap between the `£ GBP` selector and the `TR`/`EN` + Dark-Mode floating pill by docking `CurrencyToggleFab` inside `GlobalUtilityFab`'s bottom-right flex row (`flex items-center gap-2.5`, matching `h-[54px]` height) on non-pre-auth routes, with the currency selector popover opening cleanly upward (`absolute bottom-full right-0 mb-2.5 z-50`).
+- **Version & Localization Sync (`lib/i18n.ts`, `package.json`)**:
+  - Bumped version to `3.0.10` / `v3.0.10` while maintaining clean UTF-8 Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`).

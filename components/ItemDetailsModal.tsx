@@ -18,6 +18,12 @@ import { DICTIONARY } from '@/lib/i18n';
 import AttributesEditor from '@/components/AttributesEditor';
 import ItemMediaUploadModal from '@/components/ItemMediaUploadModal';
 import ConfirmActionModal from '@/components/ConfirmActionModal';
+import { useCurrency } from '@/lib/currencyContext';
+import {
+  normalizeDisplayCurrency,
+  resolveItemUnitCostGbp,
+  resolveItemValuedPriceGbp,
+} from '@/lib/fxRates';
 
 const TIER_0_TO_2_EDIT_ROLES: RoleTier[] = [
   'SYSTEM_ADMIN',
@@ -63,8 +69,7 @@ export function getItemComplianceIssues(
   const issues: ItemComplianceIssue[] = [];
 
   if (
-    item.base_cost_eur == null ||
-    Number(item.base_cost_eur) <= 0 ||
+    resolveItemUnitCostGbp(item) <= 0 ||
     item.lifecycle_status === 'UNPRICED_REVIEW'
   ) {
     issues.push('UNPRICED');
@@ -131,6 +136,11 @@ interface ItemDetailsModalProps {
     updatedBalance?: DepotStockBalance | null
   ) => Promise<void> | void;
   onDeleted?: (deletedItemId: string) => Promise<void> | void;
+  onScheduleDelete?: (payload: {
+    item: InventoryCatalogItem;
+    balance: DepotStockBalance | null;
+    reason: string;
+  }) => void;
 }
 
 export default function ItemDetailsModal({
@@ -146,12 +156,20 @@ export default function ItemDetailsModal({
   lang,
   onSaved,
   onDeleted,
+  onScheduleDelete,
 }: ItemDetailsModalProps) {
   const t = DICTIONARY[lang].itemDetails;
   const td = DICTIONARY[lang].depot;
   const tc = DICTIONARY[lang].common;
   const tm = DICTIONARY[lang].media;
   const tConfirm = DICTIONARY[lang].confirm;
+  const {
+    rates,
+    fxSource,
+    convertFromGbp,
+    formatMoneyFromGbp,
+    formatMoneyFromEurLegacy,
+  } = useCurrency();
 
   // Strictly Tiers 0, 1, 2 can edit catalog fields and delete album photos
   const canEditCatalog = TIER_0_TO_2_EDIT_ROLES.includes(currentRole);
@@ -196,9 +214,9 @@ export default function ItemDetailsModal({
   const [formCategory, setFormCategory] = useState<string>('');
   const [formSubcategory, setFormSubcategory] = useState<string>('');
   const [formDepotId, setFormDepotId] = useState<string>('');
-  const [formBaseCostEur, setFormBaseCostEur] = useState<number>(0);
+  const [formBaseCostGbp, setFormBaseCostGbp] = useState<number>(0);
   const [formSourcePrice, setFormSourcePrice] = useState<number>(0);
-  const [formSourceCurrency, setFormSourceCurrency] = useState<string>('EUR');
+  const [formSourceCurrency, setFormSourceCurrency] = useState<string>('GBP');
   const [formMarkupPct, setFormMarkupPct] = useState<number>(15);
   const [formSupplierName, setFormSupplierName] = useState<string>('');
   const [formBrandModel, setFormBrandModel] = useState<string>('');
@@ -381,6 +399,19 @@ export default function ItemDetailsModal({
       return;
     }
 
+    if (onScheduleDelete) {
+      setShowDeleteItemConfirm(false);
+      setIsLightboxOpen(false);
+      setIsUploadModalOpen(false);
+      onClose();
+      onScheduleDelete({
+        item,
+        balance,
+        reason: cleanReason,
+      });
+      return;
+    }
+
     setDeletingItem(true);
     setErrorMessage(null);
 
@@ -441,11 +472,12 @@ export default function ItemDetailsModal({
     setFormDepotId(
       balance?.depot_id || depotLocations[0]?.depot_id || 'DEPOT-PRJ02-MAIN'
     );
-    setFormBaseCostEur(Number(item.base_cost_eur || 0));
+    const resolvedGbp = resolveItemUnitCostGbp(item, rates);
+    setFormBaseCostGbp(resolvedGbp);
     setFormSourcePrice(
-      Number(item.source_unit_price ?? item.base_cost_eur ?? 0)
+      Number(item.source_unit_price ?? resolvedGbp ?? 0)
     );
-    setFormSourceCurrency(item.source_currency || 'EUR');
+    setFormSourceCurrency(item.source_currency || 'GBP');
     setFormMarkupPct(Number(item.commercial_markup_pct ?? 15));
     setFormSupplierName(item.supplier_name || '');
     setFormBrandModel(item.brand_model || '');
@@ -529,9 +561,14 @@ export default function ItemDetailsModal({
           category: formCategory.trim() || null,
           subcategory: formSubcategory.trim() || null,
           depot_id: formDepotId,
-          base_cost_eur: Number(formBaseCostEur) || 0,
+          base_cost_gbp: Number(formBaseCostGbp) || 0,
+          base_cost_eur: Number(
+            convertFromGbp(Number(formBaseCostGbp) || 0, 'EUR').toFixed(4)
+          ),
           source_unit_price: Number(formSourcePrice) || 0,
-          source_currency: formSourceCurrency.trim() || 'EUR',
+          source_currency: formSourceCurrency.trim() || 'GBP',
+          fx_rate_to_gbp: rates[normalizeDisplayCurrency(formSourceCurrency)] ?? 1,
+          fx_source: fxSource,
           commercial_markup_pct: Number(formMarkupPct) || 0,
           supplier_name: formSupplierName.trim() || null,
           brand_model: formBrandModel.trim() || null,
@@ -584,9 +621,9 @@ export default function ItemDetailsModal({
     }
   };
 
-  const baseCost = Number(item.base_cost_eur || 0);
+  const baseCostGbp = resolveItemUnitCostGbp(item, rates);
   const markup = Number(item.commercial_markup_pct ?? 15);
-  const valuedUnitPrice = Number((baseCost * (1 + markup / 100)).toFixed(2));
+  const valuedUnitPriceGbp = resolveItemValuedPriceGbp(item, rates);
   const qtyOnHand = balance?.quantity_on_hand ?? 0;
   const qtyReserved = balance?.quantity_reserved ?? 0;
   const minThreshold = balance?.min_stock_threshold ?? 5;
@@ -1041,10 +1078,7 @@ export default function ItemDetailsModal({
                         {t.lblValuedPriceEur}
                       </span>
                       <span className="text-base sm:text-lg font-light text-emerald-600 dark:text-emerald-400">
-                        €
-                        {valuedUnitPrice.toLocaleString('en-US', {
-                          minimumFractionDigits: 2,
-                        })}
+                        {formatMoneyFromGbp(valuedUnitPriceGbp)}
                       </span>
                     </div>
                   </div>
@@ -1182,10 +1216,7 @@ export default function ItemDetailsModal({
                         {t.lblBaseCostEur}
                       </span>
                       <span className="font-light text-slate-900 dark:text-white">
-                        €
-                        {baseCost.toLocaleString('en-US', {
-                          minimumFractionDigits: 2,
-                        })}
+                        {formatMoneyFromGbp(baseCostGbp)}
                       </span>
                     </div>
                     <div>
@@ -1467,8 +1498,8 @@ export default function ItemDetailsModal({
                   <input
                     type="number"
                     step="0.01"
-                    value={formBaseCostEur}
-                    onChange={(e) => setFormBaseCostEur(Number(e.target.value))}
+                    value={formBaseCostGbp}
+                    onChange={(e) => setFormBaseCostGbp(Number(e.target.value))}
                     className={CONTROL_CLASS}
                   />
                 </div>
@@ -1493,10 +1524,10 @@ export default function ItemDetailsModal({
                     onChange={(e) => setFormSourceCurrency(e.target.value)}
                     className={`${CONTROL_CLASS} cursor-pointer`}
                   >
-                    <option value="EUR">EUR</option>
-                    <option value="USD">USD</option>
-                    <option value="GBP">GBP</option>
-                    <option value="TRY">TRY</option>
+                    <option value="GBP">GBP (£)</option>
+                    <option value="EUR">EUR (€)</option>
+                    <option value="TRY">TRY (₺)</option>
+                    <option value="USD">USD ($)</option>
                   </select>
                 </div>
                 <div>
@@ -1864,12 +1895,9 @@ export default function ItemDetailsModal({
                                 )}
                               </td>
                               <td className="px-3.5 py-2.5 text-right font-light text-slate-800 dark:text-slate-200">
-                                €
-                                {Number(
-                                  tx.final_valued_cost_eur || 0
-                                ).toLocaleString('en-US', {
-                                  minimumFractionDigits: 2,
-                                })}
+                                {formatMoneyFromEurLegacy(
+                                  Number(tx.final_valued_cost_eur || 0)
+                                )}
                               </td>
                               <td className="px-3.5 py-2.5 font-mono text-[11px] font-light text-slate-500">
                                 {isMod || isAdjustment ? (

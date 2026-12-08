@@ -46,6 +46,10 @@ export interface InventoryCatalogItem {
   subcategory: string | null;
   unit_of_measure: string | null;
   base_cost_eur: number | null;
+  base_cost_gbp?: number | null;
+  valued_unit_price_gbp?: number | null;
+  fx_rate_to_gbp?: number | null;
+  fx_source?: string | null;
   consumption_rate: number | null;
   consumption_metric: string | null;
   record_status: string;
@@ -171,13 +175,14 @@ export type DepotMovementType =
   | 'CATALOG_MODIFICATION'
   | 'OPENING_STOCK'
   | 'CATALOG_CREATED'
-  | 'CATALOG_UPDATED';
+  | 'CATALOG_UPDATED'
+  | 'CATALOG_DELETED';
 
 export interface DepotTransaction {
   transaction_id: string;
-  transaction_code: string; // MOV-[YYYYMM]-[HEX] or MOD-[YYYYMM]-[HEX]
+  transaction_code: string; // MOV-[YYYYMM]-[HEX], MOD-[YYYYMM]-[HEX], or DEL-[YYYYMM]-[HEX]
   depot_id: string;
-  catalog_item_id: string;
+  catalog_item_id: string | null;
   movement_type: DepotMovementType;
   quantity: number;
   requisition_id?: string | null;

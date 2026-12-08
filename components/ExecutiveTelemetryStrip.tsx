@@ -2,12 +2,14 @@
 
 import React from 'react';
 import { PurchaseRequisition } from '@/types/requisition';
+import { useCurrency } from '@/lib/currencyContext';
 
 interface ExecutiveTelemetryStripProps {
   requisitions: PurchaseRequisition[];
 }
 
 export default function ExecutiveTelemetryStrip({ requisitions }: ExecutiveTelemetryStripProps) {
+  const { formatMoneyFromEurLegacy } = useCurrency();
   const approvedTickets = requisitions.filter((r) => r.live_status === 'APPROVED');
   const rejectedTickets = requisitions.filter((r) => r.live_status === 'REJECTED');
   const pendingBoardTickets = requisitions.filter((r) => r.live_status === 'EXECUTIVE_RATIFICATION');
@@ -45,7 +47,7 @@ export default function ExecutiveTelemetryStrip({ requisitions }: ExecutiveTelem
               Onaylanan Toplam Sermaye
             </span>
             <span className="text-2xl font-bold text-emerald-600 mt-1 block">
-              €{approvedCapital.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {formatMoneyFromEurLegacy(approvedCapital)}
             </span>
           </div>
           <span className="text-xs font-bold bg-emerald-50 text-emerald-700 px-2.5 py-1 rounded-full border border-emerald-200">
@@ -64,7 +66,7 @@ export default function ExecutiveTelemetryStrip({ requisitions }: ExecutiveTelem
               Korunan Sermaye (Reddedilen)
             </span>
             <span className="text-2xl font-bold text-slate-700 mt-1 block">
-              €{preservedCapital.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {formatMoneyFromEurLegacy(preservedCapital)}
             </span>
           </div>
           <span className="text-xs font-bold bg-slate-100 text-slate-600 px-2.5 py-1 rounded-full border border-slate-200">
@@ -83,7 +85,7 @@ export default function ExecutiveTelemetryStrip({ requisitions }: ExecutiveTelem
               Yönetim Kurulu Onayında (Tier 3)
             </span>
             <span className="text-2xl font-bold text-purple-800 mt-1 block">
-              €{pendingBoardCapital.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {formatMoneyFromEurLegacy(pendingBoardCapital)}
             </span>
           </div>
           <span className="text-xs font-bold bg-purple-100 text-purple-800 px-2.5 py-1 rounded-full border border-purple-300">
@@ -102,7 +104,7 @@ export default function ExecutiveTelemetryStrip({ requisitions }: ExecutiveTelem
               Bütçe Aşımı Maruziyeti
             </span>
             <span className="text-2xl font-bold text-amber-700 mt-1 block">
-              €{overrunExposure.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {formatMoneyFromEurLegacy(overrunExposure)}
             </span>
           </div>
           <span className="text-xs font-bold bg-amber-100 text-amber-800 px-2.5 py-1 rounded-full border border-amber-300">

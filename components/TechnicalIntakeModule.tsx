@@ -9,6 +9,11 @@ import {
 } from '@/types/requisition';
 import { DICTIONARY } from '@/lib/i18n';
 import CatalogMaterialPicker from '@/components/CatalogMaterialPicker';
+import { useCurrency } from '@/lib/currencyContext';
+import {
+  convertCurrencyFromGbp,
+  resolveItemUnitCostGbp,
+} from '@/lib/fxRates';
 
 interface TechnicalIntakeModuleProps {
   onBack: () => void;
@@ -92,14 +97,17 @@ export default function TechnicalIntakeModule({
   );
   const selectedItem = catalogItems.find((i) => i.item_id === selectedItemId);
 
+  const { rates, formatMoneyFromGbp } = useCurrency();
   const consumptionRate = selectedItem?.consumption_rate
     ? Number(selectedItem.consumption_rate)
     : 1;
   const calculatedQty = Number((targetVolume * consumptionRate).toFixed(2));
-  const baseCost = selectedItem?.base_cost_eur
-    ? Number(selectedItem.base_cost_eur)
+  const baseCostGbp = selectedItem
+    ? resolveItemUnitCostGbp(selectedItem, rates)
     : 0;
-  const calculatedBudget = Number((calculatedQty * baseCost).toFixed(2));
+  const baseCostEur = convertCurrencyFromGbp(baseCostGbp, 'EUR', rates);
+  const calculatedBudget = Number((calculatedQty * baseCostEur).toFixed(2));
+  const calculatedBudgetGbp = Number((calculatedQty * baseCostGbp).toFixed(2));
 
   const handleGenerateTicket = async () => {
     if (!selectedBuildingId || !selectedItemId) {
@@ -473,7 +481,7 @@ export default function TechnicalIntakeModule({
                   {d.refUnitPrice}
                 </span>
                 <span className="text-xs font-light text-slate-900 dark:text-white">
-                  €{baseCost.toFixed(2)} /{' '}
+                  {formatMoneyFromGbp(baseCostGbp)} /{' '}
                   {selectedItem?.unit_of_measure || 'unit'}
                 </span>
               </div>
@@ -487,13 +495,8 @@ export default function TechnicalIntakeModule({
                     {d.lockedCeilingDesc}
                   </span>
                 </div>
-                <span className="text-xl font-light text-emerald-700 dark:text-emerald-400">
-                  €
-                  <span className="font-bold">
-                    {calculatedBudget.toLocaleString('en-US', {
-                      minimumFractionDigits: 2,
-                    })}
-                  </span>
+                <span className="text-xl font-bold text-emerald-700 dark:text-emerald-400">
+                  {formatMoneyFromGbp(calculatedBudgetGbp)}
                 </span>
               </div>
             </div>

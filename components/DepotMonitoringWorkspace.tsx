@@ -13,6 +13,7 @@ import { DICTIONARY } from '@/lib/i18n';
 import { exportDepotTransactionsCsv } from '@/lib/csvExport';
 import { hasMovementDocAlert } from '@/components/DepoManagementWorkspace';
 import { compressImageToWebP } from '@/lib/imageCompression';
+import { useCurrency } from '@/lib/currencyContext';
 
 const TIER_0_TO_2_FINANCIAL_ROLES: RoleTier[] = [
   'SYSTEM_ADMIN',
@@ -31,7 +32,81 @@ type LogTypeFilter =
   | 'OPENING_STOCK'
   | 'STOCK_ADJUSTMENT'
   | 'CATALOG_CREATED'
-  | 'CATALOG_UPDATED';
+  | 'CATALOG_UPDATED'
+  | 'CATALOG_DELETED';
+
+interface ResolvedTxItemMeta {
+  itemId: string;
+  legacyCode: string;
+  barcodeEan: string;
+  itemNameTr: string;
+  itemNameEn: string;
+  category: string;
+  unitOfMeasure: string;
+}
+
+function resolveTransactionItemMeta(tx: DepotTransaction): ResolvedTxItemMeta {
+  const item = tx.catalog_item;
+  const rawSnapshot = tx.changed_fields?.item_snapshot;
+  const snap =
+    rawSnapshot && typeof rawSnapshot === 'object'
+      ? (rawSnapshot as Record<string, unknown>)
+      : null;
+
+  return {
+    itemId:
+      item?.item_id ||
+      (snap && typeof snap.item_id === 'string' ? snap.item_id : '') ||
+      tx.catalog_item_id ||
+      '',
+    legacyCode:
+      item?.legacy_code ||
+      (snap && typeof snap.legacy_code === 'string' ? snap.legacy_code : '') ||
+      '',
+    barcodeEan:
+      item?.barcode_ean ||
+      (snap && typeof snap.barcode_ean === 'string' ? snap.barcode_ean : '') ||
+      '',
+    itemNameTr:
+      item?.item_name_tr ||
+      (snap && typeof snap.item_name_tr === 'string'
+        ? snap.item_name_tr
+        : '') ||
+      '',
+    itemNameEn:
+      item?.item_name_en ||
+      (snap && typeof snap.item_name_en === 'string'
+        ? snap.item_name_en
+        : '') ||
+      '',
+    category:
+      item?.category ||
+      (snap && typeof snap.category === 'string' ? snap.category : '') ||
+      '',
+    unitOfMeasure:
+      item?.unit_of_measure ||
+      (snap && typeof snap.unit_of_measure === 'string'
+        ? snap.unit_of_measure
+        : '') ||
+      '',
+  };
+}
+
+function formatCompactTimestamp(
+  iso: string | undefined | null,
+  lang: 'tr' | 'en'
+): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return '—';
+  return d.toLocaleString(lang === 'tr' ? 'tr-TR' : 'en-GB', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
 
 function getSignedMovementDelta(tx: DepotTransaction): number {
   if (tx.movement_type === 'OUTBOUND_HANDOVER') {
@@ -70,7 +145,8 @@ function isCatalogAuditType(movementType: string): boolean {
   return (
     movementType === 'CATALOG_MODIFICATION' ||
     movementType === 'CATALOG_CREATED' ||
-    movementType === 'CATALOG_UPDATED'
+    movementType === 'CATALOG_UPDATED' ||
+    movementType === 'CATALOG_DELETED'
   );
 }
 
@@ -134,6 +210,7 @@ export default function DepotMonitoringWorkspace({
   const tm = DICTIONARY[lang].monitoring;
   const td = DICTIONARY[lang].depot;
   const tc = DICTIONARY[lang].common;
+  const { displayCurrency, rates, formatMoneyFromEurLegacy } = useCurrency();
 
   const canViewFinancials = TIER_0_TO_2_FINANCIAL_ROLES.includes(currentRole);
   const canConfirm = canConfirmDepotHandover(currentRole);
@@ -167,6 +244,10 @@ export default function DepotMonitoringWorkspace({
     null
   );
   const [docDrawerSaving, setDocDrawerSaving] = useState<boolean>(false);
+  const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
+  const [hoveredTagKey, setHoveredTagKey] = useState<
+    Exclude<LogTypeFilter, 'ALL'> | null
+  >(null);
 
   const fetchMonitoringData = useCallback(async () => {
     try {
@@ -272,8 +353,9 @@ export default function DepotMonitoringWorkspace({
   const availableCategories = useMemo(() => {
     const set = new Set<string>();
     transactions.forEach((tx) => {
-      if (tx.catalog_item?.category) {
-        set.add(tx.catalog_item.category);
+      const meta = resolveTransactionItemMeta(tx);
+      if (meta.category) {
+        set.add(meta.category);
       }
     });
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'tr'));
@@ -360,9 +442,10 @@ export default function DepotMonitoringWorkspace({
       if (filterDepot !== 'ALL' && tx.depot_id !== filterDepot) {
         return false;
       }
+      const resolvedMeta = resolveTransactionItemMeta(tx);
       if (
         filterCategory !== 'ALL' &&
-        tx.catalog_item?.category !== filterCategory
+        resolvedMeta.category !== filterCategory
       ) {
         return false;
       }
@@ -382,7 +465,6 @@ export default function DepotMonitoringWorkspace({
 
       if (!query) return true;
 
-      const item = tx.catalog_item;
       const changedSummary = formatChangedFieldsBadgeList(tx.changed_fields);
       const haystack = [
         tx.transaction_code || '',
@@ -395,11 +477,11 @@ export default function DepotMonitoringWorkspace({
         tx.target_unit_label || '',
         tx.actor_name || '',
         tx.notes || '',
-        item?.item_name_tr || '',
-        item?.item_name_en || '',
-        item?.legacy_code || '',
-        item?.barcode_ean || '',
-        item?.category || '',
+        resolvedMeta.itemNameTr,
+        resolvedMeta.itemNameEn,
+        resolvedMeta.legacyCode,
+        resolvedMeta.barcodeEan,
+        resolvedMeta.category,
         changedSummary.action,
         ...changedSummary.items,
       ]
@@ -496,6 +578,8 @@ export default function DepotMonitoringWorkspace({
       canViewFinancials,
       depotLocations,
       scopeSlug,
+      displayCurrency,
+      rates,
     });
   };
 
@@ -555,7 +639,7 @@ export default function DepotMonitoringWorkspace({
         }
         const form = new FormData();
         form.append('purpose', 'OPENING_STOCK_RECEIPT');
-        form.append('catalog_item_id', selectedTxForDocs.catalog_item_id);
+        form.append('catalog_item_id', selectedTxForDocs.catalog_item_id || '');
         form.append('transaction_id', selectedTxForDocs.transaction_id);
         form.append('actor_role', currentRole);
         form.append(
@@ -621,10 +705,88 @@ export default function DepotMonitoringWorkspace({
     }
   };
 
+  const eventTagConfigs: {
+    key: Exclude<LogTypeFilter, 'ALL'>;
+    label: string;
+    dotClass: string;
+    ringClass: string;
+    pillClass: string;
+  }[] = [
+    {
+      key: 'INBOUND_RECEIPT',
+      label: tm.logTypeInbound,
+      dotClass: 'bg-emerald-500',
+      ringClass: 'ring-emerald-500',
+      pillClass:
+        'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-400',
+    },
+    {
+      key: 'OUTBOUND_HANDOVER',
+      label: tm.logTypeOutbound,
+      dotClass: 'bg-amber-500',
+      ringClass: 'ring-amber-500',
+      pillClass:
+        'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-400',
+    },
+    {
+      key: 'OPENING_STOCK',
+      label: tm.logTypeOpeningStock,
+      dotClass: 'bg-sky-500',
+      ringClass: 'ring-sky-500',
+      pillClass:
+        'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 border border-sky-200 dark:border-sky-800/60',
+    },
+    {
+      key: 'STOCK_ADJUSTMENT',
+      label: tm.logTypeStockAdjustment,
+      dotClass: 'bg-blue-600',
+      ringClass: 'ring-blue-600',
+      pillClass:
+        'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200 dark:border-blue-800/60',
+    },
+    {
+      key: 'CATALOG_CREATED',
+      label: tm.logTypeCatalogCreated,
+      dotClass: 'bg-purple-600',
+      ringClass: 'ring-purple-600',
+      pillClass:
+        'bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-300 border border-purple-200 dark:border-purple-800/60',
+    },
+    {
+      key: 'CATALOG_UPDATED',
+      label: tm.logTypeCatalogUpdated,
+      dotClass: 'bg-fuchsia-600',
+      ringClass: 'ring-fuchsia-600',
+      pillClass:
+        'bg-fuchsia-100 text-fuchsia-800 dark:bg-fuchsia-950/60 dark:text-fuchsia-300 border border-fuchsia-200 dark:border-fuchsia-800/60',
+    },
+    {
+      key: 'CATALOG_DELETED',
+      label: tm.logTypeCatalogDeleted,
+      dotClass: 'bg-rose-600',
+      ringClass: 'ring-rose-600',
+      pillClass:
+        'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60',
+    },
+  ];
+
+  const resolveEventVisual = (movementType: string) => {
+    const normalized =
+      movementType === 'CATALOG_MODIFICATION' ? 'CATALOG_UPDATED' : movementType;
+    return eventTagConfigs.find((c) => c.key === normalized) || null;
+  };
+
   const renderMovementBadge = (tx: DepotTransaction) => {
+    if (tx.movement_type === 'CATALOG_DELETED') {
+      return (
+        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60">
+          {td.catalogDeletedType}
+        </span>
+      );
+    }
     if (tx.movement_type === 'CATALOG_CREATED') {
       return (
-        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/60">
+        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300 border border-violet-200 dark:border-violet-800/60">
           {td.catalogCreatedType}
         </span>
       );
@@ -634,7 +796,7 @@ export default function DepotMonitoringWorkspace({
       tx.movement_type === 'CATALOG_MODIFICATION'
     ) {
       return (
-        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300 border border-violet-200 dark:border-violet-800/60">
+        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800/60">
           {td.catalogUpdatedType}
         </span>
       );
@@ -648,7 +810,7 @@ export default function DepotMonitoringWorkspace({
     }
     if (tx.movement_type === 'STOCK_ADJUSTMENT') {
       return (
-        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60">
+        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200 dark:border-blue-800/60">
           {td.adjustmentType}
         </span>
       );
@@ -813,34 +975,74 @@ export default function DepotMonitoringWorkspace({
 
       {/* Unified Movements & Modifications Ledger Container */}
       <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 shadow-xs space-y-4">
-        {/* Top Toolbar: Event Type Quick Pills + Export CSV + Unified Filters Popover */}
+        {/* Top Toolbar: Color-Coded Event Tag Bar (macOS Finder / ClickUp / Asana Style) + Export CSV + Filters */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
-          {/* Quick Log Type Selector Pills */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                { key: 'ALL', label: tm.logTypeAll },
-                { key: 'INBOUND_RECEIPT', label: tm.logTypeInbound },
-                { key: 'OUTBOUND_HANDOVER', label: tm.logTypeOutbound },
-                { key: 'OPENING_STOCK', label: tm.logTypeOpeningStock },
-                { key: 'STOCK_ADJUSTMENT', label: tm.logTypeStockAdjustment },
-                { key: 'CATALOG_CREATED', label: tm.logTypeCatalogCreated },
-                { key: 'CATALOG_UPDATED', label: tm.logTypeCatalogUpdated },
-              ] as { key: LogTypeFilter; label: string }[]
-            ).map((opt) => (
-              <button
-                key={opt.key}
-                type="button"
-                onClick={() => setLogTypeFilter(opt.key)}
-                className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                  logTypeFilter === opt.key
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
+          {/* Sleek Color-Coded Event Tag Dots + All Pill + Active Tag Chip */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setLogTypeFilter('ALL')}
+              className={`h-8 px-3 rounded-full text-[11px] font-bold transition-all cursor-pointer border ${
+                logTypeFilter === 'ALL'
+                  ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950 border-slate-900 dark:border-white shadow-2xs'
+                  : 'bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              {tm.logTypeAll}
+            </button>
+
+            <div
+              className="flex items-center flex-wrap gap-2"
+              onMouseLeave={() => setHoveredTagKey(null)}
+            >
+              {eventTagConfigs.map((tag) => {
+                const isSelected = logTypeFilter === tag.key;
+                const isExpanded = isSelected || hoveredTagKey === tag.key;
+                return (
+                  <button
+                    key={tag.key}
+                    type="button"
+                    title={tag.label}
+                    aria-label={tag.label}
+                    aria-pressed={isSelected}
+                    onMouseEnter={() => setHoveredTagKey(tag.key)}
+                    onFocus={() => setHoveredTagKey(tag.key)}
+                    onBlur={() =>
+                      setHoveredTagKey((prev) =>
+                        prev === tag.key ? null : prev
+                      )
+                    }
+                    onClick={() =>
+                      setLogTypeFilter((prev) =>
+                        prev === tag.key ? 'ALL' : tag.key
+                      )
+                    }
+                    className={`group relative h-6 rounded-full inline-flex items-center shrink-0 overflow-hidden whitespace-nowrap border border-black/15 dark:border-white/25 transition-all duration-200 ease-out cursor-pointer ${tag.dotClass} text-white ${
+                      isExpanded
+                        ? 'max-w-[220px] px-2.5 gap-1.5 shadow-xs'
+                        : 'w-6 max-w-6 justify-center'
+                    }`}
+                  >
+                    <span
+                      className={`rounded-full shrink-0 bg-white transition-all duration-200 ${
+                        isExpanded
+                          ? 'w-2 h-2 opacity-100'
+                          : 'w-0 h-0 opacity-0'
+                      }`}
+                    />
+                    <span
+                      className={`text-[10px] font-bold tracking-tight transition-all duration-200 overflow-hidden ${
+                        isExpanded
+                          ? 'max-w-[180px] opacity-100'
+                          : 'max-w-0 opacity-0 pointer-events-none'
+                      }`}
+                    >
+                      {tag.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Right Toolbar: Export CSV & Unified Filters Popover */}
@@ -963,6 +1165,9 @@ export default function DepotMonitoringWorkspace({
                         </option>
                         <option value="CATALOG_UPDATED">
                           {tm.logTypeCatalogUpdated}
+                        </option>
+                        <option value="CATALOG_DELETED">
+                          {tm.logTypeCatalogDeleted}
                         </option>
                       </select>
                     </div>
@@ -1194,6 +1399,9 @@ export default function DepotMonitoringWorkspace({
                 <option value="CATALOG_UPDATED">
                   {tm.logTypeCatalogUpdated}
                 </option>
+                <option value="CATALOG_DELETED">
+                  {tm.logTypeCatalogDeleted}
+                </option>
               </select>
             </div>
 
@@ -1268,8 +1476,8 @@ export default function DepotMonitoringWorkspace({
           </svg>
         </div>
 
-        {/* Mobile (< md) Summary Cards */}
-        <div className="md:hidden space-y-3">
+        {/* Mobile (< md) Minimalist 2-Line Accordion Cards */}
+        <div className="md:hidden space-y-2">
           {loading ? (
             <div className="p-8 text-center text-xs font-light text-slate-400 rounded-xl border border-slate-200 dark:border-slate-800">
               {tc.loading}
@@ -1280,122 +1488,228 @@ export default function DepotMonitoringWorkspace({
             </div>
           ) : (
             filteredTransactions.map((tx) => {
-              const item = tx.catalog_item;
+              const meta = resolveTransactionItemMeta(tx);
               const isOpening = tx.movement_type === 'OPENING_STOCK';
               const isAdjustment = tx.movement_type === 'STOCK_ADJUSTMENT';
+              const isDeleted = tx.movement_type === 'CATALOG_DELETED';
+              const isMod = isCatalogAuditType(tx.movement_type);
               const signedDelta = getSignedMovementDelta(tx);
               const isNegative = signedDelta < 0;
-              const isMod = isCatalogAuditType(tx.movement_type);
+              const isExpanded = expandedRowId === tx.transaction_id;
+              const visual = resolveEventVisual(tx.movement_type);
               const modSummary = formatChangedFieldsBadgeList(
                 tx.changed_fields
               );
+              const itemTitle =
+                (lang === 'tr'
+                  ? meta.itemNameTr
+                  : meta.itemNameEn || meta.itemNameTr) ||
+                meta.legacyCode ||
+                '—';
 
               return (
                 <div
                   key={`mob-tx-${tx.transaction_id}`}
-                  className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/60 p-3.5 space-y-2.5"
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 overflow-hidden"
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="font-mono text-xs font-bold text-slate-900 dark:text-white">
-                        {tx.transaction_code}
-                      </div>
-                      <div className="text-[10px] font-light text-slate-400">
-                        {tx.created_at
-                          ? new Date(tx.created_at).toLocaleString(
-                              lang === 'tr' ? 'tr-TR' : 'en-US'
-                            )
-                          : '—'}
-                      </div>
-                    </div>
-                    {renderMovementBadge(tx)}
-                  </div>
-
-                  <div>
-                    <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                      {lang === 'tr'
-                        ? item?.item_name_tr
-                        : item?.item_name_en || item?.item_name_tr || '—'}
-                    </div>
-                    <div className="text-[10px] font-mono font-light text-slate-400">
-                      {item?.legacy_code || tx.catalog_item_id} • {tx.depot_id}
-                    </div>
-                  </div>
-
-                  {isMod ? (
-                    <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 space-y-1 text-[11px]">
-                      <div className="font-bold text-slate-700 dark:text-slate-200">
-                        {tx.actor_name || 'System'}
-                      </div>
-                      <div className="font-light text-slate-500 dark:text-slate-400">
-                        {modSummary.items.length > 0
-                          ? modSummary.items.join(' • ')
-                          : tx.notes || modSummary.action || '—'}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-2 gap-2 text-xs">
-                      <div className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
-                        <span className="text-[9px] font-bold uppercase text-slate-400 block">
-                          {tm.thAmount}
-                        </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedRowId((prev) =>
+                        prev === tx.transaction_id ? null : tx.transaction_id
+                      )
+                    }
+                    aria-expanded={isExpanded}
+                    className="w-full px-3 py-2.5 text-left space-y-1 cursor-pointer hover:bg-slate-100/70 dark:hover:bg-slate-800/40 transition-colors"
+                  >
+                    {/* Line 1: Color Dot + Bold Item Name + Bold Qty/Action */}
+                    <div className="flex items-center justify-between gap-2 min-w-0">
+                      <div className="flex items-center gap-2 min-w-0">
                         <span
-                          className={`text-sm font-bold ${
-                            isNegative
-                              ? 'text-amber-600 dark:text-amber-400'
-                              : 'text-emerald-600 dark:text-emerald-400'
+                          className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                            visual?.dotClass || 'bg-slate-400'
                           }`}
-                        >
-                          {isNegative ? '-' : '+'}
-                          {Math.abs(signedDelta)} {item?.unit_of_measure}
+                        />
+                        <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                          {itemTitle}
                         </span>
-                        {isAdjustment && tx.notes && (
-                          <span className="block text-[10px] font-light text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                            {tx.notes}
-                          </span>
-                        )}
                       </div>
+                      <span
+                        className={`text-xs font-bold font-mono shrink-0 ${
+                          isDeleted
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : isMod
+                            ? 'text-indigo-600 dark:text-indigo-400'
+                            : isNegative
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-emerald-600 dark:text-emerald-400'
+                        }`}
+                      >
+                        {isDeleted
+                          ? 'DEL'
+                          : isMod
+                          ? 'MOD'
+                          : `${isNegative ? '-' : '+'}${Math.abs(
+                              signedDelta
+                            )} ${meta.unitOfMeasure}`.trim()}
+                      </span>
+                    </div>
 
-                      <div className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
-                        <span className="text-[9px] font-bold uppercase text-slate-400 block">
-                          {td.thValuedCost}
-                        </span>
-                        {canViewFinancials ? (
-                          <span className="text-sm font-light text-slate-800 dark:text-slate-200">
-                            €
-                            {Number(
-                              tx.final_valued_cost_eur || 0
-                            ).toLocaleString('en-US', {
-                              minimumFractionDigits: 2,
-                            })}
+                    {/* Line 2: Lightweight Grey Code • Date • Actor + Compact Status + Chevron */}
+                    <div className="flex items-center justify-between gap-2 min-w-0">
+                      <span className="text-[10px] font-light text-slate-500 dark:text-slate-400 truncate">
+                        {tx.transaction_code} •{' '}
+                        {formatCompactTimestamp(tx.created_at, lang)} •{' '}
+                        {tx.actor_name || '—'}
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {isDeleted ? (
+                          <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+                            {td.deletedStatusBadge}
+                          </span>
+                        ) : isMod || isAdjustment ? (
+                          <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                            ✓ {lang === 'tr' ? 'KAYDEDİLDİ' : 'LOGGED'}
+                          </span>
+                        ) : isOpening && hasMovementDocAlert(tx) ? (
+                          <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+                            {td.docsPendingBadge}
+                          </span>
+                        ) : tx.delivery_confirmed ? (
+                          <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                            ✓ {td.delivered}
                           </span>
                         ) : (
-                          <span className="text-[10px] font-bold text-slate-400">
-                            {tm.financialMasked}
+                          <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
+                            ⏳ {td.pendingDelivery}
                           </span>
                         )}
+                        <svg
+                          className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-150 ${
+                            isExpanded ? 'rotate-180' : ''
+                          }`}
+                          fill="none"
+                          stroke="currentColor"
+                          viewBox="0 0 24 24"
+                        >
+                          <path
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            strokeWidth="2"
+                            d="M19 9l-7 7-7-7"
+                          />
+                        </svg>
                       </div>
                     </div>
-                  )}
+                  </button>
 
-                  {!isMod && canViewFinancials && hasMovementDocAlert(tx) && (
-                    <button
-                      type="button"
-                      onClick={() => handleOpenDocDrawer(tx)}
-                      className="w-full min-h-[38px] px-3 py-1.5 text-[11px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 rounded-xl cursor-pointer"
-                    >
-                      {lang === 'tr' ? 'Evrak Tamamla' : 'Resolve Docs'}
-                    </button>
-                  )}
-                  {isOpening && tx.receipt_document_url && (
-                    <a
-                      href={tx.receipt_document_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="block w-full text-center min-h-[36px] px-3 py-1.5 text-[11px] font-bold text-cyan-700 dark:text-cyan-300 bg-cyan-50 dark:bg-cyan-950/50 border border-cyan-200 dark:border-cyan-800 rounded-xl"
-                    >
-                      {tm.viewOpeningReceipt}
-                    </a>
+                  {isExpanded && (
+                    <div className="px-3 pb-3 pt-2 border-t border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#0f172a] space-y-2 text-[11px] animate-fade-in">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        {renderMovementBadge(tx)}
+                        <span className="font-mono text-[10px] font-light text-slate-500 dark:text-slate-400">
+                          {meta.legacyCode || meta.itemId}
+                          {meta.category ? ` • ${meta.category}` : ''}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <span className="text-[9px] font-bold uppercase text-slate-400 block">
+                            {tm.detailTargetDepot}
+                          </span>
+                          <span className="font-light text-slate-700 dark:text-slate-300 break-words">
+                            {tx.target_building_id
+                              ? `${tx.target_building_id}${
+                                  tx.target_unit_label
+                                    ? ` • ${tx.target_unit_label}`
+                                    : ''
+                                }`
+                              : tx.supplier_name || tx.depot_id}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[9px] font-bold uppercase text-slate-400 block">
+                            {td.thValuedCost}
+                          </span>
+                          <span className="font-light text-slate-800 dark:text-slate-200">
+                            {canViewFinancials
+                              ? isMod
+                                ? '—'
+                                : formatMoneyFromEurLegacy(
+                                    Number(tx.final_valued_cost_eur || 0)
+                                  )
+                              : tm.financialMasked}
+                          </span>
+                        </div>
+                      </div>
+
+                      {(tx.notes || modSummary.items.length > 0) && (
+                        <div>
+                          <span className="text-[9px] font-bold uppercase text-slate-400 block">
+                            {isDeleted
+                              ? tm.detailDeletionReason
+                              : tm.detailReasonNotes}
+                          </span>
+                          <span className="font-light text-slate-700 dark:text-slate-300 break-words">
+                            {modSummary.items.length > 0
+                              ? `${modSummary.items.join(' • ')}${
+                                  tx.notes ? ` — ${tx.notes}` : ''
+                                }`
+                              : tx.notes || '—'}
+                          </span>
+                        </div>
+                      )}
+
+                      {!isMod && !isAdjustment && (
+                        <div className="text-[10px] font-mono font-light text-slate-500">
+                          {lang === 'tr' ? 'İrsaliye' : 'Dispatch'}:{' '}
+                          {tx.irsaliye_number || td.docMissing} •{' '}
+                          {lang === 'tr' ? 'Fatura' : 'Invoice'}:{' '}
+                          {tx.invoice_number || td.docMissing}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {isOpening && tx.receipt_document_url && (
+                          <a
+                            href={tx.receipt_document_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="h-8 px-3 rounded-lg text-[11px] font-bold text-cyan-700 dark:text-cyan-300 bg-cyan-50 dark:bg-cyan-950/50 border border-cyan-200 dark:border-cyan-800 inline-flex items-center"
+                          >
+                            {tm.viewOpeningReceipt}
+                          </a>
+                        )}
+                        {!isMod &&
+                          !isAdjustment &&
+                          canViewFinancials &&
+                          hasMovementDocAlert(tx) && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenDocDrawer(tx)}
+                              className="h-8 px-3 text-[11px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 rounded-lg cursor-pointer"
+                            >
+                              {lang === 'tr' ? 'Evrak Tamamla' : 'Resolve Docs'}
+                            </button>
+                          )}
+                        {!isMod &&
+                          !isAdjustment &&
+                          !isOpening &&
+                          !tx.delivery_confirmed &&
+                          canConfirm && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleConfirmDelivery(tx.transaction_id)
+                              }
+                              className="h-8 px-3 rounded-lg text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+                            >
+                              {td.btnConfirmDelivery}
+                            </button>
+                          )}
+                      </div>
+                    </div>
                   )}
                 </div>
               );
@@ -1403,26 +1717,23 @@ export default function DepotMonitoringWorkspace({
           )}
         </div>
 
-        {/* Desktop (md:+) Unified Movement & Modification Table */}
+        {/* Desktop (md:+) Minimalist Single-Line 5-Column Strict Accordion Table */}
         <div className="hidden md:block w-full overflow-x-auto touch-scroll-x rounded-xl border border-slate-200 dark:border-slate-800">
           <table className="min-w-full divide-y divide-slate-200 dark:divide-slate-800 text-left text-xs">
             <thead className="bg-blue-50/95 dark:bg-blue-950/45 border-b border-blue-200 dark:border-blue-800/60 font-bold uppercase text-[10px] text-blue-950 dark:text-blue-100 tracking-wider">
               <tr>
                 <th className="px-4 py-3">{td.thTxCode}</th>
                 <th className="px-4 py-3">{td.thMaterial}</th>
-                <th className="px-4 py-3">{tm.thDetails}</th>
-                <th className="px-4 py-3">{tm.thActor}</th>
                 <th className="px-4 py-3 text-right">{tm.thAmount}</th>
-                <th className="px-4 py-3 text-right">{td.thValuedCost}</th>
-                <th className="px-4 py-3">{td.thDocs}</th>
-                <th className="px-4 py-3 text-center">{td.thDeliveryStatus}</th>
+                <th className="px-4 py-3">{tm.thActor}</th>
+                <th className="px-4 py-3 text-right">{td.thDeliveryStatus}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-slate-700 dark:text-slate-300 font-sans">
               {loading ? (
                 <tr>
                   <td
-                    colSpan={8}
+                    colSpan={5}
                     className="px-4 py-8 text-center text-slate-400 font-light"
                   >
                     {tc.loading}
@@ -1431,7 +1742,7 @@ export default function DepotMonitoringWorkspace({
               ) : filteredTransactions.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={8}
+                    colSpan={5}
                     className="px-4 py-10 text-center font-light text-slate-400"
                   >
                     {tm.emptyLogs}
@@ -1439,292 +1750,371 @@ export default function DepotMonitoringWorkspace({
                 </tr>
               ) : (
                 filteredTransactions.map((tx) => {
-                  const item = tx.catalog_item;
+                  const meta = resolveTransactionItemMeta(tx);
                   const isOutbound = tx.movement_type === 'OUTBOUND_HANDOVER';
                   const isOpening = tx.movement_type === 'OPENING_STOCK';
                   const isAdjustment = tx.movement_type === 'STOCK_ADJUSTMENT';
+                  const isDeleted = tx.movement_type === 'CATALOG_DELETED';
+                  const isMod = isCatalogAuditType(tx.movement_type);
                   const signedDelta = getSignedMovementDelta(tx);
                   const isNegative = signedDelta < 0;
-                  const isMod = isCatalogAuditType(tx.movement_type);
+                  const isExpanded = expandedRowId === tx.transaction_id;
+                  const visual = resolveEventVisual(tx.movement_type);
                   const modSummary = formatChangedFieldsBadgeList(
                     tx.changed_fields
                   );
+                  const itemTitle =
+                    (lang === 'tr'
+                      ? meta.itemNameTr
+                      : meta.itemNameEn || meta.itemNameTr) ||
+                    meta.legacyCode ||
+                    '—';
+
+                  const purgedQty =
+                    isDeleted &&
+                    typeof tx.changed_fields?.purged_on_hand_qty === 'number'
+                      ? tx.changed_fields.purged_on_hand_qty
+                      : null;
+                  const purgedTxCount =
+                    isDeleted &&
+                    typeof tx.changed_fields?.purged_transaction_count ===
+                      'number'
+                      ? tx.changed_fields.purged_transaction_count
+                      : null;
 
                   return (
-                    <tr
-                      key={tx.transaction_id}
-                      className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
-                    >
-                      <td className="px-4 py-3">
-                        <div className="font-mono font-bold text-slate-900 dark:text-white">
-                          {tx.transaction_code}
-                        </div>
-                        <div className="text-[10px] font-light text-slate-400">
-                          {tx.created_at
-                            ? new Date(tx.created_at).toLocaleString(
-                                lang === 'tr' ? 'tr-TR' : 'en-US'
-                              )
-                            : '—'}
-                        </div>
-                        <div className="mt-1">{renderMovementBadge(tx)}</div>
-                      </td>
-
-                      <td className="px-4 py-3">
-                        <div className="font-bold text-slate-900 dark:text-slate-100">
-                          {lang === 'tr'
-                            ? item?.item_name_tr
-                            : item?.item_name_en || item?.item_name_tr || '—'}
-                        </div>
-                        <div className="text-[10px] font-mono font-light text-slate-400">
-                          {item?.legacy_code || tx.catalog_item_id}
-                          {item?.category ? ` • ${item.category}` : ''}
-                        </div>
-                      </td>
-
-                      <td className="px-4 py-3 max-w-xs">
-                        {isMod ? (
-                          <div className="space-y-1">
-                            {modSummary.action && (
-                              <span className="inline-block px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                                {modSummary.action}
-                              </span>
-                            )}
-                            {modSummary.items.length > 0 ? (
-                              <div className="text-[11px] font-light text-slate-600 dark:text-slate-300 break-words">
-                                {modSummary.items.slice(0, 3).join(' • ')}
-                                {modSummary.items.length > 3
-                                  ? ` (+${modSummary.items.length - 3})`
-                                  : ''}
-                              </div>
-                            ) : (
-                              <div className="text-[11px] font-light text-slate-500 dark:text-slate-400 break-words">
-                                {tx.notes || '—'}
-                              </div>
-                            )}
-                          </div>
-                        ) : isAdjustment ? (
-                          <div className="space-y-0.5">
-                            {modSummary.items.length > 0 && (
-                              <div className="text-[11px] font-mono font-bold text-amber-700 dark:text-amber-300">
-                                {modSummary.items[0]}
-                              </div>
-                            )}
-                            <div className="text-[11px] font-light text-slate-500 dark:text-slate-400 break-words">
-                              {tx.notes || '—'}
-                            </div>
-                          </div>
-                        ) : isOutbound ? (
-                          <div>
-                            <div className="font-bold text-slate-800 dark:text-slate-200">
-                              {tx.target_building_id || '—'}
-                            </div>
-                            {tx.target_unit_label && (
-                              <div className="text-[11px] font-light text-slate-400">
-                                {lang === 'tr'
-                                  ? 'Daire / Mahal:'
-                                  : 'Unit / Room:'}{' '}
-                                {tx.target_unit_label}
-                              </div>
-                            )}
-                            {tx.requisition_id ? (
-                              <div className="text-[10px] font-mono font-bold text-blue-600 dark:text-blue-400">
-                                {tx.requisition_id}
-                              </div>
-                            ) : (
-                              <div className="text-[10px] font-mono text-rose-500 font-bold">
-                                {td.reqMissing}
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <div className="text-[11px] font-light text-slate-500 dark:text-slate-400">
-                            {tx.supplier_name || 'Caesar Central Supply'}
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="px-4 py-3 text-[11px] font-light text-slate-700 dark:text-slate-300">
-                        {tx.actor_name || tx.confirmed_by_uuid || '—'}
-                      </td>
-
-                      <td className="px-4 py-3 text-right">
-                        {isMod ? (
-                          <span className="text-[11px] font-mono font-light text-slate-400">
-                            MOD
-                          </span>
-                        ) : (
-                          <>
+                    <React.Fragment key={tx.transaction_id}>
+                      <tr
+                        onClick={() =>
+                          setExpandedRowId((prev) =>
+                            prev === tx.transaction_id
+                              ? null
+                              : tx.transaction_id
+                          )
+                        }
+                        aria-expanded={isExpanded}
+                        className={`cursor-pointer transition-colors ${
+                          isExpanded
+                            ? 'bg-blue-50/50 dark:bg-blue-950/20'
+                            : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
+                        }`}
+                      >
+                        {/* 1. Event & Code + Lightweight Subtext Timestamp */}
+                        <td className="px-4 py-2.5 whitespace-nowrap">
+                          <div className="flex items-center gap-2">
                             <span
-                              className={`text-sm font-light ${
-                                isNegative
-                                  ? 'text-amber-600 dark:text-amber-400'
-                                  : 'text-emerald-600 dark:text-emerald-400'
+                              className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                                visual?.dotClass || 'bg-slate-400'
                               }`}
-                            >
-                              {isNegative ? '-' : '+'}
-                              {Math.abs(signedDelta)}
+                            />
+                            {renderMovementBadge(tx)}
+                            <span className="font-mono font-bold text-slate-900 dark:text-white">
+                              {tx.transaction_code}
                             </span>
-                            <span className="text-[11px] font-light text-slate-400 ml-1">
-                              {item?.unit_of_measure}
+                            <span className="text-[10px] font-light text-slate-400">
+                              {formatCompactTimestamp(tx.created_at, lang)}
                             </span>
-                          </>
-                        )}
-                      </td>
+                          </div>
+                        </td>
 
-                      <td className="px-4 py-3 text-right font-light text-slate-800 dark:text-slate-200">
-                        {canViewFinancials ? (
-                          isMod ? (
-                            <span className="text-slate-400">—</span>
+                        {/* 2. Material / Item + Lightweight Subtext SKU • Category */}
+                        <td className="px-4 py-2.5 max-w-xs">
+                          <div className="flex items-baseline gap-2 min-w-0">
+                            <span className="font-bold text-slate-900 dark:text-slate-100 truncate">
+                              {itemTitle}
+                            </span>
+                            <span className="text-[10px] font-mono font-light text-slate-400 shrink-0 truncate max-w-[170px]">
+                              {meta.legacyCode || meta.itemId}
+                              {meta.category ? ` • ${meta.category}` : ''}
+                            </span>
+                          </div>
+                        </td>
+
+                        {/* 3. Qty / Action */}
+                        <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                          {isDeleted ? (
+                            <span className="text-[11px] font-mono font-bold text-rose-600 dark:text-rose-400">
+                              DEL
+                            </span>
+                          ) : isMod ? (
+                            <span className="text-[11px] font-mono font-bold text-indigo-600 dark:text-indigo-400">
+                              MOD
+                            </span>
                           ) : (
                             <>
-                              €
-                              {Number(
-                                tx.final_valued_cost_eur || 0
-                              ).toLocaleString('en-US', {
-                                minimumFractionDigits: 2,
-                              })}
+                              <span
+                                className={`text-xs font-bold font-mono ${
+                                  isNegative
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : 'text-emerald-600 dark:text-emerald-400'
+                                }`}
+                              >
+                                {isNegative ? '-' : '+'}
+                                {Math.abs(signedDelta)}
+                              </span>
+                              <span className="text-[10px] font-light text-slate-400 ml-1">
+                                {meta.unitOfMeasure}
+                              </span>
                             </>
-                          )
-                        ) : (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-                            {tm.financialMasked}
-                          </span>
-                        )}
-                      </td>
+                          )}
+                        </td>
 
-                      <td className="px-4 py-3">
-                        {isMod || isAdjustment ? (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-light bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400">
-                            {lang === 'tr' ? 'Denetim Kaydı' : 'Audit Entry'}
+                        {/* 4. Performed By */}
+                        <td className="px-4 py-2.5 whitespace-nowrap">
+                          <span className="font-bold text-slate-700 dark:text-slate-200">
+                            {tx.actor_name || tx.confirmed_by_uuid || '—'}
                           </span>
-                        ) : isOpening ? (
-                          <div className="flex flex-col space-y-1">
-                            {tx.receipt_document_url ? (
-                              <a
-                                href={tx.receipt_document_url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 text-[11px] font-bold text-cyan-700 dark:text-cyan-300 underline"
-                              >
-                                {tm.viewOpeningReceipt}
-                              </a>
-                            ) : tx.irsaliye_number ? (
-                              <div className="text-[11px]">
-                                <span className="text-[10px] text-slate-400 font-light mr-1">
-                                  {lang === 'tr' ? 'İrsaliye:' : 'Dispatch:'}
+                        </td>
+
+                        {/* 5. Status & Accordion Chevron */}
+                        <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-2">
+                            {isDeleted ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                                {td.deletedStatusBadge}
+                              </span>
+                            ) : isMod || isAdjustment ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                ✓ {lang === 'tr' ? 'KAYDEDİLDİ' : 'LOGGED'}
+                              </span>
+                            ) : isOpening ? (
+                              hasMovementDocAlert(tx) ? (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                                  ⏳ {td.docsPendingBadge}
                                 </span>
-                                <span className="font-mono text-slate-800 dark:text-slate-200 font-light">
-                                  {tx.irsaliye_number}
+                              ) : (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-100 text-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-800">
+                                  ✓ {td.docsOk}
                                 </span>
-                              </div>
+                              )
+                            ) : tx.delivery_confirmed ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-400">
+                                ✓ {td.delivered}
+                              </span>
                             ) : (
-                              <span className="text-rose-500 text-[11px] font-bold">
-                                {td.docsPendingBadge}
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-400">
+                                ⏳ {td.pendingDelivery}
                               </span>
                             )}
-                            {canViewFinancials && hasMovementDocAlert(tx) && (
-                              <button
-                                type="button"
-                                onClick={() => handleOpenDocDrawer(tx)}
-                                className="mt-1 min-h-[32px] px-2.5 py-1 text-[10px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 rounded-lg hover:bg-amber-100 transition-colors w-fit cursor-pointer"
-                              >
-                                {lang === 'tr'
-                                  ? 'Evrak Tamamla'
-                                  : 'Resolve Docs'}
-                              </button>
-                            )}
+                            <svg
+                              className={`w-4 h-4 text-slate-400 transition-transform duration-150 ${
+                                isExpanded ? 'rotate-180' : ''
+                              }`}
+                              fill="none"
+                              stroke="currentColor"
+                              viewBox="0 0 24 24"
+                            >
+                              <path
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                strokeWidth="2"
+                                d="M19 9l-7 7-7-7"
+                              />
+                            </svg>
                           </div>
-                        ) : (
-                          <div className="flex flex-col space-y-1">
-                            <div className="text-[11px]">
-                              <span className="text-[10px] text-slate-400 font-light mr-1">
-                                {lang === 'tr' ? 'İrsaliye:' : 'Dispatch:'}
-                              </span>
-                              {tx.irsaliye_number ? (
-                                <span className="font-mono text-slate-800 dark:text-slate-200 font-light">
-                                  {tx.irsaliye_number}
-                                </span>
-                              ) : (
-                                <span className="text-rose-500 font-bold">
-                                  {td.docMissing}
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[11px]">
-                              <span className="text-[10px] text-slate-400 font-light mr-1">
-                                {lang === 'tr' ? 'Fatura:' : 'Invoice:'}
-                              </span>
-                              {tx.invoice_number ? (
-                                <span className="font-mono text-slate-800 dark:text-slate-200 font-light">
-                                  {tx.invoice_number}
-                                </span>
-                              ) : (
-                                <span className="text-rose-500 font-bold">
-                                  {td.docMissing}
-                                </span>
-                              )}
-                            </div>
+                        </td>
+                      </tr>
 
-                            {canViewFinancials && hasMovementDocAlert(tx) && (
-                              <button
-                                type="button"
-                                onClick={() => handleOpenDocDrawer(tx)}
-                                className="mt-1 min-h-[32px] px-2.5 py-1 text-[10px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 rounded-lg hover:bg-amber-100 transition-colors w-fit cursor-pointer"
-                              >
-                                {lang === 'tr'
-                                  ? 'Evrak Tamamla'
-                                  : 'Resolve Docs'}
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </td>
+                      {isExpanded && (
+                        <tr className="bg-slate-50/90 dark:bg-slate-900/70">
+                          <td colSpan={5} className="px-4 py-3.5">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                              {/* Detail 1: Target / Depot / Project */}
+                              <div className="p-2.5 rounded-xl bg-white dark:bg-[#0f172a] border border-slate-200/80 dark:border-slate-800 space-y-1">
+                                <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400 block">
+                                  {tm.detailTargetDepot}
+                                </span>
+                                {isOutbound ? (
+                                  <div className="space-y-0.5">
+                                    <div className="font-bold text-slate-800 dark:text-slate-200">
+                                      {tx.target_building_id || '—'}
+                                    </div>
+                                    {tx.target_unit_label && (
+                                      <div className="text-[11px] font-light text-slate-500">
+                                        {tx.target_unit_label}
+                                      </div>
+                                    )}
+                                    <div className="text-[10px] font-mono text-blue-600 dark:text-blue-400 font-bold">
+                                      {tx.requisition_id || td.reqMissing}
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div className="space-y-0.5">
+                                    <div className="font-bold text-slate-800 dark:text-slate-200">
+                                      {tx.depot_id}
+                                    </div>
+                                    <div className="text-[11px] font-light text-slate-500">
+                                      {tx.supplier_name ||
+                                        'Caesar Central Supply'}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
 
-                      <td className="px-4 py-3 text-center">
-                        {isMod || isAdjustment ? (
-                          <span
-                            className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                              isAdjustment
-                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                                : 'bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300'
-                            }`}
-                          >
-                            ✓ {lang === 'tr' ? 'KAYDEDİLDİ' : 'LOGGED'}
-                          </span>
-                        ) : isOpening ? (
-                          hasMovementDocAlert(tx) ? (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
-                              ⏳ {td.docsPendingBadge}
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-100 text-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-800">
-                              ✓ {td.docsOk}
-                            </span>
-                          )
-                        ) : tx.delivery_confirmed ? (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-400">
-                            ✓ {td.delivered}
-                          </span>
-                        ) : (
-                          <div className="flex flex-col items-center space-y-1">
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-400">
-                              ⏳ {td.pendingDelivery}
-                            </span>
-                            {canConfirm && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleConfirmDelivery(tx.transaction_id)
-                                }
-                                className="min-h-[34px] px-2.5 py-1 rounded-lg text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition-colors shadow-xs cursor-pointer"
+                              {/* Detail 2: Change Details / Deleted Item Snapshot / Reason */}
+                              <div className="p-2.5 rounded-xl bg-white dark:bg-[#0f172a] border border-slate-200/80 dark:border-slate-800 space-y-1 sm:col-span-2 lg:col-span-1">
+                                <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400 block">
+                                  {isDeleted
+                                    ? tm.detailDeletionReason
+                                    : tm.detailReasonNotes}
+                                </span>
+                                {isDeleted ? (
+                                  <div className="space-y-1">
+                                    <div className="font-bold text-rose-700 dark:text-rose-300 break-words">
+                                      {tx.notes || '—'}
+                                    </div>
+                                    {(purgedQty !== null ||
+                                      purgedTxCount !== null) && (
+                                      <div className="text-[10px] font-light text-slate-500">
+                                        {tm.detailPurgedSummary(
+                                          purgedQty ?? 0,
+                                          purgedTxCount ?? 0
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <div className="space-y-1">
+                                    {modSummary.items.length > 0 && (
+                                      <div className="text-[11px] font-mono text-slate-700 dark:text-slate-300 break-words">
+                                        {modSummary.items.join(' • ')}
+                                      </div>
+                                    )}
+                                    <div className="text-[11px] font-light text-slate-600 dark:text-slate-400 break-words">
+                                      {tx.notes || '—'}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* Detail 3: Valued Cost */}
+                              <div className="p-2.5 rounded-xl bg-white dark:bg-[#0f172a] border border-slate-200/80 dark:border-slate-800 space-y-1">
+                                <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400 block">
+                                  {td.thValuedCost}
+                                </span>
+                                {canViewFinancials ? (
+                                  isMod ? (
+                                    <span className="font-light text-slate-400">
+                                      —
+                                    </span>
+                                  ) : (
+                                    <div className="text-sm font-bold text-slate-900 dark:text-white">
+                                      {formatMoneyFromEurLegacy(
+                                        Number(tx.final_valued_cost_eur || 0)
+                                      )}
+                                    </div>
+                                  )
+                                ) : (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                                    {tm.financialMasked}
+                                  </span>
+                                )}
+                              </div>
+
+                              {/* Detail 4: Docs & Actions */}
+                              <div
+                                className="p-2.5 rounded-xl bg-white dark:bg-[#0f172a] border border-slate-200/80 dark:border-slate-800 space-y-1.5"
+                                onClick={(e) => e.stopPropagation()}
                               >
-                                {td.btnConfirmDelivery}
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </td>
-                    </tr>
+                                <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400 block">
+                                  {td.thDocs}
+                                </span>
+                                {isMod || isAdjustment ? (
+                                  <span className="text-[11px] font-light text-slate-500 dark:text-slate-400">
+                                    {lang === 'tr'
+                                      ? 'Denetim Kaydı'
+                                      : 'Audit Entry'}
+                                  </span>
+                                ) : isOpening ? (
+                                  <div className="flex flex-col gap-1.5">
+                                    {tx.receipt_document_url ? (
+                                      <a
+                                        href={tx.receipt_document_url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="text-[11px] font-bold text-cyan-700 dark:text-cyan-300 underline w-fit"
+                                      >
+                                        {tm.viewOpeningReceipt}
+                                      </a>
+                                    ) : tx.irsaliye_number ? (
+                                      <span className="font-mono text-[11px] text-slate-700 dark:text-slate-300">
+                                        {tx.irsaliye_number}
+                                      </span>
+                                    ) : (
+                                      <span className="text-rose-500 text-[11px] font-bold">
+                                        {td.docsPendingBadge}
+                                      </span>
+                                    )}
+                                    {canViewFinancials &&
+                                      hasMovementDocAlert(tx) && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            handleOpenDocDrawer(tx)
+                                          }
+                                          className="min-h-[32px] px-2.5 py-1 text-[10px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 rounded-lg hover:bg-amber-100 transition-colors w-fit cursor-pointer"
+                                        >
+                                          {lang === 'tr'
+                                            ? 'Evrak Tamamla'
+                                            : 'Resolve Docs'}
+                                        </button>
+                                      )}
+                                  </div>
+                                ) : (
+                                  <div className="flex flex-col gap-1">
+                                    <div className="text-[11px] font-mono">
+                                      <span className="text-slate-400 font-sans mr-1">
+                                        {lang === 'tr'
+                                          ? 'İrsaliye:'
+                                          : 'Dispatch:'}
+                                      </span>
+                                      {tx.irsaliye_number || td.docMissing}
+                                    </div>
+                                    <div className="text-[11px] font-mono">
+                                      <span className="text-slate-400 font-sans mr-1">
+                                        {lang === 'tr'
+                                          ? 'Fatura:'
+                                          : 'Invoice:'}
+                                      </span>
+                                      {tx.invoice_number || td.docMissing}
+                                    </div>
+                                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                                      {canViewFinancials &&
+                                        hasMovementDocAlert(tx) && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              handleOpenDocDrawer(tx)
+                                            }
+                                            className="min-h-[30px] px-2.5 py-1 text-[10px] font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 rounded-lg hover:bg-amber-100 transition-colors cursor-pointer"
+                                          >
+                                            {lang === 'tr'
+                                              ? 'Evrak Tamamla'
+                                              : 'Resolve Docs'}
+                                          </button>
+                                        )}
+                                      {!tx.delivery_confirmed && canConfirm && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            handleConfirmDelivery(
+                                              tx.transaction_id
+                                            )
+                                          }
+                                          className="min-h-[30px] px-2.5 py-1 rounded-lg text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition-colors cursor-pointer"
+                                        >
+                                          {td.btnConfirmDelivery}
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
                   );
                 })
               )}

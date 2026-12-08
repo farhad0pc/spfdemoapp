@@ -28,6 +28,13 @@ import {
   CompressedImageResult,
   formatBytesLabel,
 } from '@/lib/imageCompression';
+import { useCurrency } from '@/lib/currencyContext';
+import {
+  convertCurrencyFromGbp,
+  convertCurrencyToGbp,
+  formatCurrencyAmount,
+  normalizeDisplayCurrency,
+} from '@/lib/fxRates';
 
 const CONTROL_CLASS =
   'w-full min-h-[44px] h-11 sm:h-10 px-3.5 py-2 rounded-xl text-xs font-light border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500';
@@ -197,6 +204,7 @@ export default function MobileBarcodeScannerModal({
   const common = DICTIONARY[lang].common;
   const tm = DICTIONARY[lang].media;
   const tc = DICTIONARY[lang].camera;
+  const { rates, fxSource } = useCurrency();
   const isRemoteCompanionMode = Boolean(remoteBridge?.channelId);
 
   // Dual-Mode Switcher: 'SCAN_LOOKUP' vs 'MANUAL_ADD'
@@ -274,7 +282,7 @@ export default function MobileBarcodeScannerModal({
   const [regBrandModel, setRegBrandModel] = useState<string>('');
   const [regSupplier, setRegSupplier] = useState<string>('');
   const [regBaseCostEur, setRegBaseCostEur] = useState<number>(0);
-  const [regSourceCurrency, setRegSourceCurrency] = useState<string>('EUR');
+  const [regSourceCurrency, setRegSourceCurrency] = useState<string>('GBP');
   const [regMarkupPct, setRegMarkupPct] = useState<number>(15);
   const [regPackagingType, setRegPackagingType] =
     useState<PackagingUnitType>('SINGLE_ITEM');
@@ -1399,9 +1407,29 @@ export default function MobileBarcodeScannerModal({
           legacy_code: regLegacyCode.trim() || null,
           brand_model: regBrandModel.trim() || null,
           supplier_name: regSupplier.trim() || null,
-          base_cost_eur: Number(regBaseCostEur) || 0,
+          base_cost_gbp: Number(
+            convertCurrencyToGbp(
+              Number(regBaseCostEur) || 0,
+              regSourceCurrency.trim() || 'GBP',
+              rates
+            ).toFixed(4)
+          ),
+          base_cost_eur: Number(
+            convertCurrencyFromGbp(
+              convertCurrencyToGbp(
+                Number(regBaseCostEur) || 0,
+                regSourceCurrency.trim() || 'GBP',
+                rates
+              ),
+              'EUR',
+              rates
+            ).toFixed(4)
+          ),
           source_unit_price: Number(regBaseCostEur) || 0,
-          source_currency: regSourceCurrency.trim() || 'EUR',
+          source_currency: regSourceCurrency.trim() || 'GBP',
+          fx_rate_to_gbp:
+            rates[normalizeDisplayCurrency(regSourceCurrency)] ?? 1,
+          fx_source: fxSource,
           commercial_markup_pct: Number(regMarkupPct) || 15,
           packaging_unit_type: regPackagingType,
           set_piece_count:
@@ -2775,12 +2803,26 @@ export default function MobileBarcodeScannerModal({
                       onChange={(e) => setRegSourceCurrency(e.target.value)}
                       className="w-24 min-h-[44px] h-11 sm:h-10 px-3.5 py-2 rounded-xl text-xs font-light border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500 cursor-pointer"
                     >
-                      <option value="EUR">EUR</option>
-                      <option value="USD">USD</option>
-                      <option value="GBP">GBP</option>
-                      <option value="TRY">TRY</option>
+                      <option value="GBP">GBP (£)</option>
+                      <option value="EUR">EUR (€)</option>
+                      <option value="TRY">TRY (₺)</option>
+                      <option value="USD">USD ($)</option>
                     </select>
                   </div>
+                  {Number(regBaseCostEur) > 0 && regSourceCurrency !== 'GBP' && (
+                    <span className="mt-1 block text-[10px] font-light text-slate-400">
+                      ≈{' '}
+                      {formatCurrencyAmount(
+                        convertCurrencyToGbp(
+                          Number(regBaseCostEur) || 0,
+                          regSourceCurrency,
+                          rates
+                        ),
+                        'GBP'
+                      )}{' '}
+                      ({lang === 'tr' ? 'Baz Kur' : 'GBP Base'})
+                    </span>
+                  )}
                 </div>
 
                 <div>

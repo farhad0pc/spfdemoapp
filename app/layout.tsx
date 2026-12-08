@@ -4,6 +4,7 @@ import "./globals.css";
 import GlobalUtilityFab from "@/components/GlobalUtilityFab";
 import SplashOverlay from "@/components/SplashOverlay";
 import InstallPwaModal from "@/components/InstallPwaModal";
+import { CurrencyProvider } from "@/lib/currencyContext";
 
 const oswald = Oswald({
   variable: "--font-oswald",
@@ -61,10 +62,12 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       suppressHydrationWarning
     >
       <body className="min-h-full w-full max-w-full overflow-x-hidden flex flex-col bg-canvas-dark text-slate-100 dark:bg-canvas-dark dark:text-slate-100 selection:bg-amber-500 selection:text-slate-950">
-        <SplashOverlay />
-        {children}
-        <InstallPwaModal />
-        <GlobalUtilityFab />
+        <CurrencyProvider>
+          <SplashOverlay />
+          {children}
+          <InstallPwaModal />
+          <GlobalUtilityFab />
+        </CurrencyProvider>
       </body>
     </html>
   );
