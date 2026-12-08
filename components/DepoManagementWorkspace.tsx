@@ -2182,15 +2182,21 @@ export default function DepoManagementWorkspace({
         currentRole={currentRole}
         lang={lang}
         onSaved={async (updatedItem, updatedBalance) => {
-          setBalances((prev) =>
-            prev.map((b) => {
+          setBalances((prev) => {
+            let matched = false;
+            const mapped = prev.map((b) => {
               if (b.catalog_item_id === updatedItem.item_id) {
+                matched = true;
+                const shouldApplyBalance =
+                  updatedBalance &&
+                  (b.balance_id === updatedBalance.balance_id || !b.balance_id);
                 return {
                   ...b,
-                  ...(updatedBalance &&
-                  b.balance_id === updatedBalance.balance_id
+                  ...(shouldApplyBalance && updatedBalance
                     ? {
+                        balance_id: updatedBalance.balance_id,
                         depot_id: updatedBalance.depot_id,
+                        quantity_on_hand: updatedBalance.quantity_on_hand,
                         min_stock_threshold: updatedBalance.min_stock_threshold,
                       }
                     : {}),
@@ -2198,15 +2204,20 @@ export default function DepoManagementWorkspace({
                 };
               }
               return b;
-            })
-          );
+            });
+            return matched || !updatedBalance
+              ? mapped
+              : [{ ...updatedBalance, catalog_item: updatedItem }, ...mapped];
+          });
           setSelectedBalanceForDetails((prev) =>
             prev
               ? {
                   ...prev,
                   ...(updatedBalance
                     ? {
+                        balance_id: updatedBalance.balance_id,
                         depot_id: updatedBalance.depot_id,
+                        quantity_on_hand: updatedBalance.quantity_on_hand,
                         min_stock_threshold: updatedBalance.min_stock_threshold,
                       }
                     : {}),
@@ -2222,6 +2233,9 @@ export default function DepoManagementWorkspace({
           setSelectedBalanceForDetails(null);
           setBalances((prev) =>
             prev.filter((b) => b.catalog_item_id !== deletedItemId)
+          );
+          setTransactions((prev) =>
+            prev.filter((tx) => tx.catalog_item_id !== deletedItemId)
           );
           await fetchLiveDepotData();
           await onCatalogUpdated?.();

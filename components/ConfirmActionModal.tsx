@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 
 export type ConfirmActionVariant = 'danger' | 'warning' | 'primary';
 
@@ -13,7 +13,12 @@ export interface ConfirmActionModalProps {
   confirmLabel: string;
   cancelLabel: string;
   loading?: boolean;
-  onConfirm: () => void | Promise<void>;
+  requireReason?: boolean;
+  minReasonLength?: number;
+  reasonLabel?: string;
+  reasonPlaceholder?: string;
+  reasonErrorText?: string;
+  onConfirm: (reason?: string) => void | Promise<void>;
   onCancel: () => void;
 }
 
@@ -28,7 +33,8 @@ const VARIANT_STYLES: Record<
   }
 > = {
   danger: {
-    iconBg: 'bg-rose-100 dark:bg-rose-950/70 border border-rose-300 dark:border-rose-800',
+    iconBg:
+      'bg-rose-100 dark:bg-rose-950/70 border border-rose-300 dark:border-rose-800',
     iconColor: 'text-rose-600 dark:text-rose-400',
     border: 'border-rose-200 dark:border-rose-900/70',
     confirmBtn: 'bg-rose-600 hover:bg-rose-700 text-white shadow-xs',
@@ -36,7 +42,8 @@ const VARIANT_STYLES: Record<
       'bg-rose-50 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300 border border-rose-200 dark:border-rose-800',
   },
   warning: {
-    iconBg: 'bg-amber-100 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-800',
+    iconBg:
+      'bg-amber-100 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-800',
     iconColor: 'text-amber-600 dark:text-amber-400',
     border: 'border-amber-200 dark:border-amber-900/70',
     confirmBtn: 'bg-amber-600 hover:bg-amber-700 text-white shadow-xs',
@@ -44,7 +51,8 @@ const VARIANT_STYLES: Record<
       'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800',
   },
   primary: {
-    iconBg: 'bg-blue-100 dark:bg-blue-950/70 border border-blue-300 dark:border-blue-800',
+    iconBg:
+      'bg-blue-100 dark:bg-blue-950/70 border border-blue-300 dark:border-blue-800',
     iconColor: 'text-blue-600 dark:text-blue-400',
     border: 'border-slate-200 dark:border-slate-800',
     confirmBtn: 'bg-blue-600 hover:bg-blue-700 text-white shadow-xs',
@@ -53,8 +61,7 @@ const VARIANT_STYLES: Record<
   },
 };
 
-export default function ConfirmActionModal({
-  isOpen,
+function ConfirmActionModalBody({
   variant = 'primary',
   title,
   description,
@@ -62,23 +69,29 @@ export default function ConfirmActionModal({
   confirmLabel,
   cancelLabel,
   loading = false,
+  requireReason = false,
+  minReasonLength = 3,
+  reasonLabel,
+  reasonPlaceholder,
+  reasonErrorText,
   onConfirm,
   onCancel,
-}: ConfirmActionModalProps) {
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !loading) {
-        onCancel();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, loading, onCancel]);
-
-  if (!isOpen) return null;
+}: Omit<ConfirmActionModalProps, 'isOpen'>) {
+  const [reasonText, setReasonText] = useState<string>('');
+  const [showReasonError, setShowReasonError] = useState<boolean>(false);
 
   const styles = VARIANT_STYLES[variant];
+  const trimmedReason = reasonText.trim();
+  const isReasonValid =
+    !requireReason || trimmedReason.length >= minReasonLength;
+
+  const handleConfirmClick = () => {
+    if (requireReason && !isReasonValid) {
+      setShowReasonError(true);
+      return;
+    }
+    void onConfirm(requireReason ? trimmedReason : undefined);
+  };
 
   return (
     <div
@@ -165,6 +178,34 @@ export default function ConfirmActionModal({
             </div>
           )}
 
+          {requireReason && (
+            <div className="space-y-1.5">
+              {reasonLabel && (
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  {reasonLabel} *
+                </label>
+              )}
+              <textarea
+                rows={2}
+                value={reasonText}
+                disabled={loading}
+                onChange={(e) => {
+                  setReasonText(e.target.value);
+                  if (showReasonError) {
+                    setShowReasonError(false);
+                  }
+                }}
+                placeholder={reasonPlaceholder || ''}
+                className="w-full px-3.5 py-2 rounded-xl text-xs font-light border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-hidden focus:ring-2 focus:ring-rose-500 resize-none"
+              />
+              {showReasonError && !isReasonValid && reasonErrorText && (
+                <p className="text-[11px] font-bold text-rose-600 dark:text-rose-400">
+                  {reasonErrorText}
+                </p>
+              )}
+            </div>
+          )}
+
           <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-col-reverse sm:flex-row justify-end gap-2">
             <button
               type="button"
@@ -176,9 +217,9 @@ export default function ConfirmActionModal({
             </button>
             <button
               type="button"
-              disabled={loading}
-              onClick={() => void onConfirm()}
-              className={`w-full sm:w-auto h-10 px-5 rounded-xl text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2 ${styles.confirmBtn}`}
+              disabled={loading || (requireReason && !isReasonValid)}
+              onClick={handleConfirmClick}
+              className={`w-full sm:w-auto h-10 px-5 rounded-xl text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 ${styles.confirmBtn}`}
             >
               {loading && (
                 <span className="w-3.5 h-3.5 border-2 border-white/40 border-t-white rounded-full animate-spin" />
@@ -190,4 +231,23 @@ export default function ConfirmActionModal({
       </div>
     </div>
   );
+}
+
+export default function ConfirmActionModal(props: ConfirmActionModalProps) {
+  const { isOpen, loading = false, onCancel } = props;
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !loading) {
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, loading, onCancel]);
+
+  if (!isOpen) return null;
+
+  return <ConfirmActionModalBody {...props} />;
 }

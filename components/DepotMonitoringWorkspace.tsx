@@ -29,8 +29,25 @@ type LogTypeFilter =
   | 'INBOUND_RECEIPT'
   | 'OUTBOUND_HANDOVER'
   | 'OPENING_STOCK'
+  | 'STOCK_ADJUSTMENT'
   | 'CATALOG_CREATED'
   | 'CATALOG_UPDATED';
+
+function getSignedMovementDelta(tx: DepotTransaction): number {
+  if (tx.movement_type === 'OUTBOUND_HANDOVER') {
+    return -Math.abs(Number(tx.quantity || 0));
+  }
+  if (tx.movement_type === 'STOCK_ADJUSTMENT') {
+    const fields = tx.changed_fields?.fields as
+      | Record<string, unknown>
+      | undefined;
+    const rawDelta = Number(fields?.quantity_delta);
+    if (Number.isFinite(rawDelta) && rawDelta !== 0) {
+      return rawDelta;
+    }
+  }
+  return Math.abs(Number(tx.quantity || 0));
+}
 
 type DocStatusFilter = 'ALL' | 'COMPLETE' | 'DOCS_PENDING';
 
@@ -629,6 +646,13 @@ export default function DepotMonitoringWorkspace({
         </span>
       );
     }
+    if (tx.movement_type === 'STOCK_ADJUSTMENT') {
+      return (
+        <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60">
+          {td.adjustmentType}
+        </span>
+      );
+    }
     if (tx.movement_type === 'INBOUND_RECEIPT') {
       return (
         <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-400">
@@ -799,6 +823,7 @@ export default function DepotMonitoringWorkspace({
                 { key: 'INBOUND_RECEIPT', label: tm.logTypeInbound },
                 { key: 'OUTBOUND_HANDOVER', label: tm.logTypeOutbound },
                 { key: 'OPENING_STOCK', label: tm.logTypeOpeningStock },
+                { key: 'STOCK_ADJUSTMENT', label: tm.logTypeStockAdjustment },
                 { key: 'CATALOG_CREATED', label: tm.logTypeCatalogCreated },
                 { key: 'CATALOG_UPDATED', label: tm.logTypeCatalogUpdated },
               ] as { key: LogTypeFilter; label: string }[]
@@ -929,6 +954,9 @@ export default function DepotMonitoringWorkspace({
                         </option>
                         <option value="OPENING_STOCK">
                           {tm.logTypeOpeningStock}
+                        </option>
+                        <option value="STOCK_ADJUSTMENT">
+                          {tm.logTypeStockAdjustment}
                         </option>
                         <option value="CATALOG_CREATED">
                           {tm.logTypeCatalogCreated}
@@ -1157,6 +1185,9 @@ export default function DepotMonitoringWorkspace({
                 <option value="INBOUND_RECEIPT">{tm.logTypeInbound}</option>
                 <option value="OUTBOUND_HANDOVER">{tm.logTypeOutbound}</option>
                 <option value="OPENING_STOCK">{tm.logTypeOpeningStock}</option>
+                <option value="STOCK_ADJUSTMENT">
+                  {tm.logTypeStockAdjustment}
+                </option>
                 <option value="CATALOG_CREATED">
                   {tm.logTypeCatalogCreated}
                 </option>
@@ -1250,8 +1281,10 @@ export default function DepotMonitoringWorkspace({
           ) : (
             filteredTransactions.map((tx) => {
               const item = tx.catalog_item;
-              const isOutbound = tx.movement_type === 'OUTBOUND_HANDOVER';
               const isOpening = tx.movement_type === 'OPENING_STOCK';
+              const isAdjustment = tx.movement_type === 'STOCK_ADJUSTMENT';
+              const signedDelta = getSignedMovementDelta(tx);
+              const isNegative = signedDelta < 0;
               const isMod = isCatalogAuditType(tx.movement_type);
               const modSummary = formatChangedFieldsBadgeList(
                 tx.changed_fields
@@ -1308,14 +1341,19 @@ export default function DepotMonitoringWorkspace({
                         </span>
                         <span
                           className={`text-sm font-bold ${
-                            isOutbound
+                            isNegative
                               ? 'text-amber-600 dark:text-amber-400'
                               : 'text-emerald-600 dark:text-emerald-400'
                           }`}
                         >
-                          {isOutbound ? '-' : '+'}
-                          {tx.quantity} {item?.unit_of_measure}
+                          {isNegative ? '-' : '+'}
+                          {Math.abs(signedDelta)} {item?.unit_of_measure}
                         </span>
+                        {isAdjustment && tx.notes && (
+                          <span className="block text-[10px] font-light text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                            {tx.notes}
+                          </span>
+                        )}
                       </div>
 
                       <div className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
@@ -1404,6 +1442,9 @@ export default function DepotMonitoringWorkspace({
                   const item = tx.catalog_item;
                   const isOutbound = tx.movement_type === 'OUTBOUND_HANDOVER';
                   const isOpening = tx.movement_type === 'OPENING_STOCK';
+                  const isAdjustment = tx.movement_type === 'STOCK_ADJUSTMENT';
+                  const signedDelta = getSignedMovementDelta(tx);
+                  const isNegative = signedDelta < 0;
                   const isMod = isCatalogAuditType(tx.movement_type);
                   const modSummary = formatChangedFieldsBadgeList(
                     tx.changed_fields
@@ -1461,6 +1502,17 @@ export default function DepotMonitoringWorkspace({
                               </div>
                             )}
                           </div>
+                        ) : isAdjustment ? (
+                          <div className="space-y-0.5">
+                            {modSummary.items.length > 0 && (
+                              <div className="text-[11px] font-mono font-bold text-amber-700 dark:text-amber-300">
+                                {modSummary.items[0]}
+                              </div>
+                            )}
+                            <div className="text-[11px] font-light text-slate-500 dark:text-slate-400 break-words">
+                              {tx.notes || '—'}
+                            </div>
+                          </div>
                         ) : isOutbound ? (
                           <div>
                             <div className="font-bold text-slate-800 dark:text-slate-200">
@@ -1504,13 +1556,13 @@ export default function DepotMonitoringWorkspace({
                           <>
                             <span
                               className={`text-sm font-light ${
-                                isOutbound
+                                isNegative
                                   ? 'text-amber-600 dark:text-amber-400'
                                   : 'text-emerald-600 dark:text-emerald-400'
                               }`}
                             >
-                              {isOutbound ? '-' : '+'}
-                              {tx.quantity}
+                              {isNegative ? '-' : '+'}
+                              {Math.abs(signedDelta)}
                             </span>
                             <span className="text-[11px] font-light text-slate-400 ml-1">
                               {item?.unit_of_measure}
@@ -1541,7 +1593,7 @@ export default function DepotMonitoringWorkspace({
                       </td>
 
                       <td className="px-4 py-3">
-                        {isMod ? (
+                        {isMod || isAdjustment ? (
                           <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-light bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400">
                             {lang === 'tr' ? 'Denetim Kaydı' : 'Audit Entry'}
                           </span>
@@ -1629,8 +1681,14 @@ export default function DepotMonitoringWorkspace({
                       </td>
 
                       <td className="px-4 py-3 text-center">
-                        {isMod ? (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300">
+                        {isMod || isAdjustment ? (
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              isAdjustment
+                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                : 'bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300'
+                            }`}
+                          >
                             ✓ {lang === 'tr' ? 'KAYDEDİLDİ' : 'LOGGED'}
                           </span>
                         ) : isOpening ? (

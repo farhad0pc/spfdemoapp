@@ -422,7 +422,17 @@ export function exportDepotTransactionsCsv(
       tx.movement_type === 'CATALOG_MODIFICATION' ||
       tx.movement_type === 'CATALOG_CREATED' ||
       tx.movement_type === 'CATALOG_UPDATED';
-    const qty = Number(tx.quantity || 0);
+    const adjustmentFields =
+      tx.movement_type === 'STOCK_ADJUSTMENT'
+        ? (tx.changed_fields?.fields as Record<string, unknown> | undefined)
+        : undefined;
+    const rawDelta = adjustmentFields
+      ? Number(adjustmentFields.quantity_delta)
+      : NaN;
+    const qty =
+      Number.isFinite(rawDelta) && rawDelta !== 0
+        ? rawDelta
+        : Number(tx.quantity || 0);
     const unitCost = Number(tx.unit_cost_eur || 0);
     const totalCost = isCatalogMod
       ? 0

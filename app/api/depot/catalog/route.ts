@@ -16,7 +16,7 @@ const TIER_0_TO_2_CATALOG_EDIT_ROLES: RoleTier[] = [
   'DEPOT_MANAGER',
 ];
 
-const CAN_DELETE_CATALOG_ROLES: RoleTier[] = [
+const CAN_ADJUST_OR_DELETE_CATALOG_ROLES: RoleTier[] = [
   'SYSTEM_ADMIN',
   'EXECUTIVE',
   'DEPOT_MANAGER',
@@ -477,6 +477,45 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
+    // Check direct stock-on-hand adjustment authorization strictly against CAN_ADJUST_OR_DELETE_CATALOG_ROLES
+    const hasStockAdjustmentParam =
+      body.new_quantity_on_hand !== undefined &&
+      body.new_quantity_on_hand !== null &&
+      String(body.new_quantity_on_hand).trim() !== '';
+
+    let parsedNewQtyOnHand: number | null = null;
+    if (hasStockAdjustmentParam) {
+      if (!CAN_ADJUST_OR_DELETE_CATALOG_ROLES.includes(effectiveRole)) {
+        return NextResponse.json(
+          {
+            error:
+              'Yetkisiz işlem (403): Doğrudan stok miktarı düzeltme yetkisi yalnızca Sistem Yöneticisi, Üst Yönetim ve Depo Müdürü rollerine aittir. / Forbidden (403): Only System Admin, Executive, and Depot Manager can adjust stock on hand.',
+            error_tr:
+              'Yetkisiz işlem (403): Doğrudan stok miktarı düzeltme yetkisi yalnızca Sistem Yöneticisi, Üst Yönetim ve Depo Müdürü rollerine aittir.',
+            error_en:
+              'Forbidden (403): Only System Admin, Executive, and Depot Manager can adjust stock on hand.',
+          },
+          { status: 403 }
+        );
+      }
+
+      const candidateQty = Number(body.new_quantity_on_hand);
+      if (!Number.isFinite(candidateQty) || candidateQty < 0) {
+        return NextResponse.json(
+          {
+            error:
+              'Geçersiz stok miktarı: Mevcut stok 0 veya pozitif geçerli bir sayı olmalıdır. / Invalid quantity_on_hand: must be a finite number >= 0.',
+            error_tr:
+              'Geçersiz stok miktarı: Mevcut stok 0 veya pozitif geçerli bir sayı olmalıdır.',
+            error_en:
+              'Invalid quantity_on_hand: must be a finite number >= 0.',
+          },
+          { status: 400 }
+        );
+      }
+      parsedNewQtyOnHand = candidateQty;
+    }
+
     const itemId = String(body.item_id || '').trim();
     if (!itemId) {
       return NextResponse.json(
@@ -585,74 +624,209 @@ export async function PATCH(request: NextRequest) {
       }
     }
 
+    const typedUpdated = updatedItem as InventoryCatalogItem;
+    const actorDisplay = session.fullName || session.email;
+    const nowIso = new Date().toISOString();
+
     let updatedBalance = null;
+    let existingBalanceRow: Record<string, unknown> | null = null;
+
     if (body.balance_id) {
-      const { data: existingBalance } = await supabaseAdmin
+      const { data: balById } = await supabaseAdmin
         .from('depot_stock_balances')
         .select('*')
         .eq('balance_id', String(body.balance_id))
         .maybeSingle();
+      existingBalanceRow = (balById as Record<string, unknown> | null) || null;
+    } else if (parsedNewQtyOnHand !== null) {
+      const fallbackDepotId = deriveTargetDepotId(
+        body.depot_id,
+        null,
+        typedUpdated.product_domain
+      );
+      const { data: balByItem } = await supabaseAdmin
+        .from('depot_stock_balances')
+        .select('*')
+        .eq('catalog_item_id', itemId)
+        .eq('depot_id', fallbackDepotId)
+        .maybeSingle();
+      existingBalanceRow =
+        (balByItem as Record<string, unknown> | null) || null;
+    }
 
-      const balanceUpdates: Record<string, unknown> = {};
-      if (body.min_stock_threshold !== undefined) {
-        balanceUpdates.min_stock_threshold = Math.max(
-          0,
-          Number(body.min_stock_threshold) || 0
-        );
-      }
-      if (body.depot_id && String(body.depot_id).trim()) {
-        balanceUpdates.depot_id = String(body.depot_id).trim();
-      }
+    const balanceUpdates: Record<string, unknown> = {};
+    if (body.min_stock_threshold !== undefined) {
+      balanceUpdates.min_stock_threshold = Math.max(
+        0,
+        Number(body.min_stock_threshold) || 0
+      );
+    }
+    if (body.depot_id && String(body.depot_id).trim()) {
+      balanceUpdates.depot_id = String(body.depot_id).trim();
+    }
 
-      if (Object.keys(balanceUpdates).length > 0) {
-        const { data: bData } = await supabaseAdmin
+    let stockAdjustmentDelta = 0;
+    let stockAdjustmentOldQty = Number(
+      existingBalanceRow?.quantity_on_hand ?? 0
+    );
+    const adjustmentReason = body.adjustment_reason
+      ? String(body.adjustment_reason).trim()
+      : '';
+
+    if (parsedNewQtyOnHand !== null) {
+      stockAdjustmentOldQty = Number(existingBalanceRow?.quantity_on_hand ?? 0);
+      stockAdjustmentDelta = Number(
+        (parsedNewQtyOnHand - stockAdjustmentOldQty).toFixed(4)
+      );
+      if (stockAdjustmentDelta !== 0) {
+        balanceUpdates.quantity_on_hand = parsedNewQtyOnHand;
+        balanceUpdates.last_scanned_at = nowIso;
+      }
+    }
+
+    if (Object.keys(balanceUpdates).length > 0) {
+      if (existingBalanceRow?.balance_id) {
+        const { data: bData, error: bUpdateErr } = await supabaseAdmin
           .from('depot_stock_balances')
           .update(balanceUpdates)
-          .eq('balance_id', String(body.balance_id))
+          .eq('balance_id', String(existingBalanceRow.balance_id))
           .select('*')
           .single();
 
+        if (bUpdateErr) {
+          return NextResponse.json(
+            { error: 'Stok bakiyesi güncellenemedi: ' + bUpdateErr.message },
+            { status: 500 }
+          );
+        }
+
         if (bData) {
           updatedBalance = { ...bData, catalog_item: updatedItem };
-          if (existingBalance && typeof existingBalance === 'object') {
-            const prevBal = existingBalance as Record<string, unknown>;
-            for (const [key, nextVal] of Object.entries(balanceUpdates)) {
-              const prevVal = prevBal[key];
-              if (!areValuesEqual(prevVal, nextVal)) {
-                diffFields[key] = { from: prevVal ?? null, to: nextVal ?? null };
-              }
+          for (const [key, nextVal] of Object.entries(balanceUpdates)) {
+            if (key === 'last_scanned_at') continue;
+            const prevVal = existingBalanceRow[key];
+            if (!areValuesEqual(prevVal, nextVal)) {
+              diffFields[key] = { from: prevVal ?? null, to: nextVal ?? null };
             }
           }
+        }
+      } else if (parsedNewQtyOnHand !== null && stockAdjustmentDelta !== 0) {
+        const insertDepotId = deriveTargetDepotId(
+          body.depot_id,
+          null,
+          typedUpdated.product_domain
+        );
+        const { data: bInserted, error: bInsertErr } = await supabaseAdmin
+          .from('depot_stock_balances')
+          .insert([
+            {
+              balance_id: crypto.randomUUID(),
+              depot_id: insertDepotId,
+              catalog_item_id: itemId,
+              quantity_on_hand: parsedNewQtyOnHand,
+              quantity_reserved: 0,
+              min_stock_threshold: Math.max(
+                0,
+                Number(body.min_stock_threshold ?? 5)
+              ),
+              last_scanned_at: nowIso,
+            },
+          ])
+          .select('*')
+          .single();
+
+        if (bInsertErr) {
+          return NextResponse.json(
+            { error: 'Stok bakiyesi oluşturulamadı: ' + bInsertErr.message },
+            { status: 500 }
+          );
+        }
+        if (bInserted) {
+          updatedBalance = { ...bInserted, catalog_item: updatedItem };
+          diffFields.quantity_on_hand = {
+            from: stockAdjustmentOldQty,
+            to: parsedNewQtyOnHand,
+          };
         }
       }
     }
 
-    const typedUpdated = updatedItem as InventoryCatalogItem;
     const auditDepotId = await resolveAuditDepotId(
       itemId,
       (updatedBalance?.depot_id as string | undefined) ||
         (body.depot_id as string | undefined),
       typedUpdated.product_domain
     );
-    const changedKeys = Object.keys(diffFields);
-    const actorDisplay = session.fullName || session.email;
 
-    await writeCatalogModificationAudit({
-      depotId: auditDepotId,
-      catalogItemId: itemId,
-      actorName: actorDisplay,
-      unitCostEur: Number(typedUpdated.base_cost_eur || 0),
-      markupPct: Number(typedUpdated.commercial_markup_pct ?? 15),
-      movementType: 'CATALOG_UPDATED',
-      changedFields: {
-        action: changedKeys.length > 0 ? 'CATALOG_UPDATED' : 'CATALOG_VERIFIED',
-        fields: diffFields,
-      },
-      notes:
-        changedKeys.length > 0
-          ? `Updated catalog fields: ${changedKeys.join(', ')}`
-          : `Catalog record saved (${typedUpdated.legacy_code || itemId})`,
-    });
+    if (parsedNewQtyOnHand !== null && stockAdjustmentDelta !== 0) {
+      const baseCost = Math.max(0, Number(typedUpdated.base_cost_eur || 0));
+      const markup = Number(typedUpdated.commercial_markup_pct ?? 15);
+      const valuedCost = Number((baseCost * (1 + markup / 100)).toFixed(2));
+      const adjustmentNote =
+        adjustmentReason || 'Migration / Cycle-count stock adjustment';
+
+      // IMPORTANT: quantity >= 0 satisfies depot_transactions_quantity_check; signed delta stored in changed_fields.
+      const { error: adjErr } = await supabaseAdmin
+        .from('depot_transactions')
+        .insert([
+          {
+            transaction_id: crypto.randomUUID(),
+            transaction_code: generateTransactionCode('MOV'),
+            depot_id: auditDepotId,
+            catalog_item_id: itemId,
+            movement_type: 'STOCK_ADJUSTMENT',
+            quantity: Math.abs(stockAdjustmentDelta),
+            unit_cost_eur: baseCost,
+            final_valued_cost_eur: valuedCost,
+            delivery_confirmed: true,
+            confirmed_at: nowIso,
+            created_at: nowIso,
+            actor_name: actorDisplay,
+            changed_fields: {
+              action: 'STOCK_ADJUSTMENT',
+              fields: {
+                quantity_on_hand: {
+                  from: stockAdjustmentOldQty,
+                  to: parsedNewQtyOnHand,
+                },
+                quantity_delta: stockAdjustmentDelta,
+                ...(adjustmentReason ? { reason: adjustmentReason } : {}),
+              },
+            },
+            notes: adjustmentNote,
+          },
+        ]);
+
+      if (adjErr) {
+        console.error('[STOCK ADJUSTMENT AUDIT ERROR]', adjErr.message);
+      }
+    }
+
+    const nonStockChangedKeys = Object.keys(diffFields).filter(
+      (k) => k !== 'quantity_on_hand'
+    );
+    if (nonStockChangedKeys.length > 0 || stockAdjustmentDelta === 0) {
+      await writeCatalogModificationAudit({
+        depotId: auditDepotId,
+        catalogItemId: itemId,
+        actorName: actorDisplay,
+        unitCostEur: Number(typedUpdated.base_cost_eur || 0),
+        markupPct: Number(typedUpdated.commercial_markup_pct ?? 15),
+        movementType: 'CATALOG_UPDATED',
+        changedFields: {
+          action:
+            nonStockChangedKeys.length > 0
+              ? 'CATALOG_UPDATED'
+              : 'CATALOG_VERIFIED',
+          fields: diffFields,
+        },
+        notes:
+          nonStockChangedKeys.length > 0
+            ? `Updated catalog fields: ${nonStockChangedKeys.join(', ')}`
+            : `Catalog record saved (${typedUpdated.legacy_code || itemId})`,
+        createdAt: nowIso,
+      });
+    }
 
     return NextResponse.json({
       success: true,
@@ -679,11 +853,16 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    let bodyData: { item_id?: string; actor_role?: RoleTier } = {};
+    let bodyData: { item_id?: string; actor_role?: RoleTier; reason?: string } =
+      {};
     try {
       const text = await request.text();
       if (text.trim()) {
-        bodyData = JSON.parse(text) as { item_id?: string; actor_role?: RoleTier };
+        bodyData = JSON.parse(text) as {
+          item_id?: string;
+          actor_role?: RoleTier;
+          reason?: string;
+        };
       }
     } catch {
       bodyData = {};
@@ -694,7 +873,7 @@ export async function DELETE(request: NextRequest) {
       bodyData.actor_role
     );
 
-    if (!CAN_DELETE_CATALOG_ROLES.includes(effectiveRole)) {
+    if (!CAN_ADJUST_OR_DELETE_CATALOG_ROLES.includes(effectiveRole)) {
       return NextResponse.json(
         {
           error:
@@ -725,9 +904,31 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
+    const reason = (
+      (typeof bodyData.reason === 'string' ? bodyData.reason : '') ||
+      request.nextUrl.searchParams.get('reason') ||
+      ''
+    ).trim();
+
+    if (reason.length < 3) {
+      return NextResponse.json(
+        {
+          error:
+            'Kalıcı silme işlemi için en az 3 karakterlik bir silme nedeni girilmelidir. / A deletion reason (at least 3 characters) is required.',
+          error_tr:
+            'Kalıcı silme işlemi için en az 3 karakterlik bir silme nedeni girilmelidir.',
+          error_en:
+            'A deletion reason (at least 3 characters) is required.',
+        },
+        { status: 400 }
+      );
+    }
+
     const { data: existingItem, error: fetchErr } = await supabaseAdmin
       .from('inventory_catalog')
-      .select('item_id, legacy_code, item_name_tr, item_name_en')
+      .select(
+        'item_id, legacy_code, barcode_ean, item_name_tr, item_name_en, category'
+      )
       .eq('item_id', itemId)
       .maybeSingle();
 
@@ -742,20 +943,15 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    const [balancesRes, txRes, reqRes, assetRes] = await Promise.all([
+    const [balancesRes, txRes, reqRes, assetRes, mediaRes] = await Promise.all([
       supabaseAdmin
         .from('depot_stock_balances')
         .select('balance_id, quantity_on_hand, quantity_reserved')
         .eq('catalog_item_id', itemId),
       supabaseAdmin
         .from('depot_transactions')
-        .select('transaction_id', { count: 'exact', head: true })
-        .eq('catalog_item_id', itemId)
-        .not(
-          'movement_type',
-          'in',
-          '("CATALOG_MODIFICATION","CATALOG_CREATED","CATALOG_UPDATED")'
-        ),
+        .select('transaction_id, receipt_document_url')
+        .eq('catalog_item_id', itemId),
       supabaseAdmin
         .from('purchase_requisitions')
         .select('id', { count: 'exact', head: true })
@@ -763,6 +959,10 @@ export async function DELETE(request: NextRequest) {
       supabaseAdmin
         .from('asset_register')
         .select('asset_id', { count: 'exact', head: true })
+        .eq('catalog_item_id', itemId),
+      supabaseAdmin
+        .from('inventory_item_media')
+        .select('storage_path')
         .eq('catalog_item_id', itemId),
     ]);
 
@@ -772,39 +972,109 @@ export async function DELETE(request: NextRequest) {
       quantity_reserved: number | null;
     }[];
 
-    const hasStock = activeBalances.some(
-      (b) => Number(b.quantity_on_hand || 0) > 0 || Number(b.quantity_reserved || 0) > 0
+    const hasReservedStock = activeBalances.some(
+      (b) => Number(b.quantity_reserved || 0) > 0
     );
-    const txCount = txRes.count ?? 0;
     const reqCount = reqRes.count ?? 0;
     const assetCount = assetRes.count ?? 0;
 
-    if (hasStock || txCount > 0 || reqCount > 0 || assetCount > 0) {
+    // Active Order Protection: block hard-delete if reserved stock, requisitions, or serialized assets exist
+    if (hasReservedStock || reqCount > 0 || assetCount > 0) {
       return NextResponse.json(
         {
           error:
-            'Aktif stoğu, stok hareketi, satın alma talebi veya demirbaş kaydı bulunan öğeler veri ve denetim bütünlüğünü korumak için silinemez. / Items with stock on hand or linked transaction, requisition, or asset history cannot be deleted to preserve analytics and audit integrity.',
+            'Rezerve stoğu, satın alma talebi veya demirbaş kaydı bulunan öğeler ilişkisel bütünlüğü korumak için silinemez. / Items with reserved stock, linked purchase requisitions, or serialized assets cannot be deleted.',
           error_tr:
-            'Aktif stoğu, stok hareketi, satın alma talebi veya demirbaş kaydı bulunan öğeler veri ve denetim bütünlüğünü korumak için silinemez.',
+            'Rezerve stoğu, satın alma talebi veya demirbaş kaydı bulunan öğeler ilişkisel bütünlüğü korumak için silinemez.',
           error_en:
-            'Items with stock on hand or linked transaction, requisition, or asset history cannot be deleted to preserve analytics and audit integrity.',
+            'Items with reserved stock, linked purchase requisitions, or serialized assets cannot be deleted.',
         },
         { status: 409 }
       );
     }
 
-    // Remove associated Storage WebP objects and media metadata rows first
-    const { data: mediaRows } = await supabaseAdmin
-      .from('inventory_item_media')
-      .select('storage_path')
-      .eq('catalog_item_id', itemId);
+    const txRows = (txRes.data || []) as {
+      transaction_id: string;
+      receipt_document_url?: string | null;
+    }[];
+    const mediaRows = (mediaRes.data || []) as { storage_path?: string | null }[];
 
-    const storagePaths = (mediaRows || [])
-      .map((m) => (typeof m.storage_path === 'string' ? m.storage_path.trim() : ''))
-      .filter((p) => p && !p.startsWith('http://') && !p.startsWith('https://'));
+    const purgedOnHandQty = Number(
+      activeBalances
+        .reduce((sum, b) => sum + Number(b.quantity_on_hand || 0), 0)
+        .toFixed(4)
+    );
+    const purgedTransactionCount = txRows.length;
+    const purgedMediaCount = mediaRows.length;
 
-    if (storagePaths.length > 0) {
-      await supabaseAdmin.storage.from(MEDIA_STORAGE_BUCKET).remove(storagePaths);
+    // 1. Preserve independent audit snapshot in public.user_audit_logs BEFORE purging child records
+    const { error: auditErr } = await supabaseAdmin
+      .from('user_audit_logs')
+      .insert([
+        {
+          actor_user_id: session.userId,
+          target_user_id: null,
+          action_type: 'CATALOG_ITEM_HARD_DELETED',
+          changes_payload: {
+            actor_email: session.email,
+            actor_role: effectiveRole,
+            target_resource: itemId,
+            item_id: itemId,
+            legacy_code: existingItem.legacy_code,
+            barcode_ean: existingItem.barcode_ean,
+            item_name_tr: existingItem.item_name_tr,
+            item_name_en: existingItem.item_name_en,
+            category: existingItem.category,
+            purged_on_hand_qty: purgedOnHandQty,
+            purged_transaction_count: purgedTransactionCount,
+            purged_media_count: purgedMediaCount,
+            reason,
+          },
+        },
+      ]);
+
+    if (auditErr) {
+      return NextResponse.json(
+        {
+          error:
+            'Bağımsız denetim kaydı oluşturulamadığı için silme işlemi iptal edildi: ' +
+            auditErr.message,
+          error_tr:
+            'Bağımsız denetim kaydı oluşturulamadığı için silme işlemi iptal edildi.',
+          error_en:
+            'Deletion aborted because independent audit preservation failed.',
+        },
+        { status: 500 }
+      );
+    }
+
+    // 2. Remove associated Storage files (SKU media + opening stock receipt files) & media metadata rows
+    const storagePaths = new Set<string>();
+    mediaRows.forEach((m) => {
+      const p = typeof m.storage_path === 'string' ? m.storage_path.trim() : '';
+      if (p && !p.startsWith('http://') && !p.startsWith('https://')) {
+        storagePaths.add(p);
+      }
+    });
+    txRows.forEach((tx) => {
+      const rawUrl =
+        typeof tx.receipt_document_url === 'string'
+          ? tx.receipt_document_url.trim()
+          : '';
+      const marker = `/object/public/${MEDIA_STORAGE_BUCKET}/`;
+      const idx = rawUrl.indexOf(marker);
+      if (idx !== -1) {
+        const extracted = decodeURIComponent(
+          rawUrl.slice(idx + marker.length).split('?')[0]
+        );
+        if (extracted) storagePaths.add(extracted);
+      }
+    });
+
+    if (storagePaths.size > 0) {
+      await supabaseAdmin.storage
+        .from(MEDIA_STORAGE_BUCKET)
+        .remove(Array.from(storagePaths));
     }
 
     await supabaseAdmin
@@ -812,18 +1082,19 @@ export async function DELETE(request: NextRequest) {
       .delete()
       .eq('catalog_item_id', itemId);
 
-    // Clear metadata-only CATALOG_MODIFICATION audit rows (zero stock movements verified above) so FK allows catalog removal
-    await supabaseAdmin
-      .from('depot_transactions')
-      .delete()
-      .eq('catalog_item_id', itemId)
-      .eq('movement_type', 'CATALOG_MODIFICATION');
-
+    // 3. Delete all stock balances for this catalog item
     await supabaseAdmin
       .from('depot_stock_balances')
       .delete()
       .eq('catalog_item_id', itemId);
 
+    // 4. Delete all depot transactions for this catalog item (audit snapshot already preserved above)
+    await supabaseAdmin
+      .from('depot_transactions')
+      .delete()
+      .eq('catalog_item_id', itemId);
+
+    // 5. Delete the catalog record itself
     const { error: deleteCatalogErr } = await supabaseAdmin
       .from('inventory_catalog')
       .delete()
@@ -841,34 +1112,17 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    // Best-effort governance audit entry (never fails deletion response)
-    try {
-      await supabaseAdmin.from('user_audit_logs').insert([
-        {
-          actor_user_id: session.userId,
-          target_user_id: null,
-          action_type: 'CATALOG_ITEM_DELETED',
-          changes_payload: {
-            actor_email: session.email,
-            actor_role: effectiveRole,
-            item_id: itemId,
-            legacy_code: existingItem.legacy_code,
-            item_name_tr: existingItem.item_name_tr,
-            item_name_en: existingItem.item_name_en,
-          },
-        },
-      ]);
-    } catch {
-      // Non-fatal audit insert
-    }
-
     return NextResponse.json({
       success: true,
       item_id: itemId,
+      purged_transactions: purgedTransactionCount,
+      purged_stock: purgedOnHandQty,
       message:
-        'Katalog öğesi kalıcı olarak silindi. / Catalog item permanently deleted.',
-      message_tr: 'Katalog öğesi kalıcı olarak silindi.',
-      message_en: 'Catalog item permanently deleted.',
+        'Katalog öğesi, stok bakiyesi ve hareket geçmişi denetim kaydı korunarak kalıcı olarak silindi. / Catalog item, stock balances, and movement history permanently deleted with audit preservation.',
+      message_tr:
+        'Katalog öğesi, stok bakiyesi ve hareket geçmişi denetim kaydı korunarak kalıcı olarak silindi.',
+      message_en:
+        'Catalog item, stock balances, and movement history permanently deleted with audit preservation.',
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);

@@ -51,7 +51,7 @@ export const DICTIONARY = {
     },
     sidebar: {
       brand: 'CAESAR CENTRAL HUB',
-      version: 'v3.0.6',
+      version: 'v3.0.7',
       subLedger: 'DAHİLİ OPERASYON PORTALI',
       activeSection: 'Operasyon Modülleri',
       roadmapSection: 'Yol Haritası & Yakında',
@@ -199,8 +199,13 @@ export const DICTIONARY = {
       signOutBtn: 'Evet, Oturumu Kapat',
       deleteItemTitle: 'Katalog Öğesini Kalıcı Olarak Sil',
       deleteItemDesc:
-        'Bu katalog kaydını ve ilişkili medya dosyalarını kalıcı olarak silmek üzeresiniz. Bu işlem geri alınamaz. Aktif stok veya geçmiş hareketi bulunan öğeler sistem tarafından korunur.',
+        'Bu işlem katalog kaydını, canlı stok bakiyesini ve bu ürüne ait stok hareket geçmişini kalıcı olarak siler. Silme işlemi ve girdiğiniz neden bağımsız denetim kaydına (user_audit_logs) işlenir. Rezerve stoğu, satın alma talebi veya demirbaş kaydı bulunan öğeler korunur.',
       deleteItemBtn: 'Evet, Öğeyi Sil',
+      deleteReasonLabel: 'Silme Nedeni',
+      deleteReasonPlaceholder:
+        'Örn. Hatalı mükerrer giriş, test kaydı temizliği...',
+      deleteReasonError:
+        'Silme işlemi için en az 3 karakterlik geçerli bir neden girmelisiniz.',
       saveItemTitle: 'Katalog Güncelleme Onayı',
       saveItemDesc:
         'Düzenlenen katalog bilgilerini canlı veritabanına kaydetmeyi onaylıyor musunuz?',
@@ -399,6 +404,7 @@ export const DICTIONARY = {
       logTypeInbound: 'Giriş (Mal Kabul)',
       logTypeOutbound: 'Çıkış (Şantiye)',
       logTypeOpeningStock: 'Açılış Stoğu',
+      logTypeStockAdjustment: 'Stok Düzeltme',
       logTypeCatalogCreated: 'Katalog Oluşturma',
       logTypeCatalogUpdated: 'Katalog Güncelleme',
       logTypeMod: 'Katalog Güncelleme',
@@ -671,6 +677,12 @@ export const DICTIONARY = {
       catalogUpdatedType: 'KATALOG GÜNCELLEME',
       openingReceiptAttached: 'Açılış Belgesi / PDF →',
       docsPendingBadge: 'EVRAK EKSİK',
+      secStockAdjustment: 'Doğrudan Stok Miktarı Düzeltme (Kademe 0–2)',
+      lblQtyOnHandEdit: 'Mevcut Stok Miktarı',
+      lblAdjustmentReason: 'Stok Düzeltme Nedeni (Opsiyonel)',
+      placeholderAdjustmentReason: 'Örn. Sayım farkı / Devir düzeltmesi',
+      invalidStockQtyError:
+        'Mevcut stok miktarı 0 veya pozitif geçerli bir sayı olmalıdır.',
     },
     personnel: {
       title: 'Personel & 2D RBAC Yetki Yönetim Merkezi',
@@ -853,7 +865,7 @@ export const DICTIONARY = {
     },
     sidebar: {
       brand: 'CAESAR CENTRAL HUB',
-      version: 'v3.0.6',
+      version: 'v3.0.7',
       subLedger: 'INTERNAL OPERATIONS PORTAL',
       activeSection: 'Operational Modules',
       roadmapSection: 'Roadmap & Upcoming',
@@ -1000,8 +1012,13 @@ export const DICTIONARY = {
       signOutBtn: 'Yes, Sign Out',
       deleteItemTitle: 'Permanently Delete Catalog Item',
       deleteItemDesc:
-        'You are about to permanently remove this catalog item and its media assets. This action cannot be undone. Items with active stock or historical transactions are protected.',
+        'This permanently removes the catalog item, live stock balance, and associated movement ledger while preserving an independent audit log entry (user_audit_logs) with your deletion reason. Items with reserved stock, linked purchase requisitions, or serialized assets remain protected.',
       deleteItemBtn: 'Yes, Delete Item',
+      deleteReasonLabel: 'Deletion Reason',
+      deleteReasonPlaceholder:
+        'E.g. Duplicate migration entry, erroneous test SKU...',
+      deleteReasonError:
+        'Please enter a deletion reason of at least 3 characters.',
       saveItemTitle: 'Confirm Catalog Update',
       saveItemDesc:
         'Confirm saving your modified catalog details to the live database?',
@@ -1200,6 +1217,7 @@ export const DICTIONARY = {
       logTypeInbound: 'Inbound Receipt',
       logTypeOutbound: 'Outbound Handover',
       logTypeOpeningStock: 'Opening Stock',
+      logTypeStockAdjustment: 'Stock Adjustment',
       logTypeCatalogCreated: 'Catalog Created',
       logTypeCatalogUpdated: 'Catalog Updated',
       logTypeMod: 'Catalog Modification',
@@ -1471,6 +1489,13 @@ export const DICTIONARY = {
       catalogUpdatedType: 'CATALOG UPDATED',
       openingReceiptAttached: 'Opening Receipt / PDF →',
       docsPendingBadge: 'DOCS PENDING',
+      secStockAdjustment: 'Audited Direct Stock Adjustment (Tier 0–2)',
+      lblQtyOnHandEdit: 'Quantity On Hand',
+      lblAdjustmentReason: 'Stock Adjustment Reason (Optional)',
+      placeholderAdjustmentReason:
+        'E.g. Cycle-count / Migration balance correction',
+      invalidStockQtyError:
+        'Quantity on hand must be a valid number >= 0.',
     },
     personnel: {
       title: 'Personnel & 2D RBAC Governance Center',

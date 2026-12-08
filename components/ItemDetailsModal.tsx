@@ -26,11 +26,27 @@ const TIER_0_TO_2_EDIT_ROLES: RoleTier[] = [
   'DEPOT_MANAGER',
 ];
 
-const CAN_DELETE_CATALOG_ROLES: RoleTier[] = [
+const CAN_ADJUST_OR_DELETE_CATALOG_ROLES: RoleTier[] = [
   'SYSTEM_ADMIN',
   'EXECUTIVE',
   'DEPOT_MANAGER',
 ];
+
+function getTransactionSignedDelta(tx: DepotTransaction): number {
+  if (tx.movement_type === 'OUTBOUND_HANDOVER') {
+    return -Math.abs(Number(tx.quantity || 0));
+  }
+  if (tx.movement_type === 'STOCK_ADJUSTMENT') {
+    const fields = tx.changed_fields?.fields as
+      | Record<string, unknown>
+      | undefined;
+    const rawDelta = Number(fields?.quantity_delta);
+    if (Number.isFinite(rawDelta) && rawDelta !== 0) {
+      return rawDelta;
+    }
+  }
+  return Math.abs(Number(tx.quantity || 0));
+}
 
 const CONTROL_CLASS =
   'w-full min-h-[44px] h-11 sm:h-10 px-3.5 py-2 rounded-xl text-xs font-light border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500';
@@ -139,7 +155,10 @@ export default function ItemDetailsModal({
 
   // Strictly Tiers 0, 1, 2 can edit catalog fields and delete album photos
   const canEditCatalog = TIER_0_TO_2_EDIT_ROLES.includes(currentRole);
-  const canDeleteCatalogItem = CAN_DELETE_CATALOG_ROLES.includes(currentRole);
+  const canAdjustStockOnHand =
+    CAN_ADJUST_OR_DELETE_CATALOG_ROLES.includes(currentRole);
+  const canDeleteCatalogItem =
+    CAN_ADJUST_OR_DELETE_CATALOG_ROLES.includes(currentRole);
   const canDeleteMedia = TIER_0_TO_2_EDIT_ROLES.includes(currentRole);
   // All depot staff authorized to add items (canEditDepotStock + Tiers 0-2) can upload photos & set primary
   const canUploadMedia =
@@ -194,6 +213,8 @@ export default function ItemDetailsModal({
     useState<string>('ACTIVE');
   const [formRecordStatus, setFormRecordStatus] = useState<string>('active');
   const [formMinThreshold, setFormMinThreshold] = useState<number>(5);
+  const [formQuantityOnHand, setFormQuantityOnHand] = useState<string>('0');
+  const [formAdjustmentReason, setFormAdjustmentReason] = useState<string>('');
   const [formSpecification, setFormSpecification] = useState<string>('');
   const [formAttributes, setFormAttributes] = useState<Record<string, unknown>>(
     {}
@@ -352,8 +373,14 @@ export default function ItemDetailsModal({
     }
   };
 
-  const handleExecuteDeleteItem = async () => {
+  const handleExecuteDeleteItem = async (reason?: string) => {
     if (!canDeleteCatalogItem || deletingItem) return;
+    const cleanReason = (reason || '').trim();
+    if (cleanReason.length < 3) {
+      setErrorMessage(tConfirm.deleteReasonError);
+      return;
+    }
+
     setDeletingItem(true);
     setErrorMessage(null);
 
@@ -366,6 +393,7 @@ export default function ItemDetailsModal({
           body: JSON.stringify({
             item_id: item.item_id,
             actor_role: currentRole,
+            reason: cleanReason,
           }),
         }
       );
@@ -429,6 +457,8 @@ export default function ItemDetailsModal({
     setFormLifecycleStatus(item.lifecycle_status || 'ACTIVE');
     setFormRecordStatus(item.record_status || 'active');
     setFormMinThreshold(Number(balance?.min_stock_threshold ?? 5));
+    setFormQuantityOnHand(String(Number(balance?.quantity_on_hand ?? 0)));
+    setFormAdjustmentReason('');
     setFormSpecification(item.specification || '');
     setFormAttributes(
       item.attributes && typeof item.attributes === 'object'
@@ -440,6 +470,18 @@ export default function ItemDetailsModal({
     setIsEditing(true);
   };
 
+  const originalQtyOnHand = Number(balance?.quantity_on_hand ?? 0);
+  const parsedNextQtyOnHand =
+    formQuantityOnHand.trim() === '' ? NaN : Number(formQuantityOnHand);
+  const hasStockQtyChange =
+    canAdjustStockOnHand &&
+    Number.isFinite(parsedNextQtyOnHand) &&
+    parsedNextQtyOnHand >= 0 &&
+    parsedNextQtyOnHand !== originalQtyOnHand;
+  const stockQtyDelta = hasStockQtyChange
+    ? Number((parsedNextQtyOnHand - originalQtyOnHand).toFixed(4))
+    : 0;
+
   const handleRequestSave = (e: React.FormEvent) => {
     e.preventDefault();
     if (!formNameTr.trim()) {
@@ -448,6 +490,13 @@ export default function ItemDetailsModal({
           ? 'Malzeme adı (TR) zorunludur.'
           : 'Item Name (TR) is required.'
       );
+      return;
+    }
+    if (
+      canAdjustStockOnHand &&
+      (!Number.isFinite(parsedNextQtyOnHand) || parsedNextQtyOnHand < 0)
+    ) {
+      setErrorMessage(t.invalidStockQtyError);
       return;
     }
     setErrorMessage(null);
@@ -497,6 +546,12 @@ export default function ItemDetailsModal({
           lifecycle_status: formLifecycleStatus.trim() || 'ACTIVE',
           record_status: formRecordStatus.trim() || 'active',
           min_stock_threshold: Number(formMinThreshold) || 0,
+          ...(hasStockQtyChange
+            ? {
+                new_quantity_on_hand: parsedNextQtyOnHand,
+                adjustment_reason: formAdjustmentReason.trim() || null,
+              }
+            : {}),
           specification: formSpecification.trim() || null,
           attributes: serializedAttributes,
         }),
@@ -1562,6 +1617,52 @@ export default function ItemDetailsModal({
                 </div>
               </div>
 
+              {/* Audited Direct Stock-on-Hand Adjustment (Strictly Tier 0–2 Depot Allowlist) */}
+              {canAdjustStockOnHand && (
+                <div className="p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300">
+                      {t.secStockAdjustment}
+                    </span>
+                    {hasStockQtyChange && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-200/80 dark:bg-amber-900/70 text-amber-900 dark:text-amber-200">
+                        {originalQtyOnHand} → {parsedNextQtyOnHand} (
+                        {stockQtyDelta > 0 ? `+${stockQtyDelta}` : stockQtyDelta})
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-600 dark:text-slate-300 mb-1">
+                        {t.lblQtyOnHandEdit}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step="any"
+                        value={formQuantityOnHand}
+                        onChange={(e) => setFormQuantityOnHand(e.target.value)}
+                        className={CONTROL_CLASS}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-600 dark:text-slate-300 mb-1">
+                        {t.lblAdjustmentReason}
+                      </label>
+                      <input
+                        type="text"
+                        value={formAdjustmentReason}
+                        onChange={(e) =>
+                          setFormAdjustmentReason(e.target.value)
+                        }
+                        placeholder={t.placeholderAdjustmentReason}
+                        className={CONTROL_CLASS}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Compact Inline Toolbar Row */}
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <label className="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 inline-flex items-center space-x-2 cursor-pointer">
@@ -1671,6 +1772,10 @@ export default function ItemDetailsModal({
                             tx.movement_type === 'OUTBOUND_HANDOVER';
                           const isOpening =
                             tx.movement_type === 'OPENING_STOCK';
+                          const isAdjustment =
+                            tx.movement_type === 'STOCK_ADJUSTMENT';
+                          const signedDelta = getTransactionSignedDelta(tx);
+                          const isNegative = signedDelta < 0;
                           const isMod =
                             tx.movement_type === 'CATALOG_MODIFICATION' ||
                             tx.movement_type === 'CATALOG_CREATED' ||
@@ -1706,6 +1811,11 @@ export default function ItemDetailsModal({
                                     {td.openingStockType}
                                   </span>
                                 )}
+                                {isAdjustment && (
+                                  <span className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                                    {td.adjustmentType}
+                                  </span>
+                                )}
                               </td>
                               <td className="px-3.5 py-2.5 font-light text-slate-700 dark:text-slate-300">
                                 {isMod ? (
@@ -1715,6 +1825,15 @@ export default function ItemDetailsModal({
                                     </div>
                                     <div className="text-[11px] font-light text-slate-500 dark:text-slate-400">
                                       {changeSummary || tx.notes || '—'}
+                                    </div>
+                                  </div>
+                                ) : isAdjustment ? (
+                                  <div>
+                                    <div className="font-bold text-slate-800 dark:text-slate-200">
+                                      {tx.actor_name || 'System'}
+                                    </div>
+                                    <div className="text-[11px] font-light text-slate-500 dark:text-slate-400">
+                                      {tx.notes || '—'}
                                     </div>
                                   </div>
                                 ) : isOut ? (
@@ -1733,13 +1852,14 @@ export default function ItemDetailsModal({
                                 ) : (
                                   <span
                                     className={
-                                      isOut
+                                      isNegative
                                         ? 'text-amber-600 dark:text-amber-400'
                                         : 'text-emerald-600 dark:text-emerald-400'
                                     }
                                   >
-                                    {isOut ? '-' : '+'}
-                                    {tx.quantity} {item.unit_of_measure}
+                                    {isNegative ? '-' : '+'}
+                                    {Math.abs(signedDelta)}{' '}
+                                    {item.unit_of_measure}
                                   </span>
                                 )}
                               </td>
@@ -1752,7 +1872,7 @@ export default function ItemDetailsModal({
                                 })}
                               </td>
                               <td className="px-3.5 py-2.5 font-mono text-[11px] font-light text-slate-500">
-                                {isMod ? (
+                                {isMod || isAdjustment ? (
                                   <span className="text-slate-400">—</span>
                                 ) : isOpening ? (
                                   <div className="flex flex-col gap-0.5">
@@ -1881,8 +2001,20 @@ export default function ItemDetailsModal({
         isOpen={showConfirmPrompt && isEditing}
         variant="primary"
         title={tConfirm.saveItemTitle}
-        description={tConfirm.saveItemDesc}
-        contextBadge={`${item.legacy_code || item.item_id} — ${itemDisplayTitle}`}
+        description={
+          hasStockQtyChange
+            ? `${tConfirm.saveItemDesc} (${t.lblQtyOnHand}: ${originalQtyOnHand} → ${parsedNextQtyOnHand} [${
+                stockQtyDelta > 0 ? `+${stockQtyDelta}` : stockQtyDelta
+              }])`
+            : tConfirm.saveItemDesc
+        }
+        contextBadge={
+          hasStockQtyChange
+            ? `${item.legacy_code || item.item_id} — ${itemDisplayTitle} | ${originalQtyOnHand} → ${parsedNextQtyOnHand} (${
+                stockQtyDelta > 0 ? `+${stockQtyDelta}` : stockQtyDelta
+              })`
+            : `${item.legacy_code || item.item_id} — ${itemDisplayTitle}`
+        }
         confirmLabel={saving ? tc.saving : tConfirm.saveItemBtn}
         cancelLabel={tc.cancel}
         loading={saving}
@@ -1899,6 +2031,11 @@ export default function ItemDetailsModal({
         confirmLabel={deletingItem ? tc.loading : tConfirm.deleteItemBtn}
         cancelLabel={tc.cancel}
         loading={deletingItem}
+        requireReason
+        minReasonLength={3}
+        reasonLabel={tConfirm.deleteReasonLabel}
+        reasonPlaceholder={tConfirm.deleteReasonPlaceholder}
+        reasonErrorText={tConfirm.deleteReasonError}
         onConfirm={handleExecuteDeleteItem}
         onCancel={() => setShowDeleteItemConfirm(false)}
       />

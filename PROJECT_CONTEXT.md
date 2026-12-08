@@ -461,3 +461,22 @@ Milestone v2.9.8 is completed and verified clean:
 
 #### Deferred Roadmap Items
 - **Dedicated PDF Executive Summary Template for Monitoring & Reports**: Deferred to a future reporting milestone; `v3.0.6` Monitoring & Reports exports are strictly CSV-only.
+
+
+---
+
+### Milestone v3.0.7 — Audited Direct Stock-on-Hand Adjustment (Tier 0–2 Only) & Reason-Backed Hard-Delete with Independent Audit Preservation (`2026-12-04`)
+
+#### Implemented Changes
+- **Track 1 — Audited Direct Stock-on-Hand Adjustment (`components/ItemDetailsModal.tsx`, `app/api/depot/catalog/route.ts`, `components/DepoManagementWorkspace.tsx`, `components/DepotMonitoringWorkspace.tsx`, `lib/csvExport.ts`)**:
+  - Restricted direct `Quantity On Hand` editing strictly to `CAN_ADJUST_OR_DELETE_CATALOG_ROLES = ['SYSTEM_ADMIN', 'EXECUTIVE', 'DEPOT_MANAGER']` (explicitly excluding `TECH_OFFICE_MANAGER` and all Tier 3–4 roles in both UI and server API with bilingual `403 Forbidden`).
+  - Added editable `Quantity On Hand` (`min={0}`, `step="any"`) and optional `Stock Adjustment Reason` controls in `ItemDetailsModal.tsx` Edit mode, displaying exact stock deltas (`oldQty → newQty (+delta / -delta)`) in `ConfirmActionModal`.
+  - Upgraded `PATCH /api/depot/catalog` to update/upsert `depot_stock_balances.quantity_on_hand` and automatically insert an audited `STOCK_ADJUSTMENT` (`MOV-YYYYMM-HEX`) row into `public.depot_transactions` (`quantity: Math.abs(delta)` satisfying `depot_transactions_quantity_check`, `delivery_confirmed: true`, signed `quantity_delta` and `reason` inside `changed_fields`, zero `DOCS PENDING` false positive).
+  - Updated `DepotMonitoringWorkspace.tsx`, `ItemDetailsModal.tsx`, and `lib/csvExport.ts` to render signed `STOCK_ADJUSTMENT` deltas (`+X` / `-X`) and adjustment reasons accurately, and synced `DepoManagementWorkspace.tsx` `onSaved` state immediately.
+- **Track 2 — Reason-Backed Hard-Delete with Independent Audit Preservation (`components/ConfirmActionModal.tsx`, `components/ItemDetailsModal.tsx`, `app/api/depot/catalog/route.ts`, `components/DepoManagementWorkspace.tsx`)**:
+  - Extended `ConfirmActionModal.tsx` additively with `requireReason`, `minReasonLength` (default `3`), `reasonLabel`, `reasonPlaceholder`, `reasonErrorText`, and `onConfirm(reason?: string)` while keeping all existing callers unchanged.
+  - Wired `ItemDetailsModal.tsx` `Delete Item` confirmation to require a deletion reason (`>= 3` chars) and send it to `DELETE /api/depot/catalog`.
+  - Upgraded `DELETE /api/depot/catalog` (strictly `['SYSTEM_ADMIN', 'EXECUTIVE', 'DEPOT_MANAGER']`) to require a non-empty `reason` (`400`), preserve Active Order Protection (`409 Conflict` if `quantity_reserved > 0`, `purchase_requisitions` > 0, or `asset_register` > 0), record an independent `CATALOG_ITEM_HARD_DELETED` snapshot in `public.user_audit_logs` (including `target_resource`, full SKU snapshot, `purged_on_hand_qty`, `purged_transaction_count`, `purged_media_count`, and mandatory `reason`), and execute deterministic FK-safe cleanup (`inventory-media` Storage WebP/PDF objects + `inventory_item_media` → `depot_stock_balances` → `depot_transactions` → `inventory_catalog`).
+  - Updated `DepoManagementWorkspace.tsx` `onDeleted` callback to purge both `balances` and `transactions` for the deleted item and refresh live depot metrics, pie chart, and KPIs.
+- **Track 3 — Symmetric `TR`/`EN` Localization & Version Sync (`lib/i18n.ts`, `package.json`)**:
+  - Added symmetric `TR`/`EN` strings with clean UTF-8 Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`) and bumped application version to `3.0.7` / `v3.0.7`.
