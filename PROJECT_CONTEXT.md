@@ -547,3 +547,22 @@ Milestone v2.9.8 is completed and verified clean:
   - Eliminated mobile/desktop overlap between the `£ GBP` selector and the `TR`/`EN` + Dark-Mode floating pill by docking `CurrencyToggleFab` inside `GlobalUtilityFab`'s bottom-right flex row (`flex items-center gap-2.5`, matching `h-[54px]` height) on non-pre-auth routes, with the currency selector popover opening cleanly upward (`absolute bottom-full right-0 mb-2.5 z-50`).
 - **Version & Localization Sync (`lib/i18n.ts`, `package.json`)**:
   - Bumped version to `3.0.10` / `v3.0.10` while maintaining clean UTF-8 Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`).
+
+
+---
+
+### Milestone v3.0.11 — Orthogonal IKEA Brand Tagging, Filters-Panel IKEA Toggle & Automated `IKEA-XXX` SKU Assignment (Zero SQL Migration) (`2026-12-09`)
+
+#### Implemented Changes
+- **Track 1 — Shared IKEA Detection & Sequential SKU Helper (`lib/catalogTags.ts`)**:
+  - Created `isIkeaCatalogItem(item)` to identify IKEA items deterministically from existing `public.inventory_catalog` fields (`legacy_code` starting with `IKEA`, or `brand_model`/`supplier_name` containing `IKEA`) with zero SQL migrations.
+  - Created `computeNextIkeaSku(items)` to scan `/^IKEA-(\d+)$/i` legacy codes and compute the next zero-padded sequential `IKEA-XXX` SKU.
+- **Track 2 — Filters-Panel IKEA Filter & Subtle Row/Card Badges (`components/DepoManagementWorkspace.tsx`)**:
+  - Added orthogonal `filterIkea` (`ALL` / `IKEA_ONLY` / `NON_IKEA`) inside the `Filters` dropdown panel (with live IKEA count) and wired it into `scopedBalancesWithoutCategory`, `activeFilterCount`, `handleResetFilters`, and `DepotInventoryFilterState` Monitoring snapshots so it compounds cleanly with Category, Project, Depot, Compliance, and Search while updating Live Valuation, Stock Health, Category Breakdown, and Export CSV.
+  - Added compact high-contrast `IKEA` badges (`#0058A3` / `#FFDB00`) on desktop table rows and mobile cards while keeping primary categories completely orthogonal and intact.
+- **Track 3 — IKEA Checkbox & Collision-Safe Auto-SKU on Creation (`components/MobileBarcodeScannerModal.tsx`, `components/ItemDetailsModal.tsx`, `app/api/depot/catalog/route.ts`)**:
+  - Added an IKEA checkbox toggle + badge beside `Brand / Model` in `MobileBarcodeScannerModal.tsx`: checking sets `brand_model = 'IKEA'`, defaults `supplier_name = 'IKEA'` only if blank (preserving third-party suppliers), defaults `product_domain = 'FURNISHING_AND_EQUIPMENT'` only if unset while keeping Category freely selectable across all 11 categories, and auto-assigns the next sequential `IKEA-XXX` SKU.
+  - Added collision-safe server-side `computeNextIkeaSku` generation in `POST /api/depot/catalog` when `is_ikea === true`.
+  - Added the IKEA checkbox toggle + badge in `ItemDetailsModal.tsx` Edit mode and header while strictly preserving existing `legacy_code` values untouched on edit (`PATCH`).
+- **Track 4 — Localization & Version Sync (`lib/i18n.ts`, `package.json`)**:
+  - Added symmetric `TR`/`EN` strings with clean UTF-8 Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`, including `IKEA Dışı Ürünler`) and bumped version to `3.0.11` / `v3.0.11`.

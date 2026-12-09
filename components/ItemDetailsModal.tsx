@@ -24,6 +24,7 @@ import {
   resolveItemUnitCostGbp,
   resolveItemValuedPriceGbp,
 } from '@/lib/fxRates';
+import { isIkeaCatalogItem } from '@/lib/catalogTags';
 
 const TIER_0_TO_2_EDIT_ROLES: RoleTier[] = [
   'SYSTEM_ADMIN',
@@ -220,6 +221,7 @@ export default function ItemDetailsModal({
   const [formMarkupPct, setFormMarkupPct] = useState<number>(15);
   const [formSupplierName, setFormSupplierName] = useState<string>('');
   const [formBrandModel, setFormBrandModel] = useState<string>('');
+  const [formIsIkea, setFormIsIkea] = useState<boolean>(false);
   const [formProductUrl, setFormProductUrl] = useState<string>('');
   const [formUnitOfMeasure, setFormUnitOfMeasure] = useState<string>('adet');
   const [formPackagingType, setFormPackagingType] =
@@ -481,6 +483,7 @@ export default function ItemDetailsModal({
     setFormMarkupPct(Number(item.commercial_markup_pct ?? 15));
     setFormSupplierName(item.supplier_name || '');
     setFormBrandModel(item.brand_model || '');
+    setFormIsIkea(isIkeaCatalogItem(item));
     setFormProductUrl(item.product_url || '');
     setFormUnitOfMeasure(item.unit_of_measure || 'adet');
     setFormPackagingType(item.packaging_unit_type || 'SINGLE_ITEM');
@@ -645,6 +648,11 @@ export default function ItemDetailsModal({
               <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-300 dark:border-blue-800">
                 {item.legacy_code || 'SKU'}
               </span>
+              {isIkeaCatalogItem(item) && (
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold tracking-wider bg-[#0058A3] text-[#FFDB00] border border-[#004682]">
+                  IKEA
+                </span>
+              )}
               {item.barcode_ean && (
                 <span className="text-xs font-mono font-light text-slate-500 dark:text-slate-400">
                   EAN: {item.barcode_ean}
@@ -1557,9 +1565,35 @@ export default function ItemDetailsModal({
                   />
                 </div>
                 <div>
-                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                    {t.lblBrandModel}
-                  </label>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-[10px] font-bold uppercase text-slate-500">
+                      {t.lblBrandModel}
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={formIsIkea}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setFormIsIkea(checked);
+                          if (checked) {
+                            setFormBrandModel('IKEA');
+                            if (!formSupplierName.trim()) {
+                              setFormSupplierName('IKEA');
+                            }
+                          } else if (
+                            formBrandModel.trim().toUpperCase() === 'IKEA'
+                          ) {
+                            setFormBrandModel('');
+                          }
+                        }}
+                        className="rounded border-slate-300 dark:border-slate-700 text-[#0058A3] focus:ring-[#0058A3] cursor-pointer"
+                      />
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold tracking-wider bg-[#0058A3] text-[#FFDB00] border border-[#004682]">
+                        IKEA
+                      </span>
+                    </label>
+                  </div>
                   <input
                     type="text"
                     value={formBrandModel}

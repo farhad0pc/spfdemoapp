@@ -13,6 +13,7 @@ import {
   convertCurrencyToGbp,
   FALLBACK_RATES_FROM_GBP,
 } from '@/lib/fxRates';
+import { computeNextIkeaSku } from '@/lib/catalogTags';
 
 const TIER_0_TO_2_CATALOG_EDIT_ROLES: RoleTier[] = [
   'SYSTEM_ADMIN',
@@ -225,8 +226,28 @@ export async function POST(request: NextRequest) {
     const rawBarcode = String(body.barcode_ean || '').trim();
     const barcodeEan = rawBarcode || generateInternalBarcode();
     const rawLegacyCode = String(body.legacy_code || '').trim();
-    const legacyCode =
+    const isIkeaFlag = Boolean(body.is_ikea);
+    let legacyCode =
       rawLegacyCode || generateDeterministicLegacyCode(productDomain);
+
+    if (isIkeaFlag) {
+      const { data: existingIkeaRows } = await supabaseAdmin
+        .from('inventory_catalog')
+        .select('legacy_code')
+        .ilike('legacy_code', 'IKEA-%');
+      const existingSet = new Set(
+        (existingIkeaRows || [])
+          .map((r) => String(r.legacy_code || '').trim().toUpperCase())
+          .filter(Boolean)
+      );
+      if (!rawLegacyCode || existingSet.has(rawLegacyCode.toUpperCase())) {
+        legacyCode = computeNextIkeaSku(
+          (existingIkeaRows || []) as Array<{ legacy_code?: string | null }>
+        );
+      } else {
+        legacyCode = rawLegacyCode;
+      }
+    }
 
     const targetDepotId = deriveTargetDepotId(
       body.depot_id,

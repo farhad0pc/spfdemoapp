@@ -34,6 +34,7 @@ import {
   resolveItemUnitCostGbp,
   resolveItemValuedPriceGbp,
 } from '@/lib/fxRates';
+import { IkeaFilterMode, isIkeaCatalogItem } from '@/lib/catalogTags';
 
 const TIER_0_TO_2_FINANCIAL_ROLES: RoleTier[] = [
   'SYSTEM_ADMIN',
@@ -74,6 +75,7 @@ export interface DepotInventoryFilterState {
   filterProject: string;
   filterDepot: string;
   filterCategory: string;
+  filterIkea?: IkeaFilterMode;
   filterText: string;
   sortMode: 'ALPHA_ASC' | 'LAST_MODIFIED';
   missingDocsOnly: boolean;
@@ -144,6 +146,7 @@ export default function DepoManagementWorkspace({
   const [filterProject, setFilterProject] = useState<string>('ALL');
   const [filterDepot, setFilterDepot] = useState<string>('ALL');
   const [filterCategory, setFilterCategory] = useState<string>('ALL');
+  const [filterIkea, setFilterIkea] = useState<IkeaFilterMode>('ALL');
   const [filterText, setFilterText] = useState<string>('');
   const [sortMode, setSortMode] = useState<'ALPHA_ASC' | 'LAST_MODIFIED'>(
     'ALPHA_ASC'
@@ -433,6 +436,7 @@ export default function DepoManagementWorkspace({
       setFilterProject(initialFilterState.filterProject);
       setFilterDepot(initialFilterState.filterDepot);
       setFilterCategory(initialFilterState.filterCategory);
+      setFilterIkea(initialFilterState.filterIkea || 'ALL');
       setFilterText(initialFilterState.filterText);
       setSortMode(initialFilterState.sortMode);
       setMissingDocsOnly(initialFilterState.missingDocsOnly);
@@ -617,6 +621,7 @@ export default function DepoManagementWorkspace({
       filterProject,
       filterDepot,
       filterCategory,
+      filterIkea,
       filterText,
       sortMode,
       missingDocsOnly,
@@ -697,6 +702,12 @@ export default function DepoManagementWorkspace({
       ) {
         return false;
       }
+      if (filterIkea === 'IKEA_ONLY' && !isIkeaCatalogItem(b.catalog_item)) {
+        return false;
+      }
+      if (filterIkea === 'NON_IKEA' && isIkeaCatalogItem(b.catalog_item)) {
+        return false;
+      }
 
       const item = b.catalog_item;
       const nameTr = normalizeText(item?.item_name_tr || '');
@@ -722,9 +733,15 @@ export default function DepoManagementWorkspace({
     normalizeText,
     filterProject,
     filterDepot,
+    filterIkea,
     missingDocsOnly,
     depotLocations,
   ]);
+
+  const ikeaCatalogCount = useMemo(
+    () => balances.filter((b) => isIkeaCatalogItem(b.catalog_item)).length,
+    [balances]
+  );
 
   // Filtered Balances (including category slice selection)
   const filteredBalances = useMemo(() => {
@@ -900,14 +917,16 @@ export default function DepoManagementWorkspace({
     if (filterProject !== 'ALL') count++;
     if (filterDepot !== 'ALL') count++;
     if (filterCategory !== 'ALL') count++;
+    if (filterIkea !== 'ALL') count++;
     if (missingDocsOnly) count++;
     return count;
-  }, [filterProject, filterDepot, filterCategory, missingDocsOnly]);
+  }, [filterProject, filterDepot, filterCategory, filterIkea, missingDocsOnly]);
 
   const handleResetFilters = () => {
     setFilterProject('ALL');
     setFilterDepot('ALL');
     setFilterCategory('ALL');
+    setFilterIkea('ALL');
     setMissingDocsOnly(false);
     setFilterText('');
   };
@@ -1660,7 +1679,27 @@ export default function DepoManagementWorkspace({
                       </select>
                     </div>
 
-                    {/* Dimension 4: Incomplete / Missing Docs Compliance Toggle */}
+                    {/* Dimension 4: Orthogonal IKEA Brand Filter */}
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                        {t.filterIkeaBrand}
+                      </label>
+                      <select
+                        value={filterIkea}
+                        onChange={(e) =>
+                          setFilterIkea(e.target.value as IkeaFilterMode)
+                        }
+                        className={`${CONTROL_CLASS} cursor-pointer`}
+                      >
+                        <option value="ALL">{t.filterIkeaAll}</option>
+                        <option value="IKEA_ONLY">
+                          {t.filterIkeaOnly} ({ikeaCatalogCount})
+                        </option>
+                        <option value="NON_IKEA">{t.filterIkeaNonIkea}</option>
+                      </select>
+                    </div>
+
+                    {/* Dimension 5: Incomplete / Missing Docs Compliance Toggle */}
                     <div className="pt-1">
                       <label className="min-h-[44px] h-11 sm:h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 flex items-center space-x-2.5 cursor-pointer hover:border-amber-400 transition-colors">
                         <input
@@ -1817,6 +1856,11 @@ export default function DepoManagementWorkspace({
                                 item?.barcode_ean ||
                                 b.catalog_item_id}
                             </span>
+                            {isIkeaCatalogItem(item) && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold tracking-wider bg-[#0058A3] text-[#FFDB00] border border-[#004682]">
+                                IKEA
+                              </span>
+                            )}
                             {item?.packaging_unit_type === 'ATOMIC_SET' ? (
                               <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-300 border border-purple-300 dark:border-purple-800">
                                 {t.atomicSet} ({item.set_piece_count || 1})
@@ -2063,6 +2107,11 @@ export default function DepoManagementWorkspace({
                                       : item?.item_name_en ||
                                         item?.item_name_tr}
                                   </span>
+                                  {isIkeaCatalogItem(item) && (
+                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold tracking-wider bg-[#0058A3] text-[#FFDB00] border border-[#004682] shrink-0">
+                                      IKEA
+                                    </span>
+                                  )}
                                   {complianceIssues.length > 0 && (
                                     <span
                                       title={complianceIssues
