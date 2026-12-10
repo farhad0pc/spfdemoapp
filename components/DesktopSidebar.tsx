@@ -189,7 +189,7 @@ export default function DesktopSidebar({
     purchasing: true,
     depot: true,
     aftersales: false,
-    portfolio: false,
+    portfolio: true,
   });
 
   const toggleGroup = (modId: ModuleId) => {

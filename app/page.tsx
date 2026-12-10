@@ -43,6 +43,7 @@ import DepoManagementWorkspace, {
 import DepotMonitoringWorkspace, {
   FocusedMonitoringItem,
 } from '@/components/DepotMonitoringWorkspace';
+import PortfolioWorkspace from '@/components/PortfolioWorkspace';
 import UserManagementWorkspace from '@/components/UserManagementWorkspace';
 import UserProfileModal from '@/components/UserProfileModal';
 import MandatoryMfaGateModal from '@/components/MandatoryMfaGateModal';
@@ -460,6 +461,7 @@ export default function PurchasingPortalPage() {
   const resolveModuleForView = (targetView: PortalView): ModuleId => {
     if (targetView === 'USER_MANAGEMENT') return 'users';
     if (targetView === 'DEV_TOOLS') return 'devtools';
+    if (targetView === 'PORTFOLIO_WORKSPACE') return 'portfolio';
     if (
       targetView === 'DEPOT_WORKSPACE' ||
       targetView === 'DEPOT_MONITORING'
@@ -1010,6 +1012,21 @@ export default function PurchasingPortalPage() {
                 setFocusedMonitoringItem(null);
                 handleSelectSidebarView('DEPOT_WORKSPACE');
               }}
+            />
+          ) : view === 'PORTFOLIO_WORKSPACE' ? (
+            <PortfolioWorkspace
+              initialProjects={portfolioProjects}
+              initialBuildings={portfolioBuildings}
+              currentRole={currentRole}
+              lang={lang}
+              onBuildingUpdated={(updated) => {
+                setPortfolioBuildings((prev) =>
+                  prev.map((row) =>
+                    row.building_id === updated.building_id ? updated : row
+                  )
+                );
+              }}
+              onShowToast={handleShowToast}
             />
           ) : view === 'USER_MANAGEMENT' ? (
             <UserManagementWorkspace

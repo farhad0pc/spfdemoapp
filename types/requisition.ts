@@ -92,6 +92,18 @@ export interface PortfolioBuilding {
   total_units?: number | null;
   overall_completion_pct?: number | null;
   details_notes?: string | null;
+  updated_at?: string | null;
+}
+
+export interface PortfolioBuildingPatchPayload {
+  building_id: string;
+  category_name?: string | null;
+  building_type?: string;
+  total_floors?: number | null;
+  total_units?: number | null;
+  overall_completion_pct?: number | null;
+  details_notes?: string | null;
+  actor_role?: RoleTier;
 }
 
 export interface PurchaseRequisition {

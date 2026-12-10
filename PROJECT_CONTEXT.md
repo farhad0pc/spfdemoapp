@@ -566,3 +566,29 @@ Milestone v2.9.8 is completed and verified clean:
   - Added the IKEA checkbox toggle + badge in `ItemDetailsModal.tsx` Edit mode and header while strictly preserving existing `legacy_code` values untouched on edit (`PATCH`).
 - **Track 4 — Localization & Version Sync (`lib/i18n.ts`, `package.json`)**:
   - Added symmetric `TR`/`EN` strings with clean UTF-8 Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`, including `IKEA Dışı Ürünler`) and bumped version to `3.0.11` / `v3.0.11`.
+
+
+---
+
+### Milestone v3.1.0 — Portfolio Subsystem v1 (macOS Finder 3-Column Navigator, Stage 4 Inline Tier 0–3 Card Editing, Global 440-Asset Search & Clean Scaling Boundaries) (`2026-12-10`)
+
+#### Schema & Database Sync
+- **`supabase/migrations/20261210_portfolio_buildings_v310_sync.sql`**:
+  - Externally prepared 440-building normalized sync across `PRJ-01`–`PRJ-08` with `PRJ-07` ID remapping and existing RLS coverage (`Tiers 0–4` authenticated SELECT, `Tiers 0–3` authenticated UPDATE via `20261201_security_rbac_3nf_hardening.sql`).
+
+#### Implemented Changes
+- **Track 1 — Portfolio API & Tier 0–3 Edit Governance (`app/api/portfolio/route.ts`, `app/api/portfolio/buildings/route.ts`, `types/requisition.ts`, `lib/rbac.ts`)**:
+  - Added `GET /api/portfolio` (authenticated Tiers 0–4 via `getSessionFromRequest(request)`) returning sorted `portfolio_projects` (`PRJ-01`–`PRJ-08`) and `portfolio_buildings` without financial/budget fields.
+  - Added `PATCH /api/portfolio/buildings` enforcing `getSessionFromRequest(request)`, strict Tier 0–3 clearance (`403 Forbidden` for Tier 4), numeric validation (`total_floors >= 0`, `total_units >= 0`, `0 <= overall_completion_pct <= 100`, nullable), `updated_at = NOW()` persistence, and non-blocking `user_audit_logs` diff entries (`PORTFOLIO_BUILDING_UPDATED`).
+  - Added `PortfolioBuildingPatchPayload` to `types/requisition.ts` and `canEditPortfolioBuildings` + `'portfolio'` active module clearance in `lib/rbac.ts`.
+- **Track 2 — Finder-Style Portfolio Workspace (`components/PortfolioWorkspace.tsx`)**:
+  - Built Hero Overview Strip with dynamic KPIs (Projects, Buildings / Assets, Recorded Units, Average Completion %) toggleable between Active Scope and Full Portfolio, filtered CSV export, and `heroExtensionSlot`.
+  - Built Global 440-Asset Instant Search Bar syncing Column 1 (Project), Column 2, Column 3 (Building), and Stage 4 on hit selection.
+  - Built macOS Finder 3-Column Navigator (Column 1 Projects, Column 2 Dual Multi-Select Accordions with inline filter inputs and OR-within / AND-across logic, Column 3 Matching Buildings with status dots) plus mobile quick-step navigation.
+  - Built Stage 4 Inspection Container with Pending Validation indicator (`[TYPE TO VALIDATE]` / `Unclassified`), structured `|`-delimited notes, per-card Tier 0–3 inline editing (hidden for Tier 4) with live state sync, and `stage4ExtensionSlot` for future Project Maps & Financials.
+- **Track 3 — Navigation Wiring & Portfolio CSV Export (`lib/moduleRegistry.ts`, `components/DesktopSidebar.tsx`, `app/page.tsx`, `lib/csvExport.ts`)**:
+  - Activated `'portfolio'` (`PORTFOLIO_WORKSPACE`, `portfolio_explorer`) in `lib/moduleRegistry.ts`, expanded `portfolio` in `DesktopSidebar.tsx`, wired `PORTFOLIO_WORKSPACE` in `app/page.tsx`, and added `exportPortfolioBuildingsCsv` with UTF-8 BOM and formula-injection protection in `lib/csvExport.ts`.
+  - Kept all paused Depot Management (`v3.0.11`) files untouched.
+- **Track 4 — Symmetric `EN`/`TR` Localization & Version Sync (`lib/i18n.ts`, `package.json`)**:
+  - Added symmetric `TR`/`EN` `portfolio` localization strings with clean UTF-8 Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`) and bumped version to `3.1.0` / `v3.1.0`.
+

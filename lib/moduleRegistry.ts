@@ -1,7 +1,7 @@
 import { AuthorityTier } from '@/types/requisition';
 
-export type ActiveModuleKey = 'purchasing' | 'depot' | 'users';
-export type RoadmapModuleKey = 'aftersales' | 'portfolio' | 'dossiers';
+export type ActiveModuleKey = 'purchasing' | 'depot' | 'users' | 'portfolio';
+export type RoadmapModuleKey = 'aftersales' | 'dossiers';
 export type ModuleId = ActiveModuleKey | RoadmapModuleKey | 'devtools';
 export type LauncherModuleKey = ModuleId;
 
@@ -11,6 +11,7 @@ export type PortalView =
   | 'TECHNICAL_INTAKE'
   | 'DEPOT_WORKSPACE'
   | 'DEPOT_MONITORING'
+  | 'PORTFOLIO_WORKSPACE'
   | 'USER_MANAGEMENT'
   | 'DEV_TOOLS';
 
@@ -25,6 +26,7 @@ export type SubSectionKey =
   | 'customer_portal'
   | 'catalog_management'
   | 'customer_relations'
+  | 'portfolio_explorer'
   | 'construction_map'
   | 'project_maps';
 
@@ -117,10 +119,41 @@ export const MODULE_REGISTRY: ModuleDefinition[] = [
     ],
   },
   {
+    id: 'portfolio',
+    status: 'ACTIVE',
+    showOnLauncher: true,
+    launcherOrder: 4,
+    sidebarOrder: 4,
+    defaultView: 'PORTFOLIO_WORKSPACE',
+    allowedTiers: [0, 1, 2, 3, 4],
+    accentClass:
+      'hover:border-indigo-500 dark:hover:border-indigo-400 hover:shadow-indigo-500/10',
+    iconBgClass:
+      'bg-indigo-600/10 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400 border-indigo-500/20',
+    subSections: [
+      {
+        id: 'portfolio_explorer',
+        view: 'PORTFOLIO_WORKSPACE',
+        status: 'ACTIVE',
+        allowedTiers: [0, 1, 2, 3, 4],
+      },
+      {
+        id: 'construction_map',
+        status: 'COMING_SOON',
+        allowedTiers: [0, 1, 2, 3],
+      },
+      {
+        id: 'project_maps',
+        status: 'COMING_SOON',
+        allowedTiers: [0, 1, 2, 3, 4],
+      },
+    ],
+  },
+  {
     id: 'aftersales',
     status: 'COMING_SOON',
     showOnLauncher: true,
-    launcherOrder: 4,
+    launcherOrder: 5,
     sidebarOrder: 3,
     allowedTiers: [0, 1, 2, 3, 4],
     accentClass: '',
@@ -141,29 +174,6 @@ export const MODULE_REGISTRY: ModuleDefinition[] = [
         id: 'customer_relations',
         status: 'COMING_SOON',
         allowedTiers: [0, 1, 2, 3],
-      },
-    ],
-  },
-  {
-    id: 'portfolio',
-    status: 'COMING_SOON',
-    showOnLauncher: true,
-    launcherOrder: 5,
-    sidebarOrder: 4,
-    allowedTiers: [0, 1, 2, 3, 4],
-    accentClass: '',
-    iconBgClass:
-      'bg-slate-200/70 text-slate-500 dark:bg-slate-800 dark:text-slate-400 border-slate-300 dark:border-slate-700',
-    subSections: [
-      {
-        id: 'construction_map',
-        status: 'COMING_SOON',
-        allowedTiers: [0, 1, 2, 3],
-      },
-      {
-        id: 'project_maps',
-        status: 'COMING_SOON',
-        allowedTiers: [0, 1, 2, 3, 4],
       },
     ],
   },
@@ -212,7 +222,12 @@ export const MODULE_REGISTRY: ModuleDefinition[] = [
 export function isActiveModuleKey(
   val: string | null | undefined
 ): val is ActiveModuleKey {
-  return val === 'purchasing' || val === 'depot' || val === 'users';
+  return (
+    val === 'purchasing' ||
+    val === 'depot' ||
+    val === 'users' ||
+    val === 'portfolio'
+  );
 }
 
 export function getModuleById(id: ModuleId): ModuleDefinition | undefined {

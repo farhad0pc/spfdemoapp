@@ -4,6 +4,8 @@ import {
   AssetRegisterItem,
   DepotLocation,
   InventoryCatalogItem,
+  PortfolioBuilding,
+  PortfolioProject,
 } from '@/types/requisition';
 import {
   getItemComplianceIssues,
@@ -665,4 +667,71 @@ export function exportDepotAssetsCsv(
 
   const csv = serializeCsvMatrix(headers, matrix);
   triggerCsvDownload(csv, buildExportFilename('assets', scopeSlug));
+}
+
+export interface PortfolioCsvExportOptions {
+  projects?: PortfolioProject[];
+  scopeSlug?: string;
+}
+
+/**
+ * Exports active filtered Portfolio Buildings (Portfolio v1 — strictly non-financial)
+ * with UTF-8 BOM and Excel formula-injection protection.
+ */
+export function exportPortfolioBuildingsCsv(
+  rows: PortfolioBuilding[],
+  options: PortfolioCsvExportOptions = {}
+): void {
+  const { projects = [], scopeSlug = 'all' } = options;
+
+  const projectMap = new Map<string, PortfolioProject>();
+  projects.forEach((p) => projectMap.set(p.project_id, p));
+
+  const headers: string[] = [
+    'building_id',
+    'project_id',
+    'project_name',
+    'project_location',
+    'building_name',
+    'category_name',
+    'building_type',
+    'total_floors',
+    'total_units',
+    'overall_completion_pct',
+    'details_notes',
+    'updated_at',
+  ];
+
+  const matrix: unknown[][] = rows.map((b) => {
+    const project = projectMap.get(b.project_id);
+    return [
+      b.building_id,
+      b.project_id,
+      project?.project_name ?? '',
+      project?.location ?? '',
+      b.building_name,
+      b.category_name ?? '',
+      b.building_type,
+      b.total_floors ?? '',
+      b.total_units ?? '',
+      b.overall_completion_pct ?? '',
+      b.details_notes ?? '',
+      b.updated_at ?? '',
+    ];
+  });
+
+  const cleanScope =
+    scopeSlug
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'all';
+  const now = new Date();
+  const yyyy = now.getFullYear();
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  const filename = `caesar-portfolio-buildings-${cleanScope}-${yyyy}-${mm}-${dd}.csv`;
+
+  const csv = serializeCsvMatrix(headers, matrix);
+  triggerCsvDownload(csv, filename);
 }

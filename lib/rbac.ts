@@ -391,7 +391,7 @@ export function getDefaultViewForModule(
  * Returns all active launcher module keys that the role has clearance to enter.
  */
 export function getAuthorizedActiveModules(role: RoleTier): ActiveModuleKey[] {
-  const allActive: ActiveModuleKey[] = ['purchasing', 'depot', 'users'];
+  const allActive: ActiveModuleKey[] = ['purchasing', 'depot', 'users', 'portfolio'];
   return allActive.filter((mod) => hasModuleAccess(role, mod));
 }
 
@@ -414,6 +414,16 @@ export function canAccessDevTools(role: RoleTier): boolean {
  */
 export function canConfirmDepotHandover(role: RoleTier): boolean {
   return role === 'SYSTEM_ADMIN' || role === 'EXECUTIVE' || role === 'DEPOT_MANAGER';
+}
+
+/**
+ * Tiers 0-3 across all departments can perform controlled inline edits on Portfolio building parameters.
+ * Tier 4 (DEPOT_JUNIOR_STAFF, TECH_OFFICE_JUNIOR, PURCHASING_JUNIOR) remains strictly read-only.
+ */
+export function canEditPortfolioBuildings(role: RoleTier): boolean {
+  const meta = ROLE_METADATA[role];
+  if (!meta) return false;
+  return meta.tier <= 3;
 }
 
 /**
