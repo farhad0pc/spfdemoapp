@@ -99,9 +99,9 @@ export default function CorporateHeader({
   const profileTooltip = lang === 'tr' ? 'Profilim' : 'My Profile';
 
   return (
-    <header className="bg-white dark:bg-[#090d16] border-b border-slate-200 dark:border-slate-800 transition-colors sticky top-0 z-30 select-none font-sans pt-[env(safe-area-inset-top)]">
+    <header className="bg-white dark:bg-[#090d16] border-b border-slate-200 dark:border-slate-800 transition-colors sticky top-0 z-30 select-none font-sans pt-[max(0.85rem,env(safe-area-inset-top))] pb-2.5 sm:pt-4 sm:pb-3">
       <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between gap-2 h-14 md:h-20">
+        <div className="flex items-center justify-between gap-2 min-h-[48px] md:min-h-[56px]">
           {/* Left: 44x44px Hamburger Toggle & Desktop Brand Context */}
           <div className="flex items-center space-x-2 sm:space-x-3 shrink-0">
             <button

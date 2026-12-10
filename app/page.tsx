@@ -34,6 +34,7 @@ import ModuleLauncher, {
   renderLauncherModuleIcon,
 } from '@/components/ModuleLauncher';
 import CorporateHeader from '@/components/CorporateHeader';
+import CorporateFooter from '@/components/CorporateFooter';
 import DesktopSidebar from '@/components/DesktopSidebar';
 import TechnicalIntakeModule from '@/components/TechnicalIntakeModule';
 import RequisitionWorkspace from '@/components/RequisitionWorkspace';
@@ -852,7 +853,7 @@ export default function PurchasingPortalPage() {
           onLogout={() => setShowLogoutConfirm(true)}
         />
 
-        <main className="max-w-7xl mx-auto w-full min-w-0 overflow-x-hidden px-3 sm:px-6 lg:px-8 py-4 sm:py-6 flex-1">
+        <main className="max-w-7xl mx-auto w-full min-w-0 overflow-x-hidden px-3 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-8 sm:pb-10 flex-1">
           {/* STRICT POST-AUTH RBAC ACCESS DENIED GATE (NO SILENT AUTO-REDIRECT) */}
           {accessDeniedTarget ? (
             <div className="max-w-2xl mx-auto my-4 sm:my-8 bg-white dark:bg-[#0f172a] rounded-2xl border-2 border-rose-500/40 shadow-xl p-5 sm:p-8 space-y-6 animate-fade-in">
@@ -1182,6 +1183,8 @@ export default function PurchasingPortalPage() {
             />
           )}
         </main>
+
+        <CorporateFooter lang={lang} />
       </div>
 
       {/* Personal Self-Service Profile Modal (Accessible by All Tiers 0–4) */}

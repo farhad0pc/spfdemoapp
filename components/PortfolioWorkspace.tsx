@@ -1,17 +1,15 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   AlertTriangle,
   Building2,
   Check,
   ChevronDown,
-  Download,
   FolderKanban,
   Layers,
   Lock,
   Pencil,
-  RefreshCw,
   Search,
   X,
 } from 'lucide-react';
@@ -22,7 +20,6 @@ import {
 } from '@/types/requisition';
 import { DICTIONARY, Language, formatNumber } from '@/lib/i18n';
 import { canEditPortfolioBuildings, ROLE_METADATA } from '@/lib/rbac';
-import { exportPortfolioBuildingsCsv } from '@/lib/csvExport';
 
 type EditableFieldKey =
   | 'category_name'
@@ -117,7 +114,6 @@ export default function PortfolioWorkspace({
   const [projects, setProjects] = useState<PortfolioProject[]>(initialProjects);
   const [buildings, setBuildings] =
     useState<PortfolioBuilding[]>(initialBuildings);
-  const [refreshing, setRefreshing] = useState<boolean>(false);
 
   // Hero KPI scope toggle: 'ACTIVE' (active project + filters) vs 'FULL' (all 8 projects / 440 assets)
   const [kpiScopeMode, setKpiScopeMode] = useState<'ACTIVE' | 'FULL'>('ACTIVE');
@@ -162,36 +158,6 @@ export default function PortfolioWorkspace({
   const col2Ref = useRef<HTMLDivElement | null>(null);
   const col3Ref = useRef<HTMLDivElement | null>(null);
   const stage4Ref = useRef<HTMLDivElement | null>(null);
-
-  const syncFromApi = useCallback(async (showSpinner = false) => {
-    if (showSpinner) setRefreshing(true);
-    try {
-      const res = await fetch('/api/portfolio', {
-        method: 'GET',
-        credentials: 'include',
-      });
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        projects?: PortfolioProject[];
-        buildings?: PortfolioBuilding[];
-      };
-      if (Array.isArray(data.projects)) {
-        setProjects(data.projects);
-        setSelectedProjectId((prev) =>
-          prev && data.projects!.some((p) => p.project_id === prev)
-            ? prev
-            : data.projects![0]?.project_id || 'PRJ-01'
-        );
-      }
-      if (Array.isArray(data.buildings)) {
-        setBuildings(data.buildings);
-      }
-    } catch {
-      // Keep hydrated props if offline/transient error
-    } finally {
-      if (showSpinner) setRefreshing(false);
-    }
-  }, []);
 
   useEffect(() => {
     let ignore = false;
@@ -666,18 +632,6 @@ export default function PortfolioWorkspace({
     }
   };
 
-  const handleExportCsv = () => {
-    const scopeSlug =
-      kpiScopeMode === 'FULL'
-        ? 'full-portfolio'
-        : `${selectedProjectId.toLowerCase()}-filtered`;
-    exportPortfolioBuildingsCsv(kpiStats.scopeBuildings, {
-      projects: sortedProjects,
-      scopeSlug,
-    });
-    onShowToast?.(tp.csvExported, tp.csvExportSub(kpiStats.scopeBuildings.length));
-  };
-
   const activeCol2FilterCount =
     selectedTypes.length + selectedCategories.length;
   const activeProjectRecord = projectMap.get(selectedProjectId);
@@ -709,7 +663,7 @@ export default function PortfolioWorkspace({
                 </span>
               )}
             </div>
-            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white uppercase tracking-wide">
+            <h1 className="text-[1.75rem] sm:text-[2.1rem] font-bold text-slate-900 dark:text-white uppercase tracking-wide leading-tight">
               {tp.title}
             </h1>
             <p className="text-xs font-light text-slate-500 dark:text-slate-400">
@@ -717,7 +671,7 @@ export default function PortfolioWorkspace({
             </p>
           </div>
 
-          {/* Action Controls & Scope Toggle */}
+          {/* Scope Toggle & Modular Future Extension Slot */}
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <div className="inline-flex items-center rounded-xl bg-slate-100 dark:bg-slate-900 p-1 border border-slate-200 dark:border-slate-800 h-10">
               <button
@@ -743,29 +697,6 @@ export default function PortfolioWorkspace({
                 {tp.toggleScopeFull}
               </button>
             </div>
-
-            <button
-              type="button"
-              onClick={() => void syncFromApi(true)}
-              disabled={refreshing}
-              className="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold uppercase tracking-wider inline-flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`}
-              />
-              <span className="hidden sm:inline">{tp.refreshBtn}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              className="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold uppercase tracking-wider inline-flex items-center gap-2 shadow-sm transition-colors cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>
-                {tp.exportCsv} ({kpiStats.assetsCount})
-              </span>
-            </button>
 
             {heroExtensionSlot}
           </div>

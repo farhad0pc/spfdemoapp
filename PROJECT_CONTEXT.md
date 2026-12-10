@@ -592,3 +592,22 @@ Milestone v2.9.8 is completed and verified clean:
 - **Track 4 — Symmetric `EN`/`TR` Localization & Version Sync (`lib/i18n.ts`, `package.json`)**:
   - Added symmetric `TR`/`EN` `portfolio` localization strings with clean UTF-8 Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`) and bumped version to `3.1.0` / `v3.1.0`.
 
+
+---
+
+### Milestone v3.1.1 — Portfolio Hero Banner Refinement, Sticky Header Top Padding & Responsive Global Dashboard Footer (`2026-12-10`)
+
+#### Implemented Changes
+- **Track 1 — Portfolio Hero Banner Refinement (`components/PortfolioWorkspace.tsx`, `lib/i18n.ts`)**:
+  - Removed the manual Refresh and Export CSV buttons from the Portfolio Hero Overview header bar while preserving the Active/Full scope toggle, `heroExtensionSlot`, and `exportPortfolioBuildingsCsv` in `lib/csvExport.ts`.
+  - Updated the Hero heading to `CAESAR PORTFOLIO EXPLORER` / `CAESAR PORTFÖY GEZGİNİ` and increased heading size to `text-[1.75rem] sm:text-[2.1rem] leading-tight`.
+- **Track 2 — Sticky Header Top Breathing Room (`components/CorporateHeader.tsx`)**:
+  - Added clean top/vertical padding (`pt-[max(0.85rem,env(safe-area-inset-top))] pb-2.5 sm:pt-4 sm:pb-3`) with `min-h-[48px] md:min-h-[56px]` so the sticky header sits comfortably off the top viewport edge on mobile and desktop.
+- **Track 3 — Responsive Global Dashboard Footer & Bottom Clearance (`components/CorporateFooter.tsx`, `app/page.tsx`)**:
+  - Created compact, dual Light/Dark `CorporateFooter.tsx` displaying `CAESAR CENTRAL HUB • v3.1.1 • © 2026` with localized portal subtitle and `pb-24 sm:pb-20` bottom clearance above floating bottom-right FABs.
+  - Mounted `<CorporateFooter lang={lang} />` across all authenticated dashboard subsections in `app/page.tsx` with `pb-8 sm:pb-10` on `<main>`.
+  - Kept all paused Depot Management (`v3.0.11`) files untouched.
+- **Track 4 — Version Bump & Localization Sync (`lib/i18n.ts`, `package.json`)**:
+  - Updated version labels to `3.1.1` / `v3.1.1` with clean UTF-8 Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`).
+
+
