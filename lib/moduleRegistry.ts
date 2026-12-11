@@ -1,7 +1,7 @@
 import { AuthorityTier } from '@/types/requisition';
 
-export type ActiveModuleKey = 'purchasing' | 'depot' | 'users' | 'portfolio';
-export type RoadmapModuleKey = 'aftersales' | 'dossiers';
+export type ActiveModuleKey = 'purchasing' | 'depot' | 'users' | 'portfolio' | 'dossiers';
+export type RoadmapModuleKey = 'aftersales';
 export type ModuleId = ActiveModuleKey | RoadmapModuleKey | 'devtools';
 export type LauncherModuleKey = ModuleId;
 
@@ -44,6 +44,7 @@ export interface ModuleDefinition {
   launcherOrder: number;
   sidebarOrder: number;
   footerOnly?: boolean;
+  isExternal?: boolean;
   view?: PortalView;
   defaultView?: PortalView;
   allowedTiers: AuthorityTier[];
@@ -153,7 +154,7 @@ export const MODULE_REGISTRY: ModuleDefinition[] = [
     id: 'aftersales',
     status: 'COMING_SOON',
     showOnLauncher: true,
-    launcherOrder: 5,
+    launcherOrder: 6,
     sidebarOrder: 3,
     allowedTiers: [0, 1, 2, 3, 4],
     accentClass: '',
@@ -193,14 +194,16 @@ export const MODULE_REGISTRY: ModuleDefinition[] = [
   },
   {
     id: 'dossiers',
-    status: 'COMING_SOON',
+    status: 'ACTIVE',
+    isExternal: true,
     showOnLauncher: true,
-    launcherOrder: 6,
+    launcherOrder: 5,
     sidebarOrder: 6,
-    allowedTiers: [0, 1, 2],
-    accentClass: '',
+    allowedTiers: [0, 1, 2, 3, 4],
+    accentClass:
+      'hover:border-sky-500 dark:hover:border-sky-400 hover:shadow-sky-500/10',
     iconBgClass:
-      'bg-slate-200/70 text-slate-500 dark:bg-slate-800 dark:text-slate-400 border-slate-300 dark:border-slate-700',
+      'bg-sky-600/10 text-sky-600 dark:bg-sky-500/15 dark:text-sky-400 border-sky-500/20',
   },
   {
     id: 'devtools',

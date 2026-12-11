@@ -45,7 +45,14 @@ import DepotMonitoringWorkspace, {
   FocusedMonitoringItem,
 } from '@/components/DepotMonitoringWorkspace';
 import PortfolioWorkspace from '@/components/PortfolioWorkspace';
+import ExternalLinkConfirmModal from '@/components/ExternalLinkConfirmModal';
+import ExternalPortalConfigCard from '@/components/ExternalPortalConfigCard';
 import UserManagementWorkspace from '@/components/UserManagementWorkspace';
+import {
+  DEFAULT_EXTERNAL_PORTAL_CONFIG,
+  ExternalPortalConfig,
+  resolveExternalPortalTitle,
+} from '@/lib/externalPortal';
 import UserProfileModal from '@/components/UserProfileModal';
 import MandatoryMfaGateModal from '@/components/MandatoryMfaGateModal';
 import ConfirmActionModal from '@/components/ConfirmActionModal';
@@ -116,6 +123,10 @@ export default function PurchasingPortalPage() {
     message: string;
     subMessage?: string;
   } | null>(null);
+  const [externalPortalConfig, setExternalPortalConfig] =
+    useState<ExternalPortalConfig>(DEFAULT_EXTERNAL_PORTAL_CONFIG);
+  const [isExternalLinkModalOpen, setIsExternalLinkModalOpen] =
+    useState<boolean>(false);
 
   const applyRequestedModuleRouting = useCallback((resolvedRole: RoleTier) => {
     if (typeof window === 'undefined') return;
@@ -223,10 +234,27 @@ export default function PurchasingPortalPage() {
   const checkSession = useCallback(async () => {
     try {
       // Primary server-verified @supabase/ssr + corporate_users session check
-      const [res, meRes] = await Promise.all([
+      const [res, meRes, extRes] = await Promise.all([
         fetch('/api/auth/login', { method: 'GET' }),
         fetch('/api/users/me', { method: 'GET', credentials: 'include' }),
+        fetch('/api/system/external-portal', {
+          method: 'GET',
+          credentials: 'include',
+        }),
       ]);
+
+      if (extRes.ok) {
+        try {
+          const extData = (await extRes.json()) as {
+            config?: ExternalPortalConfig;
+          };
+          if (extData?.config?.url) {
+            setExternalPortalConfig(extData.config);
+          }
+        } catch {
+          // Keep default external portal config on parse failure
+        }
+      }
 
       if (res.ok) {
         const data = await res.json();
@@ -493,6 +521,12 @@ export default function PurchasingPortalPage() {
 
   const handleSelectLauncherModule = (modKey: ActiveModuleKey) => {
     const modDef = getModuleById(modKey);
+    if (modDef?.isExternal) {
+      setLauncherUnauthorizedWarning(null);
+      setAccessDeniedTarget(null);
+      setIsExternalLinkModalOpen(true);
+      return;
+    }
     const requiredTierLabel = formatTierRangeLabel(
       modDef?.allowedTiers || [0, 1, 2]
     );
@@ -517,6 +551,13 @@ export default function PurchasingPortalPage() {
   };
 
   const handleChooseAuthorizedModule = (modKey: ActiveModuleKey) => {
+    const modDef = getModuleById(modKey);
+    if (modDef?.isExternal) {
+      setAccessDeniedTarget(null);
+      setLauncherUnauthorizedWarning(null);
+      setIsExternalLinkModalOpen(true);
+      return;
+    }
     const nextView = getDefaultViewForModule(currentRole, modKey) || 'LAUNCHER';
     setAccessDeniedTarget(null);
     setLauncherUnauthorizedWarning(null);
@@ -808,6 +849,11 @@ export default function PurchasingPortalPage() {
         currentView={view}
         onSelectView={handleSelectSidebarView}
         onUpcomingClick={handleUpcomingClick}
+        externalPortalTitle={resolveExternalPortalTitle(
+          externalPortalConfig,
+          lang
+        )}
+        onOpenExternalPortal={() => setIsExternalLinkModalOpen(true)}
         lang={lang}
         userRole={currentRole}
         currentUserEmail={currentUserEmail}
@@ -950,6 +996,11 @@ export default function PurchasingPortalPage() {
               unauthorizedWarning={launcherUnauthorizedWarning}
               onDismissWarning={() => setLauncherUnauthorizedWarning(null)}
               onSelectModule={handleSelectLauncherModule}
+              externalPortalTitle={resolveExternalPortalTitle(
+                externalPortalConfig,
+                lang
+              )}
+              onSelectExternalModule={() => setIsExternalLinkModalOpen(true)}
             />
           ) : view === 'TECHNICAL_INTAKE' ? (
             <TechnicalIntakeModule
@@ -1092,6 +1143,14 @@ export default function PurchasingPortalPage() {
                   </div>
                 </div>
               </div>
+
+              {/* Tier 0 External Application Bridge Configuration Card */}
+              <ExternalPortalConfigCard
+                config={externalPortalConfig}
+                lang={lang}
+                onConfigUpdated={setExternalPortalConfig}
+                onShowToast={handleShowToast}
+              />
 
               <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-md">
                 <div className="px-5 sm:px-6 py-4 border-b border-slate-200 dark:border-slate-800">
@@ -1276,6 +1335,14 @@ export default function PurchasingPortalPage() {
           void checkSession();
         }}
         onLogout={handleLogout}
+      />
+
+      {/* External Application Confirmation Barrier Modal (Tiers 0–4) */}
+      <ExternalLinkConfirmModal
+        isOpen={isExternalLinkModalOpen}
+        config={externalPortalConfig}
+        lang={lang}
+        onClose={() => setIsExternalLinkModalOpen(false)}
       />
 
       {/* Sign Out Confirmation Modal */}

@@ -59,7 +59,8 @@ export type AuthAuditEventType =
   | 'ADMIN_RECOVERY_LINK_ISSUED'
   | 'PASSWORD_RESET_REQUESTED'
   | 'PASSWORD_RESET_COMPLETED'
-  | 'PASSWORD_CHANGED';
+  | 'PASSWORD_CHANGED'
+  | 'EXTERNAL_PORTAL_UPDATED';
 
 export type AuthAuditMethod =
   | 'PASSWORD'

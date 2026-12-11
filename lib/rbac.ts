@@ -341,6 +341,7 @@ export function hasModuleAccess(role: RoleTier, moduleId: ModuleId): boolean {
   const meta = ROLE_METADATA[role];
   const mod = getModuleById(moduleId);
   if (!meta || !mod) return false;
+  if (mod.isExternal) return true;
   return mod.allowedTiers.includes(meta.tier);
 }
 
@@ -391,7 +392,13 @@ export function getDefaultViewForModule(
  * Returns all active launcher module keys that the role has clearance to enter.
  */
 export function getAuthorizedActiveModules(role: RoleTier): ActiveModuleKey[] {
-  const allActive: ActiveModuleKey[] = ['purchasing', 'depot', 'users', 'portfolio'];
+  const allActive: ActiveModuleKey[] = [
+    'purchasing',
+    'depot',
+    'users',
+    'portfolio',
+    'dossiers',
+  ];
   return allActive.filter((mod) => hasModuleAccess(role, mod));
 }
 

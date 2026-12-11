@@ -4,6 +4,7 @@
 
 import React, { useState } from 'react';
 import Image from 'next/image';
+import { ExternalLink } from 'lucide-react';
 import { RoleTier } from '@/types/requisition';
 import {
   ROLE_METADATA,
@@ -31,6 +32,8 @@ interface DesktopSidebarProps {
   currentView: PortalView;
   onSelectView: (view: PortalView) => void;
   onUpcomingClick?: (title: string) => void;
+  externalPortalTitle?: string;
+  onOpenExternalPortal?: () => void;
   lang: 'tr' | 'en';
   userRole?: RoleTier;
   currentUserEmail?: string | null;
@@ -169,6 +172,8 @@ export default function DesktopSidebar({
   currentView,
   onSelectView,
   onUpcomingClick,
+  externalPortalTitle,
+  onOpenExternalPortal,
   lang,
   userRole = 'TECH_OFFICE_USER',
   currentUserEmail,
@@ -307,7 +312,10 @@ export default function DesktopSidebar({
           return null;
         }
 
-        const modTitle = tl.modules[mod.id];
+        const modTitle =
+          mod.isExternal && externalPortalTitle
+            ? externalPortalTitle
+            : tl.modules[mod.id];
         const hasSubSections = Boolean(
           mod.subSections && mod.subSections.length > 0
         );
@@ -387,6 +395,37 @@ export default function DesktopSidebar({
                 </div>
               )}
             </div>
+          );
+        }
+
+        if (mod.status === 'ACTIVE' && mod.isExternal) {
+          return (
+            <button
+              key={mod.id}
+              type="button"
+              onClick={() => {
+                onOpenExternalPortal?.();
+                onCloseMobile?.();
+              }}
+              title={modTitle}
+              className="group w-full min-h-[44px] flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold text-slate-800 dark:text-slate-200 hover:bg-blue-100/75 dark:hover:bg-slate-800/60 transition-colors cursor-pointer"
+            >
+              <div className="flex items-center space-x-3 min-w-0">
+                {renderSidebarModuleIcon(mod.id)}
+                {!collapsedMode && (
+                  <span
+                    className={
+                      isDesktop ? DESKTOP_HOVER_UNDERLINE_CLASS : 'truncate'
+                    }
+                  >
+                    {modTitle}
+                  </span>
+                )}
+              </div>
+              {!collapsedMode && (
+                <ExternalLink className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+              )}
+            </button>
           );
         }
 

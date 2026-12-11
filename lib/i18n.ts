@@ -51,7 +51,7 @@ export const DICTIONARY = {
     },
     sidebar: {
       brand: 'CAESAR CENTRAL HUB',
-      version: 'v3.1.3',
+      version: 'v3.1.4',
       subLedger: 'DAHİLİ OPERASYON PORTALI',
       activeSection: 'Operasyon Modülleri',
       roadmapSection: 'Yol Haritası & Yakında',
@@ -71,7 +71,7 @@ export const DICTIONARY = {
       constructionMap: 'İnşaat Haritası',
       projectMaps: 'Proje Haritaları',
       personnel: 'Kullanıcı Yönetimi ve RBAC',
-      dossiers: 'Yönetici Raporları',
+      dossiers: 'Yönetici Dosyaları ve Raporlar',
       devtools: 'Veritabanı ve Geliştirici Araçları',
       badgeNew: 'YENİ',
       badgeSoon: 'YAKINDA',
@@ -116,7 +116,7 @@ export const DICTIONARY = {
         users: 'Kullanıcı Yönetimi ve RBAC',
         aftersales: 'Satış Sonrası',
         portfolio: 'Caesar Proje Portföyü',
-        dossiers: 'Yönetici Raporları',
+        dossiers: 'Yönetici Dosyaları ve Raporlar',
         devtools: 'Veritabanı ve Geliştirici Araçları',
       },
     },
@@ -838,7 +838,7 @@ export const DICTIONARY = {
       submitting: 'Talep Oluşturuluyor...',
     },
     portfolio: {
-      badge: 'PORTFÖY OMURGASI • v3.1.3',
+      badge: 'PORTFÖY OMURGASI • v3.1.4',
       title: 'CAESAR PORTFÖY GEZGİNİ',
       subtitle:
         '8 Kurumsal Proje • 440 Yapı ve Varlık Envanteri • Finder 3 Sütunlu Gezgin',
@@ -906,6 +906,31 @@ export const DICTIONARY = {
       csvExportSub: (count: number) =>
         `${count} filtrelenmiş yapı kaydı indirildi.`,
     },
+    externalPortal: {
+      badgeExternal: 'HARİCİ UYGULAMA',
+      modalTitle: 'Harici Caesar Uygulamasına Geçiş',
+      modalWarning:
+        'Caesar Central Hub dışındaki ayrı bir Caesar Group uygulamasına yönlendirilmek üzeresiniz. Yanlışlıkla tıkladıysanız İptal düğmesine basabilirsiniz.',
+      destinationLabel: 'Hedef Bağlantı Adresi (HTTPS):',
+      btnCancel: 'İptal',
+      btnContinue: 'Uygulamaya Devam Et',
+      invalidUrlBlocked:
+        'Güvenlik engeli: Yalnızca geçerli https:// adresleri açılabilir.',
+      devCardTitle: 'Harici Uygulama Bağlantısı (Yönetici Dosyaları ve Raporlar)',
+      devCardSubtitle:
+        'Kenar çubuğu ve Modül Başlatıcı üzerindeki harici uygulama başlıklarını ve hedef HTTPS adresini canlı olarak güncelleyin (Yalnızca Kademe 0).',
+      lblTitleEn: 'İngilizce Başlık (EN)',
+      lblTitleTr: 'Türkçe Başlık (TR)',
+      lblUrl: 'Hedef Uygulama URL (https://)',
+      btnSave: 'Değişiklikleri Kaydet',
+      btnSaving: 'Kaydediliyor...',
+      btnReset: 'Varsayılana Sıfırla',
+      btnResetting: 'Sıfırlanıyor...',
+      savedToast: 'Harici uygulama bağlantısı güncellendi',
+      resetToast: 'Varsayılan harici uygulama bağlantısına dönüldü',
+      statusCustom: 'Özel Yapılandırma Aktif',
+      statusDefault: 'Varsayılan Yapılandırma',
+    },
   },
   en: {
     common: {
@@ -954,7 +979,7 @@ export const DICTIONARY = {
     },
     sidebar: {
       brand: 'CAESAR CENTRAL HUB',
-      version: 'v3.1.3',
+      version: 'v3.1.4',
       subLedger: 'INTERNAL OPERATIONS PORTAL',
       activeSection: 'Operational Modules',
       roadmapSection: 'Roadmap & Upcoming',
@@ -1740,7 +1765,7 @@ export const DICTIONARY = {
       submitting: 'Submitting Requisition...',
     },
     portfolio: {
-      badge: 'PORTFOLIO BACKBONE • v3.1.3',
+      badge: 'PORTFOLIO BACKBONE • v3.1.4',
       title: 'CAESAR PORTFOLIO EXPLORER',
       subtitle:
         '8 Active Projects • 440 Normalized Buildings & Assets • Finder 3-Column Navigator',
@@ -1807,6 +1832,31 @@ export const DICTIONARY = {
       csvExported: 'Portfolio CSV exported',
       csvExportSub: (count: number) =>
         `${count} filtered building records downloaded.`,
+    },
+    externalPortal: {
+      badgeExternal: 'EXTERNAL APPLICATION',
+      modalTitle: 'Leaving Caesar Central Hub',
+      modalWarning:
+        'You are about to open a separate Caesar Group external application in a new browser tab. If you clicked this by mistake, select Cancel to stay here.',
+      destinationLabel: 'Destination URL (HTTPS):',
+      btnCancel: 'Cancel',
+      btnContinue: 'Continue to Application',
+      invalidUrlBlocked:
+        'Security block: Only valid https:// destinations may be opened.',
+      devCardTitle: 'External Application Link (Executive Dossiers & Reports)',
+      devCardSubtitle:
+        'Manage the live Sidebar & Module Launcher titles and target HTTPS URL for the external reporting bridge (Tier 0 Exclusive).',
+      lblTitleEn: 'English Title (EN)',
+      lblTitleTr: 'Turkish Title (TR)',
+      lblUrl: 'Target Application URL (https://)',
+      btnSave: 'Save Changes',
+      btnSaving: 'Saving...',
+      btnReset: 'Reset Default',
+      btnResetting: 'Resetting...',
+      savedToast: 'External application link updated',
+      resetToast: 'External application link reset to default',
+      statusCustom: 'Custom Configuration Active',
+      statusDefault: 'Default Configuration',
     },
   },
 };

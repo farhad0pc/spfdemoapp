@@ -643,5 +643,28 @@ Milestone v2.9.8 is completed and verified clean:
   - Bumped version to `3.1.3` / `v3.1.3` with clean UTF-8 Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`) while keeping all paused Depot Management (`v3.0.11`) files untouched.
 
 
+---
+
+### Milestone v3.1.4 — External Application Bridge ("Executive Dossiers & Reports" → Caesar Construction Reporting System) with Confirmation Barrier & Tier 0 Dev Tools Editor (`2026-12-11`)
+
+#### Implemented Changes
+- **Track 1 — Zero-SQL External Portal Config API & Strict HTTPS Validation (`lib/externalPortal.ts`, `lib/authSession.ts`, `app/api/system/external-portal/route.ts`)**:
+  - Added `DEFAULT_EXTERNAL_PORTAL_CONFIG` (`Executive Dossiers & Reports` / `Yönetici Dosyaları ve Raporlar` → `https://caesar-web-app-script.vercel.app/`) and strict `validateHttpsExternalUrl` rejecting non-`https:` schemes (`javascript:`, `data:`, `http:`).
+  - Built `GET /api/system/external-portal` (authenticated Tiers 0–4 via `getSessionFromRequest(request)`) and `PATCH /api/system/external-portal` (strictly Tier 0 `SYSTEM_ADMIN`, `403` for Tiers 1–4), persisting overrides cleanly in root `auth.users.app_metadata.caesar_external_portal_v1` without SQL DDL and logging `EXTERNAL_PORTAL_UPDATED` to `auth_audit_logs`.
+- **Track 2 — Confirmation Barrier Modal (`components/ExternalLinkConfirmModal.tsx`)**:
+  - Built a themed Light/Dark Oswald confirmation modal displaying the external application badge, configured localized title, explicit destination HTTPS URL preview, accidental-click warning, `Cancel`, and `Continue to Application` (`window.open(..., '_blank', 'noopener,noreferrer')`).
+- **Track 3 — Active Sidebar & Module Launcher Integration (`lib/moduleRegistry.ts`, `components/DesktopSidebar.tsx`, `components/ModuleLauncher.tsx`, `app/page.tsx`)**:
+  - Promoted `dossiers` (`isExternal: true`, `status: 'ACTIVE'`, `allowedTiers: [0, 1, 2, 3, 4]`) in `lib/moduleRegistry.ts`, removed the `SOON` badge, rendered crisp `ExternalLink` icons in both the Sidebar (with desktop hover underline) and Module Launcher, and routed clicks through `ExternalLinkConfirmModal`.
+- **Track 4 — Tier 0 Dev Tools Editor, Localization & Version Sync (`components/ExternalPortalConfigCard.tsx`, `lib/i18n.ts`, `package.json`)**:
+  - Mounted `<ExternalPortalConfigCard />` inside the Tier 0 `DEV_TOOLS` workspace to edit English Title, Turkish Title, Target HTTPS URL, or Reset to Default live.
+  - Added symmetric `TR`/`EN` strings with clean UTF-8 Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`) and bumped version to `3.1.4` / `v3.1.4` while keeping all paused Depot Management (`v3.0.11`) files untouched.
+
+#### Hotfix v3.1.4 — External Link Tile RBAC Bypass & High-Contrast External Indicator (`2026-12-11`)
+- Short-circuited `mod.isExternal === true` inside `hasModuleAccess` (`lib/rbac.ts`), included `'dossiers'` in `ActiveModuleKey` (`lib/moduleRegistry.ts`) and `getAuthorizedActiveModules` (`lib/rbac.ts`) across Tiers 0–4, and intercepted `modDef?.isExternal` in `handleSelectLauncherModule` & `handleChooseAuthorizedModule` (`app/page.tsx`) so clicking the external application tile opens `<ExternalLinkConfirmModal />` directly without firing `UNAUTHORIZED MODULE ACCESS`.
+- Upgraded the `EXECUTIVE DOSSIERS & REPORTS` launcher tile top-right badge in `components/ModuleLauncher.tsx` to a crisp pill (`EXTERNAL ↗` / `HARİCİ ↗`) aligned with the `SOON` badge slot.
+
+
+
+
 
 

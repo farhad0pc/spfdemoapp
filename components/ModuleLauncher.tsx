@@ -3,6 +3,7 @@
 /* eslint-disable @next/next/no-img-element */
 
 import React from 'react';
+import { ExternalLink } from 'lucide-react';
 import { DICTIONARY, Language } from '@/lib/i18n';
 import { RoleTier } from '@/types/requisition';
 import { hasModuleAccess } from '@/lib/rbac';
@@ -140,6 +141,8 @@ export function renderLauncherModuleIcon(key: LauncherModuleKey) {
 interface ModuleLauncherProps {
   lang: Language;
   onSelectModule: (moduleKey: ActiveModuleKey) => void;
+  onSelectExternalModule?: () => void;
+  externalPortalTitle?: string;
   currentRole?: RoleTier;
   promptOverride?: string;
   unauthorizedWarning?: {
@@ -152,6 +155,8 @@ interface ModuleLauncherProps {
 export default function ModuleLauncher({
   lang,
   onSelectModule,
+  onSelectExternalModule,
+  externalPortalTitle,
   currentRole,
   promptOverride,
   unauthorizedWarning = null,
@@ -238,35 +243,54 @@ export default function ModuleLauncher({
           Desktop (md:+): Centered 3-column grid (max-w-3xl mx-auto) of aspect-square max-w-[230px] tiles. */}
       <div className="w-full flex flex-col items-center gap-4 md:grid md:grid-cols-3 md:gap-6 md:max-w-3xl md:mx-auto pb-8">
         {launcherModules.map((mod) => {
-          const title = tl.modules[mod.id];
+          const title =
+            mod.isExternal && externalPortalTitle
+              ? externalPortalTitle
+              : tl.modules[mod.id];
           const isActive = mod.status === 'ACTIVE';
+          const isExternalTile = Boolean(mod.isExternal);
           const isAuthorized =
-            !currentRole || hasModuleAccess(currentRole, mod.id);
+            isExternalTile || !currentRole || hasModuleAccess(currentRole, mod.id);
 
           if (isActive) {
             return (
               <button
                 key={mod.id}
                 type="button"
-                onClick={() => onSelectModule(mod.id as ActiveModuleKey)}
+                onClick={() => {
+                  if (isExternalTile) {
+                    if (onSelectExternalModule) {
+                      onSelectExternalModule();
+                    } else {
+                      onSelectModule('purchasing');
+                    }
+                  } else {
+                    onSelectModule(mod.id as ActiveModuleKey);
+                  }
+                }}
                 className={`group relative w-[200px] h-[200px] md:w-full md:h-auto md:aspect-square md:max-w-[230px] md:mx-auto rounded-2xl bg-white dark:bg-[#0f172a] border-2 p-5 flex flex-col items-center justify-center text-center shadow-md transition-all duration-200 cursor-pointer ${
                   isAuthorized
                     ? `border-slate-200 dark:border-slate-800 hover:shadow-xl hover:-translate-y-1 ${mod.accentClass}`
                     : 'border-slate-200/80 dark:border-slate-800/80 opacity-65 hover:border-rose-400 dark:hover:border-rose-500'
                 }`}
               >
-                {!isAuthorized && (
+                {!isAuthorized ? (
                   <span className="absolute top-3 right-3 px-2 py-0.5 rounded-full text-[9px] font-bold tracking-wider uppercase bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
                     {tl.restrictedBadge}
                   </span>
-                )}
+                ) : isExternalTile ? (
+                  <span className="absolute top-3 right-3 px-2 py-0.5 rounded-full text-[9px] font-bold tracking-wider uppercase bg-sky-100 text-sky-700 dark:bg-sky-950/70 dark:text-sky-300 border border-sky-200 dark:border-sky-800 inline-flex items-center gap-1">
+                    <span>{lang === 'tr' ? 'HARİCİ' : 'EXTERNAL'}</span>
+                    <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                  </span>
+                ) : null}
                 <div
                   className={`w-14 h-14 rounded-2xl border flex items-center justify-center mb-4 transition-transform duration-200 group-hover:scale-110 ${mod.iconBgClass}`}
                 >
                   {renderLauncherModuleIcon(mod.id)}
                 </div>
-                <span className="text-sm sm:text-base font-bold text-slate-900 dark:text-white uppercase tracking-wide leading-snug">
-                  {title}
+                <span className="text-sm sm:text-base font-bold text-slate-900 dark:text-white uppercase tracking-wide leading-snug inline-flex items-center justify-center gap-1.5">
+                  <span>{title}</span>
                 </span>
               </button>
             );
