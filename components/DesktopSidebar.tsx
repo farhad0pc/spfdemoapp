@@ -2,7 +2,7 @@
 
 /* eslint-disable @next/next/no-img-element */
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState } from 'react';
 import Image from 'next/image';
 import { RoleTier } from '@/types/requisition';
 import {
@@ -38,6 +38,9 @@ interface DesktopSidebarProps {
   isLoggedIn?: boolean;
   onLogout?: () => void;
 }
+
+const DESKTOP_HOVER_UNDERLINE_CLASS =
+  "relative inline-block max-w-full truncate pb-0.5 after:content-[''] after:absolute after:left-0 after:bottom-0 after:h-[1.5px] after:w-full after:origin-left after:scale-x-0 after:bg-current after:transition-transform after:duration-200 after:ease-out lg:group-hover:after:scale-x-100";
 
 function renderSidebarModuleIcon(id: ModuleId) {
   switch (id) {
@@ -219,7 +222,8 @@ export default function DesktopSidebar({
 
   const renderSubSectionItem = (
     sub: SubSectionDefinition,
-    collapsedMode: boolean
+    collapsedMode: boolean,
+    isDesktop = false
   ) => {
     const label = t.subSections[sub.id];
     const isSubActive = sub.status === 'ACTIVE' && Boolean(sub.view);
@@ -234,15 +238,15 @@ export default function DesktopSidebar({
           type="button"
           onClick={() => handleNavigateView(targetView)}
           title={collapsedMode ? label : undefined}
-          className={`w-full min-h-[40px] flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+          className={`group w-full min-h-[40px] flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
             isSelected
-              ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-400 border border-blue-200 dark:border-blue-900 shadow-xs'
+              ? 'bg-white/90 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300 border border-blue-300/80 dark:border-blue-800 shadow-xs'
               : authorized
-              ? 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/60'
-              : 'text-slate-400 dark:text-slate-500 hover:bg-slate-100/60 dark:hover:bg-slate-800/40'
+              ? 'text-slate-700 dark:text-slate-300 hover:bg-blue-100/75 dark:hover:bg-slate-800/60'
+              : 'text-slate-400 dark:text-slate-500 hover:bg-blue-100/45 dark:hover:bg-slate-800/40'
           }`}
         >
-          <div className="flex items-center space-x-2.5 truncate">
+          <div className="flex items-center space-x-2.5 min-w-0">
             <span
               className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                 isSelected
@@ -250,7 +254,15 @@ export default function DesktopSidebar({
                   : 'bg-slate-400 dark:bg-slate-600'
               }`}
             />
-            {!collapsedMode && <span className="truncate">{label}</span>}
+            {!collapsedMode && (
+              <span
+                className={
+                  isDesktop ? DESKTOP_HOVER_UNDERLINE_CLASS : 'truncate'
+                }
+              >
+                {label}
+              </span>
+            )}
           </div>
         </button>
       );
@@ -262,7 +274,7 @@ export default function DesktopSidebar({
         type="button"
         onClick={() => handleNavigateUpcoming(label)}
         title={label}
-        className="w-full min-h-[38px] flex items-center justify-between px-3 py-1.5 rounded-xl text-xs text-slate-400 dark:text-slate-500 opacity-75 hover:bg-slate-100/50 dark:hover:bg-slate-800/30 transition-colors cursor-not-allowed select-none"
+        className="w-full min-h-[38px] flex items-center justify-between px-3 py-1.5 rounded-xl text-xs text-slate-400 dark:text-slate-500 opacity-75 hover:bg-blue-100/40 dark:hover:bg-slate-800/30 transition-colors cursor-not-allowed select-none"
       >
         <div className="flex items-center space-x-2.5 truncate">
           <span className="w-1.5 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700 shrink-0" />
@@ -271,7 +283,7 @@ export default function DesktopSidebar({
           )}
         </div>
         {!collapsedMode && (
-          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800/80 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700 shrink-0">
+          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-white/75 dark:bg-slate-800/80 text-slate-500 dark:text-slate-400 border border-blue-200/80 dark:border-slate-700 shrink-0">
             {t.badgeSoon}
           </span>
         )}
@@ -279,10 +291,13 @@ export default function DesktopSidebar({
     );
   };
 
-  const renderNavigationModules = (collapsedMode: boolean) => (
+  const renderNavigationModules = (
+    collapsedMode: boolean,
+    isDesktop = false
+  ) => (
     <div className="p-3 space-y-2">
       {!collapsedMode && (
-        <span className="block px-2 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-2">
+        <span className="block px-2 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2">
           {t.activeSection}
         </span>
       )}
@@ -313,21 +328,25 @@ export default function DesktopSidebar({
                   }
                 }}
                 title={modTitle}
-                className={`w-full min-h-[44px] flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                className={`${
+                  !isComingSoonParent ? 'group ' : ''
+                }w-full min-h-[44px] flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
                   isGroupSelected
-                    ? 'bg-slate-100 dark:bg-slate-800/80 text-slate-900 dark:text-white'
+                    ? 'bg-blue-100/85 dark:bg-slate-800/80 text-slate-900 dark:text-white'
                     : isComingSoonParent
-                    ? 'text-slate-500 dark:text-slate-400 hover:bg-slate-100/60 dark:hover:bg-slate-800/40'
-                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                    ? 'text-slate-500 dark:text-slate-400 hover:bg-blue-100/45 dark:hover:bg-slate-800/40'
+                    : 'text-slate-800 dark:text-slate-200 hover:bg-blue-100/75 dark:hover:bg-slate-800/60'
                 }`}
               >
-                <div className="flex items-center space-x-3 truncate">
+                <div className="flex items-center space-x-3 min-w-0">
                   {renderSidebarModuleIcon(mod.id)}
                   {!collapsedMode && (
                     <span
-                      className={`truncate ${
-                        isComingSoonParent ? 'font-light' : 'font-bold'
-                      }`}
+                      className={`${
+                        isDesktop && !isComingSoonParent
+                          ? DESKTOP_HOVER_UNDERLINE_CLASS
+                          : 'truncate'
+                      } ${isComingSoonParent ? 'font-light' : 'font-bold'}`}
                     >
                       {modTitle}
                     </span>
@@ -337,12 +356,12 @@ export default function DesktopSidebar({
                 {!collapsedMode && (
                   <div className="flex items-center space-x-1.5 shrink-0">
                     {isComingSoonParent && (
-                      <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800/80 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700">
+                      <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-white/75 dark:bg-slate-800/80 text-slate-500 dark:text-slate-400 border border-blue-200/80 dark:border-slate-700">
                         {t.badgeSoon}
                       </span>
                     )}
                     <svg
-                      className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 ${
+                      className={`w-3.5 h-3.5 text-slate-500 dark:text-slate-400 transition-transform duration-200 ${
                         isExpanded ? 'rotate-180' : ''
                       }`}
                       fill="none"
@@ -361,9 +380,9 @@ export default function DesktopSidebar({
               </button>
 
               {!collapsedMode && isExpanded && (
-                <div className="pl-3 space-y-1 border-l-2 border-slate-200/80 dark:border-slate-800 ml-4">
+                <div className="pl-3 space-y-1 border-l-2 border-blue-200/80 dark:border-slate-800 ml-4">
                   {mod.subSections.map((sub) =>
-                    renderSubSectionItem(sub, collapsedMode)
+                    renderSubSectionItem(sub, collapsedMode, isDesktop)
                   )}
                 </div>
               )}
@@ -380,15 +399,23 @@ export default function DesktopSidebar({
               type="button"
               onClick={() => handleNavigateView(targetView)}
               title={collapsedMode ? modTitle : undefined}
-              className={`w-full min-h-[44px] flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+              className={`group w-full min-h-[44px] flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
                 isSelected
-                  ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-400 border border-blue-200 dark:border-blue-900 shadow-xs'
-                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                  ? 'bg-white/90 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300 border border-blue-300/80 dark:border-blue-800 shadow-xs'
+                  : 'text-slate-800 dark:text-slate-200 hover:bg-blue-100/75 dark:hover:bg-slate-800/60'
               }`}
             >
-              <div className="flex items-center space-x-3 truncate">
+              <div className="flex items-center space-x-3 min-w-0">
                 {renderSidebarModuleIcon(mod.id)}
-                {!collapsedMode && <span className="truncate">{modTitle}</span>}
+                {!collapsedMode && (
+                  <span
+                    className={
+                      isDesktop ? DESKTOP_HOVER_UNDERLINE_CLASS : 'truncate'
+                    }
+                  >
+                    {modTitle}
+                  </span>
+                )}
               </div>
             </button>
           );
@@ -400,7 +427,7 @@ export default function DesktopSidebar({
             type="button"
             onClick={() => handleNavigateUpcoming(modTitle)}
             title={modTitle}
-            className="w-full min-h-[44px] flex items-center justify-between px-3 py-2.5 rounded-xl text-xs text-slate-400 dark:text-slate-500 opacity-75 hover:bg-slate-100/50 dark:hover:bg-slate-800/30 transition-colors cursor-not-allowed select-none"
+            className="w-full min-h-[44px] flex items-center justify-between px-3 py-2.5 rounded-xl text-xs text-slate-400 dark:text-slate-500 opacity-75 hover:bg-blue-100/40 dark:hover:bg-slate-800/30 transition-colors cursor-not-allowed select-none"
           >
             <div className="flex items-center space-x-3 truncate">
               {renderSidebarModuleIcon(mod.id)}
@@ -409,7 +436,7 @@ export default function DesktopSidebar({
               )}
             </div>
             {!collapsedMode && (
-              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800/80 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700 shrink-0">
+              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-white/75 dark:bg-slate-800/80 text-slate-500 dark:text-slate-400 border border-blue-200/80 dark:border-slate-700 shrink-0">
                 {t.badgeSoon}
               </span>
             )}
@@ -419,31 +446,9 @@ export default function DesktopSidebar({
     </div>
   );
 
-  const [isSidebarScrolling, setIsSidebarScrolling] = useState(false);
   const [sidebarEmblemSrc, setSidebarEmblemSrc] = useState(
     'https://res.cloudinary.com/iczztnnz/image/upload/v1796022626/caesar_hub_B_no_BG.png'
   );
-  const sidebarScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
-    null
-  );
-
-  const handleDesktopSidebarScroll = () => {
-    setIsSidebarScrolling(true);
-    if (sidebarScrollTimerRef.current) {
-      clearTimeout(sidebarScrollTimerRef.current);
-    }
-    sidebarScrollTimerRef.current = setTimeout(() => {
-      setIsSidebarScrolling(false);
-    }, 700);
-  };
-
-  useEffect(() => {
-    return () => {
-      if (sidebarScrollTimerRef.current) {
-        clearTimeout(sidebarScrollTimerRef.current);
-      }
-    };
-  }, []);
 
   return (
     <>
@@ -615,16 +620,13 @@ export default function DesktopSidebar({
       {/* DESKTOP (md:+): COLLAPSIBLE LEFT NAVIGATION RAIL                  */}
       {/* ================================================================= */}
       <aside
-        className={`hidden md:flex md:sticky md:top-0 md:h-screen md:max-h-screen overflow-y-auto sidebar-scroll-dynamic ${
-          isSidebarScrolling ? 'is-scrolling' : ''
-        } flex-col bg-[#eef2f6]/90 dark:bg-[#080d18] border-r border-slate-200/90 dark:border-slate-800/90 transition-all duration-300 z-30 select-none font-sans shrink-0 ${
+        className={`hidden md:flex md:self-stretch flex-col justify-between bg-[#e4edf8] dark:bg-[#0b1324] border-r border-blue-200/80 dark:border-slate-800 transition-all duration-300 z-30 select-none font-sans shrink-0 ${
           isCollapsed ? 'w-[72px]' : 'w-[268px]'
         }`}
-        onScroll={handleDesktopSidebarScroll}
       >
         <div>
-          {/* Brand Banner Block — CAESAR CENTRAL HUB + INTERNAL OPERATIONS PORTAL + v3.0.1 */}
-          <div className="h-20 flex items-center px-4 border-b border-slate-200 dark:border-slate-800">
+          {/* Brand Banner Block — CAESAR CENTRAL HUB + INTERNAL OPERATIONS PORTAL + v3.1.2 */}
+          <div className="h-20 flex items-center px-4 border-b border-blue-200/80 dark:border-slate-800">
             <button
               type="button"
               onClick={() => onGoHome?.()}
@@ -647,7 +649,7 @@ export default function DesktopSidebar({
                   <span className="text-sm font-bold tracking-wider text-slate-900 dark:text-white uppercase truncate leading-none">
                     {t.brand}
                   </span>
-                  <p className="text-[10px] font-light tracking-wider text-slate-500 dark:text-slate-400 uppercase truncate leading-none">
+                  <p className="text-[10px] font-light tracking-wider text-slate-600 dark:text-slate-400 uppercase truncate leading-none">
                     {t.subLedger}
                   </p>
                   <div className="flex items-center">
@@ -660,104 +662,110 @@ export default function DesktopSidebar({
             </button>
           </div>
 
-          {renderNavigationModules(isCollapsed)}
+          {renderNavigationModules(isCollapsed, true)}
         </div>
 
-        {/* Bottom Utility Footer: Tier 0 Dev Tools + Personal Profile Trigger + Collapse Action */}
-        <div className="mt-5 px-3 pt-4 pb-6 border-t border-slate-200 dark:border-slate-800 space-y-2">
-          {isTierZeroAdmin && devToolsModule && (
-            <div className="pb-2 border-b border-slate-200/70 dark:border-slate-800/80">
-              {!isCollapsed && (
-                <span className="block px-2 mb-1.5 text-[9px] font-bold uppercase tracking-wider text-purple-600 dark:text-purple-400">
-                  {t.rootUtilitySection}
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => onSelectView('DEV_TOOLS')}
-                title={tl.modules.devtools}
-                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                  currentView === 'DEV_TOOLS'
-                    ? 'bg-purple-50 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300 border border-purple-300 dark:border-purple-800 shadow-xs'
-                    : 'text-purple-700 dark:text-purple-300 hover:bg-purple-50/70 dark:hover:bg-purple-950/30'
-                }`}
-              >
-                <div className="flex items-center space-x-2.5 truncate">
-                  {renderSidebarModuleIcon('devtools')}
-                  {!isCollapsed && (
-                    <span className="truncate">{tl.modules.devtools}</span>
-                  )}
-                </div>
+        {/* Bottom-Anchored Utility Stack (sits cleanly above full-width footer) */}
+        <div className="mt-auto pt-24">
+          <div className="px-3 pt-4 pb-6 border-t border-blue-200/80 dark:border-slate-800 space-y-2">
+            {isTierZeroAdmin && devToolsModule && (
+              <div className="pb-2 border-b border-blue-200/80 dark:border-slate-800/80">
                 {!isCollapsed && (
-                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-900/60 text-purple-800 dark:text-purple-300 border border-purple-300 dark:border-purple-700 shrink-0">
-                    T0
+                  <span className="block px-2 mb-1.5 text-[9px] font-bold uppercase tracking-wider text-purple-700 dark:text-purple-400">
+                    {t.rootUtilitySection}
                   </span>
                 )}
-              </button>
-            </div>
-          )}
+                <button
+                  type="button"
+                  onClick={() => onSelectView('DEV_TOOLS')}
+                  title={tl.modules.devtools}
+                  className={`group w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                    currentView === 'DEV_TOOLS'
+                      ? 'bg-purple-50 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300 border border-purple-300 dark:border-purple-800 shadow-xs'
+                      : 'text-purple-700 dark:text-purple-300 hover:bg-purple-100/60 dark:hover:bg-purple-950/30'
+                  }`}
+                >
+                  <div className="flex items-center space-x-2.5 min-w-0">
+                    {renderSidebarModuleIcon('devtools')}
+                    {!isCollapsed && (
+                      <span className={DESKTOP_HOVER_UNDERLINE_CLASS}>
+                        {tl.modules.devtools}
+                      </span>
+                    )}
+                  </div>
+                  {!isCollapsed && (
+                    <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-900/60 text-purple-800 dark:text-purple-300 border border-purple-300 dark:border-purple-700 shrink-0">
+                      T0
+                    </span>
+                  )}
+                </button>
+              </div>
+            )}
 
-          {isLoggedIn && onOpenProfile && (
+            {isLoggedIn && onOpenProfile && (
+              <button
+                type="button"
+                onClick={onOpenProfile}
+                title={myProfileLabel}
+                className="group w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold text-slate-800 dark:text-slate-200 hover:bg-blue-100/75 dark:hover:bg-slate-800/80 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center space-x-2.5 min-w-0">
+                  <svg
+                    className="w-4 h-4 shrink-0 text-blue-600 dark:text-blue-400"
+                    fill="none"
+                    stroke="currentColor"
+                    viewBox="0 0 24 24"
+                  >
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeWidth="2"
+                      d="M5.121 17.804A13.937 13.937 0 0112 16c2.5 0 4.847.655 6.879 1.804M15 10a3 3 0 11-6 0 3 3 0 016 0zm6 2a9 9 0 11-18 0 9 9 0 0118 0z"
+                    />
+                  </svg>
+                  {!isCollapsed && (
+                    <span className={DESKTOP_HOVER_UNDERLINE_CLASS}>
+                      {myProfileLabel}
+                    </span>
+                  )}
+                </div>
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={onOpenProfile}
-              title={myProfileLabel}
-              className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors cursor-pointer"
+              onClick={onToggleCollapse}
+              className="group w-full flex items-center justify-center space-x-2 py-2 px-3 text-xs font-bold text-slate-600 dark:text-slate-400 hover:bg-blue-100/75 dark:hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
             >
-              <div className="flex items-center space-x-2.5 truncate">
-                <svg
-                  className="w-4 h-4 shrink-0 text-blue-600 dark:text-blue-400"
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                >
+              <svg
+                className="w-4 h-4 shrink-0"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+              >
+                {isCollapsed ? (
                   <path
                     strokeLinecap="round"
                     strokeLinejoin="round"
                     strokeWidth="2"
-                    d="M5.121 17.804A13.937 13.937 0 0112 16c2.5 0 4.847.655 6.879 1.804M15 10a3 3 0 11-6 0 3 3 0 016 0zm6 2a9 9 0 11-18 0 9 9 0 0118 0z"
+                    d="M13 5l7 7-7 7M5 5l7 7-7 7"
                   />
-                </svg>
-                {!isCollapsed && (
-                  <span className="truncate">{myProfileLabel}</span>
+                ) : (
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth="2"
+                    d="M11 19l-7-7 7-7m8 14l-7-7 7-7"
+                  />
                 )}
-              </div>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={onToggleCollapse}
-            className="w-full flex items-center justify-center space-x-2 py-2 px-3 text-xs font-bold text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-colors cursor-pointer"
-          >
-            <svg
-              className="w-4 h-4 shrink-0"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              {isCollapsed ? (
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth="2"
-                  d="M13 5l7 7-7 7M5 5l7 7-7 7"
-                />
-              ) : (
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth="2"
-                  d="M11 19l-7-7 7-7m8 14l-7-7 7-7"
-                />
+              </svg>
+              {!isCollapsed && (
+                <span className={`font-light ${DESKTOP_HOVER_UNDERLINE_CLASS}`}>
+                  {isCollapsed ? t.expand : t.collapse}
+                </span>
               )}
-            </svg>
-            {!isCollapsed && (
-              <span className="font-light">
-                {isCollapsed ? t.expand : t.collapse}
-              </span>
-            )}
-          </button>
+            </button>
+          </div>
         </div>
       </aside>
     </>

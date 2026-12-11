@@ -790,9 +790,11 @@ export default function PurchasingPortalPage() {
   const authorizedModules = getAuthorizedActiveModules(currentRole);
 
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-slate-50 dark:bg-[#090d16] flex transition-colors font-sans">
-      {/* Desktop Left Sidebar Rail & Mobile Slide-Over Overlay Drawer */}
-      <DesktopSidebar
+    <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-slate-50 dark:bg-[#090d16] flex flex-col transition-colors font-sans">
+      {/* Upper Workspace Row: Top-to-Footer Sidebar + Sticky Header & Main Content */}
+      <div className="flex-1 w-full flex items-stretch">
+        {/* Desktop Left Sidebar Rail & Mobile Slide-Over Overlay Drawer */}
+        <DesktopSidebar
         isCollapsed={isSidebarCollapsed}
         onToggleCollapse={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
         isMobileOpen={isMobileDrawerOpen}
@@ -1183,9 +1185,11 @@ export default function PurchasingPortalPage() {
             />
           )}
         </main>
-
-        <CorporateFooter lang={lang} />
       </div>
+      </div>
+
+      {/* Full-Width Global Dashboard Footer */}
+      <CorporateFooter lang={lang} />
 
       {/* Personal Self-Service Profile Modal (Accessible by All Tiers 0–4) */}
       <UserProfileModal

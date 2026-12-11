@@ -611,3 +611,37 @@ Milestone v2.9.8 is completed and verified clean:
   - Updated version labels to `3.1.1` / `v3.1.1` with clean UTF-8 Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`).
 
 
+---
+
+### Milestone v3.1.2 — DesktopSidebar Layout, Height & Spacing Architecture, Darker Cool-Blue Surface & Desktop Hover Underline Animation (`2026-12-11`)
+
+#### Implemented Changes
+- **Track 1 — Desktop Sidebar Height (`>= 2000px`) & Bottom-Anchored Utility Stack (`>= 400px` Clearance) (`components/DesktopSidebar.tsx`, `app/page.tsx`)**:
+  - Replaced `md:h-screen md:max-h-screen overflow-y-auto` clamping on desktop `<aside>` with `md:self-stretch min-h-screen lg:min-h-[2000px] flex-col justify-between` and added `items-stretch` on the root flex container in `app/page.tsx`.
+  - Wrapped the bottom utility footer (`ROOT SYSTEM TOOLS (TIER 0)` / `Database & Dev Tools`, `My Profile`, `Collapse Sidebar`) in `mt-auto pt-[400px]` so at least `400px` of clean whitespace always separates primary navigation from the bottom-anchored utility stack in both expanded and collapsed modes.
+- **Track 2 — Darker Cool-Blue Sidebar Surface (`components/DesktopSidebar.tsx`)**:
+  - Upgraded desktop sidebar surface to cool-blue Light mode (`bg-[#e4edf8] border-blue-200/80`) and high-contrast Dark navy (`dark:bg-[#0b1324] dark:border-slate-800`) with harmonious cool-blue hover tints and crisp active pills.
+- **Track 3 — Desktop-Only Animated Hover Underline (`components/DesktopSidebar.tsx`)**:
+  - Added a left-to-right animated underline (`lg:group-hover:after:scale-x-100`, `pb-0.5` + `after:bottom-0` to prevent `truncate` clipping) on interactive desktop navigation links and bottom utility buttons, strictly excluding mobile/touch viewports and disabled `COMING_SOON` items.
+- **Track 4 — Version Bump & Localization Sync (`lib/i18n.ts`, `package.json`)**:
+  - Bumped version to `3.1.2` / `v3.1.2` with clean UTF-8 Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`) while keeping all paused Depot Management (`v3.0.11`) files untouched.
+
+
+---
+
+### Milestone v3.1.3 — Shell Grid Alignment (Top-to-Footer Sidebar, Full-Width Centered Stacked Footer & Above-Footer Sidebar Utility Stack) (`2026-12-11`)
+
+#### Implemented Changes
+- **Track 1 — Authenticated Shell Grid (`app/page.tsx`)**:
+  - Restructured the root authenticated shell into `min-h-screen flex flex-col` with an upper `flex-1 w-full flex items-stretch` workspace row holding `<DesktopSidebar />` + `<CorporateHeader />` + `<main>`, and moved `<CorporateFooter />` directly below that row across the full `w-full` bottom width.
+- **Track 2 — Top-to-Footer Sidebar & Above-Footer Utility Stack (`components/DesktopSidebar.tsx`)**:
+  - Removed `min-h-screen lg:min-h-[2000px]` so desktop `<aside>` spans cleanly from the top of the viewport down to the top border of `<CorporateFooter />`.
+  - Replaced `pt-[400px]` with balanced `mt-auto pt-24` so `ROOT SYSTEM TOOLS (TIER 0)` → `Database & Dev Tools` → `My Profile` → `Collapse Sidebar` sits anchored right above the footer border, preserving the cool-blue surface (`bg-[#e4edf8] dark:bg-[#0b1324]`) and desktop-only hover underline animation.
+- **Track 3 — Full-Width Centered Stacked Footer (`components/CorporateFooter.tsx`)**:
+  - Updated `<CorporateFooter />` to span `w-full` with centered, vertically stacked typography (`CAESAR CENTRAL HUB • v3.1.3 • © 2026` over `INTERNAL OPERATIONS PORTAL` / `DAHİLİ OPERASYON PORTALI`) and `pb-20 sm:pb-5` clearance above bottom-right floating FABs.
+- **Track 4 — Version Bump & Localization Sync (`lib/i18n.ts`, `package.json`)**:
+  - Bumped version to `3.1.3` / `v3.1.3` with clean UTF-8 Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`) while keeping all paused Depot Management (`v3.0.11`) files untouched.
+
+
+
+
