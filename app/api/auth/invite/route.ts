@@ -1,10 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
-import { canInviteRole, ROLE_METADATA } from '@/lib/rbac';
+import {
+  ROLE_METADATA,
+  areDepartmentsEquivalent,
+  getDefaultModulePermissions,
+  getLegacyRoleForDepartmentAndTier,
+  toLegacyDepartmentColumn,
+  validateTier2PermissionGrant,
+} from '@/lib/rbac';
 import {
   AuthorityTier,
+  DepartmentCatalogRecord,
   DepartmentCode,
+  DepartmentRoleRecord,
+  ModulePermissionsMap,
   RoleTier,
 } from '@/types/requisition';
 import { sendUserInvitationEmail } from '@/lib/emailService';
@@ -42,9 +52,6 @@ async function provisionSupabaseInvite(params: {
     authority_tier: params.targetTier,
   };
 
-  // Use generateLink({ type: 'invite' }) instead of inviteUserByEmail so Supabase
-  // creates/resolves the auth.users identity and returns action_link WITHOUT sending
-  // a duplicate unstyled Supabase email alongside our branded Nodemailer dispatch.
   const { data: linkData, error: linkError } =
     await supabaseAdmin.auth.admin.generateLink({
       type: 'invite',
@@ -62,7 +69,6 @@ async function provisionSupabaseInvite(params: {
     };
   }
 
-  // Handle existing auth.users record (e.g., unconfirmed re-invite or existing account)
   let resolvedAuthId = params.existingAuthUserId || null;
   if (!resolvedAuthId) {
     const { data: listData } = await supabaseAdmin.auth.admin.listUsers({
@@ -108,6 +114,10 @@ async function upsertPendingCorporateProfile(params: {
   targetRole: RoleTier;
   targetDepartment: DepartmentCode;
   targetTier: AuthorityTier;
+  departmentId: string | null;
+  departmentRoleId: string | null;
+  roleTitle: string | null;
+  modulePermissions: ModulePermissionsMap;
   authUserId: string | null;
 }): Promise<{ error?: string }> {
   const nowIso = new Date().toISOString();
@@ -117,6 +127,11 @@ async function upsertPendingCorporateProfile(params: {
     role: params.targetRole,
     department: params.targetDepartment,
     authority_tier: params.targetTier,
+    department_id: params.departmentId,
+    department_role_id: params.departmentRoleId,
+    role_title: params.roleTitle,
+    job_title: params.roleTitle,
+    module_permissions: params.modulePermissions,
     auth_user_id: params.authUserId,
     updated_at: nowIso,
   };
@@ -132,7 +147,6 @@ async function upsertPendingCorporateProfile(params: {
     return {};
   }
 
-  // Fallback to 'INVITED' if a legacy database CHECK/ENUM constraint rejects 'PENDING_INVITE'
   if (pendingErr.code === '23514' || pendingErr.code === '22P02') {
     const { error: fallbackErr } = await supabaseAdmin
       .from('corporate_users')
@@ -163,23 +177,53 @@ export async function POST(request: NextRequest) {
       email?: string;
       full_name?: string;
       target_role?: RoleTier;
+      target_tier?: AuthorityTier;
+      department_id?: string | null;
+      department_role_id?: string | null;
+      role_title?: string | null;
+      module_permissions?: ModulePermissionsMap | null;
+      actor_role?: RoleTier;
     };
 
-    const cleanEmail = (body.email || '').trim().toLowerCase();
-    const cleanName = (body.full_name || '').trim();
-    const targetRole = body.target_role;
+    const effectiveActorRole: RoleTier =
+      session.role === 'SYSTEM_ADMIN' && body.actor_role && ROLE_METADATA[body.actor_role]
+        ? body.actor_role
+        : session.role;
+    const effectiveActorTier: AuthorityTier =
+      session.role === 'SYSTEM_ADMIN' && body.actor_role && ROLE_METADATA[body.actor_role]
+        ? ROLE_METADATA[body.actor_role].tier
+        : session.authorityTier;
 
-    if (!cleanEmail || !cleanName || !targetRole) {
+    if (effectiveActorTier >= 3) {
       return NextResponse.json(
         {
           error:
-            'Zorunlu alanlar eksik: email, full_name, target_role / Missing required fields.',
+            'Forbidden (403): Tiers 3–4 are not authorized to invite team members. / Yetkisiz işlem (403): Kademe 3–4 davet gönderemez.',
+          error_en: 'Forbidden (403): Tiers 3–4 are not authorized to invite team members.',
+          error_tr: 'Yetkisiz işlem (403): Kademe 3–4 davet gönderemez.',
+        },
+        { status: 403 }
+      );
+    }
+
+    const cleanEmail = (body.email || '').trim().toLowerCase();
+    const cleanName = (body.full_name || '').trim();
+
+    if (!cleanEmail || !cleanName) {
+      return NextResponse.json(
+        {
+          error:
+            'Zorunlu alanlar eksik: email, full_name / Missing required fields.',
         },
         { status: 400 }
       );
     }
 
-    if (targetRole === 'SYSTEM_ADMIN' || ROLE_METADATA[targetRole]?.tier === 0) {
+    // Reject Tier 0 creation explicitly
+    if (
+      body.target_role === 'SYSTEM_ADMIN' ||
+      (body.target_tier !== undefined && Number(body.target_tier) === 0)
+    ) {
       return NextResponse.json(
         {
           error:
@@ -193,27 +237,162 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (!canInviteRole(session.role, targetRole)) {
+    const [{ data: deptRows }, { data: deptRoleRows }] = await Promise.all([
+      supabaseAdmin.from('departments').select('*').eq('is_active', true),
+      supabaseAdmin.from('department_roles').select('*').eq('is_active', true),
+    ]);
+
+    const departments = (deptRows || []) as DepartmentCatalogRecord[];
+    const departmentRoles = (deptRoleRows || []) as DepartmentRoleRecord[];
+
+    // Resolve caller's own department for Tier 2 barrier
+    const callerDeptCode =
+      session.role === 'SYSTEM_ADMIN' && body.actor_role
+        ? ROLE_METADATA[effectiveActorRole]?.department || 'TECH_OFFICE'
+        : session.department;
+    const callerDeptRecord =
+      departments.find((d) =>
+        session.role !== 'SYSTEM_ADMIN' && session.departmentId
+          ? d.id === session.departmentId
+          : areDepartmentsEquivalent(d.code, callerDeptCode)
+      ) || null;
+
+    // Resolve target tier
+    const fallbackRoleMeta = body.target_role
+      ? ROLE_METADATA[body.target_role]
+      : null;
+    const selectedDeptRole = body.department_role_id
+      ? departmentRoles.find((r) => r.id === body.department_role_id) || null
+      : null;
+
+    const rawTargetTier =
+      body.target_tier ??
+      selectedDeptRole?.default_tier ??
+      fallbackRoleMeta?.tier;
+
+    if (
+      rawTargetTier === undefined ||
+      rawTargetTier === null ||
+      Number(rawTargetTier) < 1 ||
+      Number(rawTargetTier) > 4
+    ) {
       return NextResponse.json(
         {
-          error: `Forbidden: ${session.role} cannot invite ${targetRole}. / Yetkisiz işlem: ${session.role} rolü, ${targetRole} rolünü delege edemez veya davet gönderemez.`,
-          error_en: `Forbidden: ${session.role} is not authorized to invite ${targetRole}.`,
-          error_tr: `Yetkisiz işlem: ${session.role} rolü, ${targetRole} rolünü delege edemez veya davet gönderemez.`,
+          error:
+            'Geçerli bir yetki kademesi (Tier 1–4) seçilmelidir. / A valid authority tier (1–4) is required.',
+        },
+        { status: 400 }
+      );
+    }
+    const targetTier = Number(rawTargetTier) as AuthorityTier;
+
+    // Enforce Tier 2 tier-scoping: strictly Tiers 3 & 4 only
+    if (effectiveActorTier === 2 && targetTier < 3) {
+      return NextResponse.json(
+        {
+          error:
+            'Forbidden (403): Department managers (Tier 2) can only invite Tier 3 or Tier 4 team members. / Yetkisiz işlem (403): Departman yöneticileri (Kademe 2) yalnızca Kademe 3 veya 4 davet edebilir.',
+          error_en:
+            'Forbidden (403): Department managers (Tier 2) can only invite Tier 3 or Tier 4 team members.',
+          error_tr:
+            'Yetkisiz işlem (403): Departman yöneticileri (Kademe 2) yalnızca Kademe 3 veya 4 davet edebilir.',
         },
         { status: 403 }
       );
     }
 
-    const roleMeta = ROLE_METADATA[targetRole];
-    if (!roleMeta) {
+    // Resolve target department
+    let targetDeptRecord: DepartmentCatalogRecord | null = null;
+    if (body.department_id) {
+      targetDeptRecord =
+        departments.find((d) => d.id === body.department_id) || null;
+    } else if (selectedDeptRole) {
+      targetDeptRecord =
+        departments.find((d) => d.id === selectedDeptRole.department_id) ||
+        null;
+    } else if (fallbackRoleMeta) {
+      targetDeptRecord =
+        departments.find((d) =>
+          areDepartmentsEquivalent(d.code, fallbackRoleMeta.department)
+        ) || null;
+    } else if (effectiveActorTier === 2) {
+      targetDeptRecord = callerDeptRecord;
+    }
+
+    // Enforce Tier 2 department barrier
+    if (effectiveActorTier === 2) {
+      if (!callerDeptRecord) {
+        return NextResponse.json(
+          {
+            error:
+              'Forbidden (403): Caller department could not be verified. / Yetkisiz işlem (403): Yönetici departmanı doğrulanamadı.',
+          },
+          { status: 403 }
+        );
+      }
+      if (targetDeptRecord && targetDeptRecord.id !== callerDeptRecord.id) {
+        return NextResponse.json(
+          {
+            error:
+              'Forbidden (403): Department managers can only invite members into their own department. / Yetkisiz işlem (403): Departman yöneticileri yalnızca kendi departmanlarına davet gönderebilir.',
+            error_en:
+              'Forbidden (403): Department managers can only invite members into their own department.',
+            error_tr:
+              'Yetkisiz işlem (403): Departman yöneticileri yalnızca kendi departmanlarına davet gönderebilir.',
+          },
+          { status: 403 }
+        );
+      }
+      targetDeptRecord = callerDeptRecord;
+    }
+
+    if (!targetDeptRecord && !fallbackRoleMeta) {
       return NextResponse.json(
-        { error: 'Geçersiz hedef rol tanımı. / Invalid target role.' },
+        { error: 'Geçersiz departman seçimi. / Invalid target department.' },
         { status: 400 }
       );
     }
 
-    const targetDepartment: DepartmentCode = roleMeta.department;
-    const targetTier: AuthorityTier = roleMeta.tier;
+    const targetDeptCode =
+      targetDeptRecord?.code || fallbackRoleMeta?.department || 'TECHNICAL_OFFICE';
+    const targetDepartment = toLegacyDepartmentColumn(targetDeptCode);
+    const targetRole: RoleTier =
+      body.target_role && ROLE_METADATA[body.target_role]
+        ? body.target_role
+        : getLegacyRoleForDepartmentAndTier(targetDeptCode, targetTier);
+
+    const roleTitle =
+      (typeof body.role_title === 'string' && body.role_title.trim()) ||
+      selectedDeptRole?.name_en ||
+      ROLE_METADATA[targetRole]?.titleEn ||
+      targetRole;
+
+    const requestedPermissions = body.module_permissions || null;
+    if (effectiveActorTier === 2 && requestedPermissions) {
+      const check = validateTier2PermissionGrant(
+        callerDeptRecord?.code || callerDeptCode,
+        callerDeptRecord?.primary_module_key,
+        requestedPermissions
+      );
+      if (!check.valid) {
+        return NextResponse.json(
+          {
+            error: `Forbidden (403): Department managers can only grant EDIT permissions on their own department module (blocked: ${check.forbiddenModules.join(', ')}).`,
+            error_en: `Forbidden (403): Department managers can only grant EDIT permissions on their own department module (blocked: ${check.forbiddenModules.join(', ')}).`,
+            error_tr: `Yetkisiz işlem (403): Departman yöneticileri yalnızca kendi birim modülünde DÜZENLEME (EDIT) yetkisi verebilir (engellenen: ${check.forbiddenModules.join(', ')}).`,
+          },
+          { status: 403 }
+        );
+      }
+    }
+
+    const resolvedPermissions: ModulePermissionsMap =
+      requestedPermissions ||
+      getDefaultModulePermissions(
+        targetTier,
+        targetDeptCode,
+        targetDeptRecord?.primary_module_key
+      );
 
     const { data: existingUser } = await supabaseAdmin
       .from('corporate_users')
@@ -241,7 +420,6 @@ export async function POST(request: NextRequest) {
     const baseUrl = resolveBaseUrl(request);
     const redirectTo = `${baseUrl}/auth/accept-invite`;
 
-    // 1. Provision invite-only auth identity via Supabase Admin generateLink (no default Supabase email)
     const provisioned = await provisionSupabaseInvite({
       email: cleanEmail,
       fullName: cleanName,
@@ -264,13 +442,16 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 2. Upsert PENDING_INVITE row in public.corporate_users bound to auth_user_id
     const profileUpsert = await upsertPendingCorporateProfile({
       email: cleanEmail,
       fullName: cleanName,
       targetRole,
       targetDepartment,
       targetTier,
+      departmentId: targetDeptRecord?.id || null,
+      departmentRoleId: selectedDeptRole?.id || null,
+      roleTitle,
+      modulePermissions: resolvedPermissions,
       authUserId: provisioned.authUserId,
     });
 
@@ -285,7 +466,6 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 3. Create 48-hour invitation tracking record for ClickUp/Asana-style UI & copy-link
     const rawToken = crypto.randomBytes(32).toString('hex');
     const tokenHash = crypto
       .createHash('sha256')
@@ -304,6 +484,10 @@ export async function POST(request: NextRequest) {
           target_role: targetRole,
           target_department: targetDepartment,
           target_tier: targetTier,
+          department_id: targetDeptRecord?.id || null,
+          department_role_id: selectedDeptRole?.id || null,
+          role_title: roleTitle,
+          module_permissions: resolvedPermissions,
           token_hash: tokenHash,
           status: 'PENDING',
           invited_by_uuid: session.userId,
@@ -328,6 +512,8 @@ export async function POST(request: NextRequest) {
       recipientName: cleanName,
       targetRole,
       targetDepartment,
+      roleTitle,
+      targetTier,
       inviterName: session.fullName || session.email,
       inviterRole: session.role,
       inviteUrl: emailInviteUrl,
@@ -345,6 +531,9 @@ export async function POST(request: NextRequest) {
         invitation_id: inviteRecord.invitation_id,
         target_role: targetRole,
         target_department: targetDepartment,
+        department_id: targetDeptRecord?.id || null,
+        department_role_id: selectedDeptRole?.id || null,
+        role_title: roleTitle,
         target_tier: targetTier,
         auth_user_id: provisioned.authUserId,
       },

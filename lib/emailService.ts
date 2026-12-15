@@ -166,6 +166,8 @@ export interface UserInvitationNotificationParams {
   recipientName: string;
   targetRole: RoleTier;
   targetDepartment: DepartmentCode;
+  roleTitle?: string | null;
+  targetTier?: number;
   inviterName: string;
   inviterRole: RoleTier;
   inviteUrl: string;
@@ -180,15 +182,18 @@ export async function sendUserInvitationEmail(
     recipientName,
     targetRole,
     targetDepartment,
+    roleTitle,
+    targetTier,
     inviterName,
     inviteUrl,
     expiresAt,
   } = params;
 
   const roleMeta = ROLE_METADATA[targetRole];
-  const roleTitleTr = roleMeta ? roleMeta.titleTr : targetRole;
-  const roleTitleEn = roleMeta ? roleMeta.titleEn : targetRole;
-  const roleTierNum = roleMeta?.tier ?? 4;
+  const cleanCustomTitle = roleTitle?.trim() || '';
+  const roleTitleTr = cleanCustomTitle || (roleMeta ? roleMeta.titleTr : targetRole);
+  const roleTitleEn = cleanCustomTitle || (roleMeta ? roleMeta.titleEn : targetRole);
+  const roleTierNum = targetTier ?? roleMeta?.tier ?? 4;
 
   const expiryDateObj = new Date(expiresAt);
   const expiryDateTr = expiryDateObj.toLocaleString('tr-TR', {

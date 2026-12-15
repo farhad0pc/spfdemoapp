@@ -12,6 +12,7 @@ import { ROLE_METADATA } from '@/lib/rbac';
 import {
   AuthorityTier,
   DepartmentCode,
+  ModulePermissionsMap,
   RoleTier,
 } from '@/types/requisition';
 
@@ -22,6 +23,10 @@ interface InviteRecord {
   target_role: RoleTier;
   target_department: DepartmentCode;
   target_tier: AuthorityTier;
+  department_id?: string | null;
+  department_role_id?: string | null;
+  role_title?: string | null;
+  module_permissions?: ModulePermissionsMap | null;
   status: string;
   expires_at: string;
 }
@@ -33,6 +38,10 @@ interface CorporateRow {
   full_name: string;
   role: RoleTier;
   department: DepartmentCode;
+  department_id?: string | null;
+  department_role_id?: string | null;
+  role_title?: string | null;
+  module_permissions?: ModulePermissionsMap | null;
   authority_tier: number;
   account_status: string;
 }
@@ -82,9 +91,7 @@ async function findPendingCorporateAndInvite(email: string): Promise<{
   const [{ data: corpData }, { data: invData }] = await Promise.all([
     supabaseAdmin
       .from('corporate_users')
-      .select(
-        'id, auth_user_id, email, full_name, role, department, authority_tier, account_status'
-      )
+      .select('*')
       .ilike('email', cleanEmail)
       .maybeSingle(),
     supabaseAdmin
@@ -169,6 +176,7 @@ export async function GET(request: NextRequest) {
       target_role: invite.target_role,
       target_department: invite.target_department,
       target_tier: invite.target_tier,
+      role_title: invite.role_title || null,
       expires_at: invite.expires_at,
     });
   }
@@ -288,6 +296,7 @@ export async function GET(request: NextRequest) {
     target_role: targetRole,
     target_department: targetDepartment,
     target_tier: targetTier,
+    role_title: corporateRow?.role_title || inviteRow?.role_title || null,
     expires_at: expiresAt,
   });
   return applyCookies(res);
@@ -334,6 +343,10 @@ export async function POST(request: NextRequest) {
     let targetRole: RoleTier = 'TECH_OFFICE_USER';
     let targetDepartment: DepartmentCode = 'TECH_OFFICE';
     let targetTier: AuthorityTier = 3;
+    let targetDepartmentId: string | null = null;
+    let targetDepartmentRoleId: string | null = null;
+    let targetRoleTitle: string | null = null;
+    let targetModulePermissions: ModulePermissionsMap | null = null;
     let authUserId = '';
     let invitationId: string | null = null;
     let wasAlreadyActive = false;
@@ -384,6 +397,10 @@ export async function POST(request: NextRequest) {
       targetRole = invite.target_role as RoleTier;
       targetDepartment = invite.target_department as DepartmentCode;
       targetTier = Number(invite.target_tier) as AuthorityTier;
+      targetDepartmentId = invite.department_id || null;
+      targetDepartmentRoleId = invite.department_role_id || null;
+      targetRoleTitle = invite.role_title || null;
+      targetModulePermissions = invite.module_permissions || null;
       invitationId = invite.invitation_id;
 
       if (targetRole === 'SYSTEM_ADMIN' || targetTier === 0) {
@@ -533,6 +550,18 @@ export async function POST(request: NextRequest) {
         corporateRow?.full_name ||
         inviteRow?.full_name ||
         String(meta.full_name || email);
+      targetDepartmentId =
+        corporateRow?.department_id || inviteRow?.department_id || null;
+      targetDepartmentRoleId =
+        corporateRow?.department_role_id ||
+        inviteRow?.department_role_id ||
+        null;
+      targetRoleTitle =
+        corporateRow?.role_title || inviteRow?.role_title || null;
+      targetModulePermissions =
+        corporateRow?.module_permissions ||
+        inviteRow?.module_permissions ||
+        null;
       invitationId = inviteRow?.invitation_id || null;
 
       if (!isRecoveryFlow && (targetRole === 'SYSTEM_ADMIN' || targetTier === 0)) {
@@ -603,6 +632,18 @@ export async function POST(request: NextRequest) {
                 role: targetRole,
                 department: targetDepartment,
                 authority_tier: targetTier,
+                ...(targetDepartmentId
+                  ? { department_id: targetDepartmentId }
+                  : {}),
+                ...(targetDepartmentRoleId
+                  ? { department_role_id: targetDepartmentRoleId }
+                  : {}),
+                ...(targetRoleTitle
+                  ? { role_title: targetRoleTitle, job_title: targetRoleTitle }
+                  : {}),
+                ...(targetModulePermissions
+                  ? { module_permissions: targetModulePermissions }
+                  : {}),
                 auth_user_id: authUserId,
                 account_status: 'ACTIVE',
                 last_login_at: nowIso,

@@ -4,26 +4,37 @@
 
 import React, { useState } from 'react';
 import {
+  AuthorityTier,
   CorporateUserProfile,
+  DepartmentCatalogRecord,
+  DepartmentRoleRecord,
+  ModulePermissionsMap,
   OperationalStatus,
   RoleTier,
   TeamRecord,
 } from '@/types/requisition';
 import {
   ROLE_METADATA,
+  areDepartmentsEquivalent,
   canChangeOperationalStatus,
   canChangeUserRole,
   canEditUserDetails,
   canSuspendAccount,
+  getDefaultModulePermissions,
+  getLegacyRoleForDepartmentAndTier,
   isProtectedRootUser,
 } from '@/lib/rbac';
 import { DICTIONARY } from '@/lib/i18n';
 import ConfirmActionModal from '@/components/ConfirmActionModal';
+import ModulePermissionsMatrix from '@/components/ModulePermissionsMatrix';
 
 interface UserDetailDrawerProps {
   isOpen: boolean;
   user: CorporateUserProfile | null;
   teams: TeamRecord[];
+  departments?: DepartmentCatalogRecord[];
+  departmentRoles?: DepartmentRoleRecord[];
+  callerDepartmentId?: string | null;
   currentRole: RoleTier;
   callerTeamId?: string | null;
   isDevElevated?: boolean;
@@ -33,8 +44,6 @@ interface UserDetailDrawerProps {
   onUpdated: () => void;
   onOpenAvatarModal?: (user: CorporateUserProfile) => void;
 }
-
-const ALL_ROLE_OPTIONS = Object.keys(ROLE_METADATA) as RoleTier[];
 
 function resolveApiError(
   data: Record<string, unknown>,
@@ -57,6 +66,9 @@ function resolveApiError(
 function UserDetailDrawerContent({
   user,
   teams,
+  departments = [],
+  departmentRoles = [],
+  callerDepartmentId = null,
   currentRole,
   callerTeamId,
   isDevElevated = false,
@@ -68,11 +80,43 @@ function UserDetailDrawerContent({
 }: Omit<UserDetailDrawerProps, 'isOpen' | 'user'> & {
   user: CorporateUserProfile;
 }) {
+  const actorMeta = ROLE_METADATA[currentRole];
+  const actorTier = actorMeta?.tier ?? 4;
+  const matchedInitialDept =
+    departments.find((d) =>
+      user.department_id
+        ? d.id === user.department_id
+        : areDepartmentsEquivalent(d.code, user.department)
+    ) || null;
+  const initialTier = (user.authority_tier ??
+    ROLE_METADATA[user.role]?.tier ??
+    4) as AuthorityTier;
+
   const [fullName, setFullName] = useState(user.full_name || '');
   const [phoneNumber, setPhoneNumber] = useState(user.phone_number || '');
-  const [jobTitle, setJobTitle] = useState(user.job_title || '');
+  const [jobTitle, setJobTitle] = useState(
+    user.role_title || user.job_title || ''
+  );
   const [teamId, setTeamId] = useState<string>(user.team_id || '');
-  const [selectedRole, setSelectedRole] = useState<RoleTier>(user.role);
+  const [selectedTier, setSelectedTier] = useState<AuthorityTier>(initialTier);
+  const [selectedDeptId, setSelectedDeptId] = useState<string>(
+    matchedInitialDept?.id || user.department_id || ''
+  );
+  const [selectedDeptRoleId, setSelectedDeptRoleId] = useState<string>(
+    user.department_role_id || ''
+  );
+  const [useCustomRoleTitle, setUseCustomRoleTitle] = useState<boolean>(
+    Boolean(user.role_title && !user.department_role_id)
+  );
+  const [modulePermissions, setModulePermissions] =
+    useState<ModulePermissionsMap>(
+      user.module_permissions ||
+        getDefaultModulePermissions(
+          initialTier,
+          matchedInitialDept?.code || user.department,
+          matchedInitialDept?.primary_module_key
+        )
+    );
   const [operationalStatus, setOperationalStatus] = useState<OperationalStatus>(
     user.operational_status ||
       (user.account_status === 'SUSPENDED' ? 'SUSPENDED' : 'ACTIVE')
@@ -96,6 +140,7 @@ function UserDetailDrawerContent({
     text: string;
   } | null>(null);
   const tc = DICTIONARY[lang].common;
+  const tdPers = DICTIONARY[lang].personnel;
   const tConfirm = DICTIONARY[lang].confirm;
 
   const isRootTarget = isProtectedRootUser(user);
@@ -104,10 +149,20 @@ function UserDetailDrawerContent({
   const allowOpStatus = canChangeOperationalStatus(
     currentRole,
     user,
-    callerTeamId
+    callerTeamId,
+    callerDepartmentId
   );
-  const allowRoleChange = canChangeUserRole(currentRole, user);
-  const allowDetailsEdit = canEditUserDetails(currentRole, user, callerTeamId);
+  const allowRoleChange = canChangeUserRole(
+    currentRole,
+    user,
+    callerDepartmentId
+  );
+  const allowDetailsEdit = canEditUserDetails(
+    currentRole,
+    user,
+    callerTeamId,
+    callerDepartmentId
+  );
   const isAccountSuspended = user.account_status === 'SUSPENDED';
   const isPendingInvite =
     user.account_status === 'PENDING_INVITE' ||
@@ -119,9 +174,25 @@ function UserDetailDrawerContent({
     (isPendingInvite || hasMissingAuthIdentity);
   const canAdminResetPassword =
     currentRole === 'SYSTEM_ADMIN' ||
-    (currentRole === 'EXECUTIVE' && !isRootTarget && (meta?.tier ?? 4) >= 2);
+    (currentRole === 'EXECUTIVE' &&
+      !isRootTarget &&
+      (user.authority_tier ?? meta?.tier ?? 4) >= 2);
   const canAdminResetMfa =
     currentRole === 'SYSTEM_ADMIN' && !isRootTarget;
+
+  const callerDeptRecord =
+    departments.find((d) =>
+      callerDepartmentId
+        ? d.id === callerDepartmentId
+        : areDepartmentsEquivalent(d.code, actorMeta?.department)
+    ) || null;
+  const selectedDeptRecord =
+    departments.find((d) => d.id === selectedDeptId) || matchedInitialDept;
+  const filteredDeptRoles = departmentRoles.filter(
+    (r) =>
+      (!selectedDeptId || r.department_id === selectedDeptId) &&
+      r.default_tier === selectedTier
+  );
 
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
@@ -152,16 +223,25 @@ function UserDetailDrawerContent({
         phone_number: phoneNumber.trim() || null,
         job_title: jobTitle.trim() || null,
         team_id: teamId || null,
+        actor_role: currentRole,
       };
 
-      if (
-        allowRoleChange &&
-        !isRootTarget &&
-        selectedRole !== user.role &&
-        (currentRole === "SYSTEM_ADMIN" || ROLE_METADATA[selectedRole]?.tier >= 2)
-      ) {
-        payload.new_role = selectedRole;
-        payload.role = selectedRole;
+      if (allowRoleChange && !isRootTarget) {
+        const nextDeptCode =
+          selectedDeptRecord?.code || user.department || 'TECHNICAL_OFFICE';
+        const derivedRole =
+          departments.length > 0
+            ? getLegacyRoleForDepartmentAndTier(nextDeptCode, selectedTier)
+            : user.role;
+        payload.authority_tier = selectedTier;
+        payload.department_id = selectedDeptId || null;
+        payload.department_role_id = useCustomRoleTitle
+          ? null
+          : selectedDeptRoleId || null;
+        payload.role_title = jobTitle.trim() || null;
+        payload.module_permissions = modulePermissions;
+        payload.new_role = derivedRole;
+        payload.role = derivedRole;
       }
 
       const res = await fetch('/api/users', {
@@ -799,29 +879,167 @@ function UserDetailDrawerContent({
             </div>
 
             {allowRoleChange && !isRootTarget && (
-              <div>
-                <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
-                  {lang === 'tr'
-                    ? 'Kurumsal Rol & Yetki Kademesi'
-                    : 'Corporate Role & Tier'}
-                </label>
-                <select
-                  value={selectedRole}
-                  onChange={(e) => setSelectedRole(e.target.value as RoleTier)}
-                  className="w-full min-h-[44px] bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs font-bold text-slate-900 dark:text-white"
-                >
-                  {ALL_ROLE_OPTIONS.filter(
-                    (r) => ROLE_METADATA[r].tier > 0
-                  ).map((roleOption) => {
-                    const rm = ROLE_METADATA[roleOption];
-                    return (
-                      <option key={roleOption} value={roleOption}>
-                        Tier {rm.tier} —{' '}
-                        {lang === 'tr' ? rm.titleTr : rm.titleEn}
+              <div className="p-3.5 rounded-2xl bg-slate-50/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-3">
+                {/* Step 1: Access Tier */}
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
+                    {tdPers.step1Tier}
+                  </label>
+                  <select
+                    value={selectedTier}
+                    onChange={(e) => {
+                      const nextT = Number(e.target.value) as AuthorityTier;
+                      setSelectedTier(nextT);
+                      const deptCode =
+                        selectedDeptRecord?.code || user.department;
+                      const matchingRole = departmentRoles.find(
+                        (r) =>
+                          r.department_id === selectedDeptId &&
+                          r.default_tier === nextT
+                      );
+                      setSelectedDeptRoleId(matchingRole?.id || '');
+                      if (matchingRole && !useCustomRoleTitle) {
+                        setJobTitle(
+                          lang === 'tr'
+                            ? matchingRole.name_tr
+                            : matchingRole.name_en
+                        );
+                      }
+                      setModulePermissions(
+                        getDefaultModulePermissions(
+                          nextT,
+                          deptCode,
+                          selectedDeptRecord?.primary_module_key
+                        )
+                      );
+                    }}
+                    className="w-full min-h-[40px] h-10 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 text-xs font-bold text-slate-900 dark:text-white cursor-pointer"
+                  >
+                    {(actorTier <= 1 ? [2, 3, 4] : [3, 4]).map((tVal) => (
+                      <option key={`tier-opt-${tVal}`} value={tVal}>
+                        Tier {tVal}
                       </option>
-                    );
-                  })}
-                </select>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Step 2: Department / Unit */}
+                {departments.length > 0 && (
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
+                      {tdPers.step2Department}
+                    </label>
+                    <select
+                      disabled={actorTier === 2}
+                      value={selectedDeptId}
+                      onChange={(e) => {
+                        const nextDId = e.target.value;
+                        setSelectedDeptId(nextDId);
+                        const deptObj = departments.find(
+                          (d) => d.id === nextDId
+                        );
+                        const matchingRole = departmentRoles.find(
+                          (r) =>
+                            r.department_id === nextDId &&
+                            r.default_tier === selectedTier
+                        );
+                        setSelectedDeptRoleId(matchingRole?.id || '');
+                        if (matchingRole && !useCustomRoleTitle) {
+                          setJobTitle(
+                            lang === 'tr'
+                              ? matchingRole.name_tr
+                              : matchingRole.name_en
+                          );
+                        }
+                        if (deptObj) {
+                          setModulePermissions(
+                            getDefaultModulePermissions(
+                              selectedTier,
+                              deptObj.code,
+                              deptObj.primary_module_key
+                            )
+                          );
+                        }
+                      }}
+                      className="w-full min-h-[40px] h-10 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 text-xs font-bold text-slate-900 dark:text-white disabled:opacity-60 cursor-pointer"
+                    >
+                      {departments.map((dept) => (
+                        <option key={dept.id} value={dept.id}>
+                          {lang === 'tr' ? dept.name_tr : dept.name_en}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {/* Step 3: Department Role / Custom Title */}
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
+                      {tdPers.step3RoleTitle}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setUseCustomRoleTitle((p) => !p)}
+                      className="text-[10px] font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                    >
+                      {tdPers.customRoleToggle}
+                    </button>
+                  </div>
+                  {!useCustomRoleTitle && filteredDeptRoles.length > 0 ? (
+                    <select
+                      value={selectedDeptRoleId}
+                      onChange={(e) => {
+                        const rId = e.target.value;
+                        setSelectedDeptRoleId(rId);
+                        const rObj = filteredDeptRoles.find(
+                          (r) => r.id === rId
+                        );
+                        if (rObj) {
+                          setJobTitle(
+                            lang === 'tr' ? rObj.name_tr : rObj.name_en
+                          );
+                        }
+                      }}
+                      className="w-full min-h-[40px] h-10 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 text-xs font-bold text-slate-900 dark:text-white cursor-pointer"
+                    >
+                      <option value="">—</option>
+                      {filteredDeptRoles.map((dr) => (
+                        <option key={dr.id} value={dr.id}>
+                          {lang === 'tr' ? dr.name_tr : dr.name_en} (Tier{' '}
+                          {dr.default_tier})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={jobTitle}
+                      onChange={(e) => setJobTitle(e.target.value)}
+                      placeholder={tdPers.customRolePlaceholder}
+                      className="w-full min-h-[40px] h-10 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 text-xs font-light text-slate-900 dark:text-white"
+                    />
+                  )}
+                </div>
+
+                {/* Step 4: Granular Module & Sub-Module Permissions */}
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1.5">
+                    {tdPers.step4Permissions}
+                  </label>
+                  <ModulePermissionsMatrix
+                    value={modulePermissions}
+                    onChange={setModulePermissions}
+                    actorTier={actorTier}
+                    actorDepartmentCode={
+                      callerDeptRecord?.code || actorMeta?.department
+                    }
+                    actorPrimaryModuleKey={
+                      callerDeptRecord?.primary_module_key
+                    }
+                    lang={lang}
+                  />
+                </div>
               </div>
             )}
 
@@ -1109,7 +1327,7 @@ function UserDetailDrawerContent({
 export default function UserDetailDrawer(props: UserDetailDrawerProps) {
   if (!props.isOpen || !props.user) return null;
   const targetUser = props.user;
-  const keySig = `${targetUser.id}:${targetUser.updated_at || ''}:${targetUser.operational_status || ''}:${targetUser.account_status}:${targetUser.team_id || ''}:${targetUser.role}`;
+  const keySig = `${targetUser.id}:${targetUser.updated_at || ''}:${targetUser.operational_status || ''}:${targetUser.account_status}:${targetUser.team_id || ''}:${targetUser.role}:${targetUser.authority_tier}:${targetUser.department_id || ''}`;
   return (
     <UserDetailDrawerContent
       key={keySig}

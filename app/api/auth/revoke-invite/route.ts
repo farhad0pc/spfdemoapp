@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
-import { canManageUser } from '@/lib/rbac';
+import { areDepartmentsEquivalent, canManageUser } from '@/lib/rbac';
 import { RoleTier } from '@/types/requisition';
 import { getSessionFromRequest, writeAuthAuditLog } from '@/lib/authSession';
 
@@ -38,7 +38,30 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (!canManageUser(session.role, invite.target_role as RoleTier)) {
+    const invTier = Number(invite.target_tier ?? 4);
+    const allowedToRevoke =
+      session.authorityTier === 0
+        ? true
+        : session.authorityTier === 1
+        ? invTier >= 2
+        : session.authorityTier === 2
+        ? invTier >= 3 &&
+          ((session.departmentId &&
+            invite.department_id &&
+            session.departmentId === invite.department_id) ||
+            areDepartmentsEquivalent(
+              session.department,
+              String(invite.target_department || '')
+            ))
+        : false;
+
+    if (!allowedToRevoke && !canManageUser(session.role, invite.target_role as RoleTier)) {
+      return NextResponse.json(
+        { error: 'Bu daveti iptal etme yetkiniz bulunmuyor.' },
+        { status: 403 }
+      );
+    }
+    if (session.authorityTier >= 3 || (session.authorityTier === 1 && invTier < 2)) {
       return NextResponse.json(
         { error: 'Bu daveti iptal etme yetkiniz bulunmuyor.' },
         { status: 403 }

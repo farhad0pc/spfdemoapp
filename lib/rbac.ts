@@ -3,11 +3,15 @@ import {
   DepartmentCode,
   AuthorityTier,
   CorporateUserProfile,
+  PermissionLevel,
+  PermissionModuleKey,
+  ModulePermissionsMap,
 } from '@/types/requisition';
 import {
   ActiveModuleKey,
   ModuleId,
   PortalView,
+  PERMISSION_MODULE_TREE,
   getAllowedTiersForView,
   getModuleById,
 } from '@/lib/moduleRegistry';
@@ -146,34 +150,47 @@ export function canViewProtectedRoot(actorRole: RoleTier): boolean {
 
 /**
  * Option 1: Account Suspension (ACTIVE <-> SUSPENDED) is strictly reserved for
- * Tier 0 (SYSTEM_ADMIN) and Tier 1 (EXECUTIVE), and is permanently forbidden on the protected root account.
+ * Tier 0 (SYSTEM_ADMIN) and Tier 1 (EXECUTIVE) for Tiers 2-4 targets, and is permanently
+ * forbidden on the protected root account or peer Tier 1 executives.
  */
 export function canSuspendAccount(
   actorRole: RoleTier,
-  targetUser: Pick<CorporateUserProfile, 'role' | 'email' | 'is_protected_root'>
+  targetUser: Pick<
+    CorporateUserProfile,
+    'role' | 'authority_tier' | 'email' | 'is_protected_root'
+  >
 ): boolean {
   if (isProtectedRootUser(targetUser)) return false;
   if (actorRole === 'SYSTEM_ADMIN') return true;
   if (actorRole === 'EXECUTIVE') {
-    const targetMeta = ROLE_METADATA[targetUser.role];
-    return Boolean(targetMeta && targetMeta.tier >= 1);
+    const targetTier =
+      targetUser.authority_tier ?? ROLE_METADATA[targetUser.role]?.tier ?? 4;
+    return targetTier >= 2;
   }
   return false;
 }
 
 /**
  * Option 1: Operational Status (ACTIVE <-> ON_LEAVE) can be managed by:
- * - Tier 0 (SYSTEM_ADMIN) and Tier 1 (EXECUTIVE) for any non-root user
- * - Tier 2 Team Leaders / Division Managers for Tier 3 & 4 members within their own team (or own department)
+ * - Tier 0 (SYSTEM_ADMIN) for any non-root user
+ * - Tier 1 (EXECUTIVE) for Tiers 2–4
+ * - Tier 2 Team Leaders / Division Managers for Tier 3 & 4 members within their own department
  * Permanently locked to ACTIVE for the protected root account.
  */
 export function canChangeOperationalStatus(
   actorRole: RoleTier,
   targetUser: Pick<
     CorporateUserProfile,
-    'role' | 'department' | 'team_id' | 'email' | 'is_protected_root'
+    | 'role'
+    | 'authority_tier'
+    | 'department'
+    | 'department_id'
+    | 'team_id'
+    | 'email'
+    | 'is_protected_root'
   >,
-  actorTeamId?: string | null
+  actorTeamId?: string | null,
+  actorDepartmentId?: string | null
 ): boolean {
   if (isProtectedRootUser(targetUser)) return false;
   if (actorRole === 'SYSTEM_ADMIN') return true;
@@ -181,29 +198,46 @@ export function canChangeOperationalStatus(
   const actorMeta = ROLE_METADATA[actorRole];
   const targetMeta = ROLE_METADATA[targetUser.role];
   if (!actorMeta || !targetMeta) return false;
+  const targetTier = targetUser.authority_tier ?? targetMeta.tier;
 
   if (actorMeta.tier === 1) {
-    return targetMeta.tier >= 2;
+    return targetTier >= 2;
   }
 
   if (actorMeta.tier === 2) {
-    if (targetMeta.tier !== 3 && targetMeta.tier !== 4) return false;
+    if (targetTier !== 3 && targetTier !== 4) return false;
+    if (actorDepartmentId && targetUser.department_id) {
+      return actorDepartmentId === targetUser.department_id;
+    }
     if (actorTeamId && targetUser.team_id) {
       return actorTeamId === targetUser.team_id;
     }
-    return actorMeta.department === (targetUser.department || targetMeta.department);
+    return areDepartmentsEquivalent(
+      actorMeta.department,
+      targetUser.department || targetMeta.department
+    );
   }
 
   return false;
 }
 
 /**
- * Checks whether the actor can change a target user's RoleTier.
+ * Checks whether the actor can change a target user's RoleTier / Department Role.
  * Protected root account's role is permanently locked at SYSTEM_ADMIN (Tier 0).
+ * Tier 1 Executives cannot modify Tier 0 or peer Tier 1 users.
  */
 export function canChangeUserRole(
   actorRole: RoleTier,
-  targetUser: Pick<CorporateUserProfile, 'role' | 'email' | 'is_protected_root'>
+  targetUser: Pick<
+    CorporateUserProfile,
+    | 'role'
+    | 'authority_tier'
+    | 'department'
+    | 'department_id'
+    | 'email'
+    | 'is_protected_root'
+  >,
+  actorDepartmentId?: string | null
 ): boolean {
   if (isProtectedRootUser(targetUser)) return false;
   if (actorRole === 'SYSTEM_ADMIN') return true;
@@ -212,15 +246,20 @@ export function canChangeUserRole(
   const actorMeta = ROLE_METADATA[actorRole];
   const targetMeta = ROLE_METADATA[targetUser.role];
   if (!actorMeta || !targetMeta) return false;
+  const targetTier = targetUser.authority_tier ?? targetMeta.tier;
 
   if (actorMeta.tier === 1) {
-    return targetMeta.tier >= 1;
+    return targetTier >= 2;
   }
 
   if (actorMeta.tier === 2) {
-    return (
-      actorMeta.department === targetMeta.department &&
-      (targetMeta.tier === 3 || targetMeta.tier === 4)
+    if (targetTier !== 3 && targetTier !== 4) return false;
+    if (actorDepartmentId && targetUser.department_id) {
+      return actorDepartmentId === targetUser.department_id;
+    }
+    return areDepartmentsEquivalent(
+      actorMeta.department,
+      targetUser.department || targetMeta.department
     );
   }
 
@@ -228,17 +267,24 @@ export function canChangeUserRole(
 }
 
 /**
- * Checks whether the actor can edit a user's profile details (job_title, phone_number, team_id, etc.)
+ * Checks whether the actor can edit a user's profile details & permissions
  * in the UserDetailDrawer.
- * Note: Editing the protected root user's metadata is restricted to SYSTEM_ADMIN with Developer Vault elevation.
+ * Tier 1 cannot edit Tier 0 or Tier 1 peers; Tier 2 is strictly scoped to own department Tiers 3–4.
  */
 export function canEditUserDetails(
   actorRole: RoleTier,
   targetUser: Pick<
     CorporateUserProfile,
-    'role' | 'department' | 'team_id' | 'email' | 'is_protected_root'
+    | 'role'
+    | 'authority_tier'
+    | 'department'
+    | 'department_id'
+    | 'team_id'
+    | 'email'
+    | 'is_protected_root'
   >,
-  actorTeamId?: string | null
+  actorTeamId?: string | null,
+  actorDepartmentId?: string | null
 ): boolean {
   if (isProtectedRootUser(targetUser)) {
     return actorRole === 'SYSTEM_ADMIN';
@@ -248,17 +294,24 @@ export function canEditUserDetails(
   const actorMeta = ROLE_METADATA[actorRole];
   const targetMeta = ROLE_METADATA[targetUser.role];
   if (!actorMeta || !targetMeta) return false;
+  const targetTier = targetUser.authority_tier ?? targetMeta.tier;
 
   if (actorMeta.tier === 1) {
-    return targetMeta.tier >= 1;
+    return targetTier >= 2;
   }
 
   if (actorMeta.tier === 2) {
-    if (targetMeta.tier !== 3 && targetMeta.tier !== 4) return false;
+    if (targetTier !== 3 && targetTier !== 4) return false;
+    if (actorDepartmentId && targetUser.department_id) {
+      return actorDepartmentId === targetUser.department_id;
+    }
     if (actorTeamId && targetUser.team_id) {
       return actorTeamId === targetUser.team_id;
     }
-    return actorMeta.department === (targetUser.department || targetMeta.department);
+    return areDepartmentsEquivalent(
+      actorMeta.department,
+      targetUser.department || targetMeta.department
+    );
   }
 
   return false;
@@ -267,6 +320,8 @@ export function canEditUserDetails(
 /**
  * Checks if the caller role is authorized to invite/delegate the target role.
  * Strictly forbids inviting or creating additional Tier 0 (SYSTEM_ADMIN) accounts.
+ * Tiers 0 & 1 can invite Tiers 1–4 across all departments; Tier 2 can invite Tiers 3–4 within own department.
+ * Tiers 3–4 are completely blocked from inviting.
  */
 export function canInviteRole(actorRole: RoleTier, targetRole: RoleTier): boolean {
   if (targetRole === 'SYSTEM_ADMIN') {
@@ -281,27 +336,26 @@ export function canInviteRole(actorRole: RoleTier, targetRole: RoleTier): boolea
   const target = ROLE_METADATA[targetRole];
   if (!actor || !target) return false;
 
-  // Executive Tier 1 can invite across all departments for Tiers 2-4 only
+  // Executive Tier 1 can invite across all departments for Tiers 1-4 (including new Tier 1)
   if (actor.tier === 1) {
-    return target.tier >= 2;
+    return target.tier >= 1;
   }
 
   // Division Managers Tier 2 can invite only within their own department at Tiers 3 & 4
   if (actor.tier === 2) {
-    return actor.department === target.department && (target.tier === 3 || target.tier === 4);
+    return (
+      areDepartmentsEquivalent(actor.department, target.department) &&
+      (target.tier === 3 || target.tier === 4)
+    );
   }
 
-  // Purchasing Agent Tier 3 has special delegation rights for Purchasing Tiers 3 & 4
-  if (actorRole === 'PURCHASING_AGENT') {
-    return target.department === 'PURCHASING' && (target.tier === 3 || target.tier === 4);
-  }
-
-  // All other roles cannot invite
+  // Tiers 3-4 cannot invite
   return false;
 }
 
 /**
- * Checks if the caller role can modify or manage a target user (legacy helper preserved for compatibility).
+ * Checks if the caller role can modify or manage a target user.
+ * Tier 1 manages Tiers 2–4; Tier 2 manages Tiers 3–4 within own department; Tiers 3–4 are blocked.
  */
 export function canManageUser(actorRole: RoleTier, targetUserRole: RoleTier): boolean {
   if (actorRole === 'SYSTEM_ADMIN') return true;
@@ -312,15 +366,14 @@ export function canManageUser(actorRole: RoleTier, targetUserRole: RoleTier): bo
   if (!actor || !target) return false;
 
   if (actor.tier === 1) {
-    return target.tier >= 1;
+    return target.tier >= 2;
   }
 
   if (actor.tier === 2) {
-    return actor.department === target.department && target.tier > actor.tier;
-  }
-
-  if (actorRole === 'PURCHASING_AGENT') {
-    return target.department === 'PURCHASING' && (target.tier === 3 || target.tier === 4);
+    return (
+      areDepartmentsEquivalent(actor.department, target.department) &&
+      (target.tier === 3 || target.tier === 4)
+    );
   }
 
   return false;
@@ -442,4 +495,264 @@ export function canEditDepotStock(role: RoleTier): boolean {
   const meta = ROLE_METADATA[role];
   if (!meta) return false;
   return meta.department === 'DEPOT' && meta.tier <= 3;
+}
+
+// =============================================================================
+// MILESTONE v3.2.0: DECOUPLED 4-DIMENSION RBAC & GRANULAR SUB-MODULE ENGINE
+// =============================================================================
+
+export function normalizeDepartmentCode(raw?: string | null): DepartmentCode {
+  const upper = (raw || '').trim().toUpperCase();
+  if (upper === 'TECH_OFFICE' || upper === 'TECHNICAL_OFFICE') {
+    return 'TECHNICAL_OFFICE';
+  }
+  if (upper === 'DEPOT' || upper === 'DEPOT_STORAGE') {
+    return 'DEPOT';
+  }
+  if (upper === 'PURCHASING') return 'PURCHASING';
+  if (upper === 'AFTERSALES') return 'AFTERSALES';
+  if (upper === 'EXECUTIVE') return 'EXECUTIVE';
+  if (upper === 'SYSTEM') return 'SYSTEM';
+  return 'TECHNICAL_OFFICE';
+}
+
+/**
+ * Maps any department code to a legacy corporate_users.department string safe for
+ * backward-compatible CHECK / ENUM columns while preserving exact department_id UUID.
+ */
+export function toLegacyDepartmentColumn(raw?: string | null): DepartmentCode {
+  const upper = (raw || '').trim().toUpperCase();
+  if (upper === 'TECHNICAL_OFFICE' || upper === 'TECH_OFFICE') {
+    return 'TECH_OFFICE';
+  }
+  if (upper === 'DEPOT' || upper === 'DEPOT_STORAGE') {
+    return 'DEPOT';
+  }
+  if (upper === 'PURCHASING') return 'PURCHASING';
+  if (upper === 'EXECUTIVE') return 'EXECUTIVE';
+  if (upper === 'SYSTEM') return 'SYSTEM';
+  if (upper === 'AFTERSALES') return 'AFTERSALES';
+  return 'TECH_OFFICE';
+}
+
+export function areDepartmentsEquivalent(
+  a?: string | null,
+  b?: string | null
+): boolean {
+  if (!a || !b) return false;
+  return normalizeDepartmentCode(a) === normalizeDepartmentCode(b);
+}
+
+export function getPrimaryModuleForDepartment(
+  deptCode?: string | null,
+  explicitPrimaryModuleKey?: string | null
+): PermissionModuleKey | null {
+  if (
+    explicitPrimaryModuleKey === 'purchasing' ||
+    explicitPrimaryModuleKey === 'depot' ||
+    explicitPrimaryModuleKey === 'portfolio' ||
+    explicitPrimaryModuleKey === 'aftersales'
+  ) {
+    return explicitPrimaryModuleKey;
+  }
+  const norm = normalizeDepartmentCode(deptCode);
+  if (norm === 'PURCHASING') return 'purchasing';
+  if (norm === 'DEPOT') return 'depot';
+  if (norm === 'AFTERSALES') return 'aftersales';
+  return null;
+}
+
+export function getLegacyRoleForDepartmentAndTier(
+  deptCode: string,
+  tier: AuthorityTier
+): RoleTier {
+  if (tier <= 0) return 'SYSTEM_ADMIN';
+  const norm = normalizeDepartmentCode(deptCode);
+  if (tier === 1 || norm === 'EXECUTIVE') return 'EXECUTIVE';
+  if (norm === 'PURCHASING') {
+    if (tier === 2) return 'PURCHASING_MANAGER';
+    if (tier === 3) return 'PURCHASING_AGENT';
+    return 'PURCHASING_JUNIOR';
+  }
+  if (norm === 'DEPOT') {
+    if (tier === 2) return 'DEPOT_MANAGER';
+    if (tier === 3) return 'DEPOT_SENIOR_STAFF';
+    return 'DEPOT_JUNIOR_STAFF';
+  }
+  if (tier === 2) return 'TECH_OFFICE_MANAGER';
+  if (tier === 3) return 'TECH_OFFICE_USER';
+  return 'TECH_OFFICE_JUNIOR';
+}
+
+function buildModuleEntry(
+  moduleId: PermissionModuleKey,
+  level: PermissionLevel
+): { access: PermissionLevel; subModules: Record<string, PermissionLevel> } {
+  const node = PERMISSION_MODULE_TREE.find((m) => m.id === moduleId);
+  const subModules: Record<string, PermissionLevel> = {};
+  (node?.subModules || []).forEach((s) => {
+    subModules[s.id] = level;
+  });
+  return { access: level, subModules };
+}
+
+/**
+ * Computes safe default granular module & sub-module permissions for a (tier, department) pair.
+ * - Tiers 0–1: EDIT across all operational modules.
+ * - Tier 2: EDIT on own department's primary module (or purchasing + portfolio for Technical Office), READ_ONLY on shared portfolio.
+ * - Tiers 3–4: Strictly defaults to READ_ONLY on own department + shared portfolio, NONE on unrelated modules.
+ */
+export function getDefaultModulePermissions(
+  tier: AuthorityTier,
+  deptCode: string,
+  explicitPrimaryModuleKey?: string | null
+): ModulePermissionsMap {
+  if (tier <= 1) {
+    return {
+      purchasing: buildModuleEntry('purchasing', 'EDIT'),
+      depot: buildModuleEntry('depot', 'EDIT'),
+      portfolio: buildModuleEntry('portfolio', 'EDIT'),
+      aftersales: buildModuleEntry('aftersales', 'EDIT'),
+    };
+  }
+
+  const normDept = normalizeDepartmentCode(deptCode);
+  const primaryMod = getPrimaryModuleForDepartment(
+    normDept,
+    explicitPrimaryModuleKey
+  );
+
+  const result: ModulePermissionsMap = {
+    purchasing: buildModuleEntry('purchasing', 'NONE'),
+    depot: buildModuleEntry('depot', 'NONE'),
+    portfolio: buildModuleEntry('portfolio', 'READ_ONLY'),
+    aftersales: buildModuleEntry('aftersales', 'NONE'),
+  };
+
+  if (tier === 2) {
+    if (primaryMod) {
+      result[primaryMod] = buildModuleEntry(primaryMod, 'EDIT');
+    } else if (normDept === 'TECHNICAL_OFFICE') {
+      result.purchasing = buildModuleEntry('purchasing', 'EDIT');
+      result.portfolio = buildModuleEntry('portfolio', 'EDIT');
+    }
+    return result;
+  }
+
+  // Tiers 3–4 default strictly to READ_ONLY on own department & shared portfolio
+  if (primaryMod) {
+    result[primaryMod] = buildModuleEntry(primaryMod, 'READ_ONLY');
+  } else if (normDept === 'TECHNICAL_OFFICE') {
+    result.purchasing = buildModuleEntry('purchasing', 'READ_ONLY');
+  }
+
+  return result;
+}
+
+/**
+ * Resolves effective PermissionLevel ('NONE' | 'READ_ONLY' | 'EDIT') for a user,
+ * prioritizing explicit JSONB `module_permissions` with automatic legacy `role` fallback.
+ */
+export function resolveEffectiveModuleAccess(
+  user:
+    | {
+        role: RoleTier;
+        authority_tier?: AuthorityTier | number | null;
+        department?: string | null;
+        module_permissions?: ModulePermissionsMap | null;
+      }
+    | RoleTier,
+  moduleKey: PermissionModuleKey,
+  subModuleKey?: string
+): PermissionLevel {
+  const role: RoleTier = typeof user === 'string' ? user : user.role;
+  const meta = ROLE_METADATA[role];
+  const tier =
+    typeof user === 'string'
+      ? meta?.tier ?? 4
+      : ((user.authority_tier ?? meta?.tier ?? 4) as AuthorityTier);
+
+  if (tier <= 1 || role === 'SYSTEM_ADMIN' || role === 'EXECUTIVE') {
+    return 'EDIT';
+  }
+
+  if (typeof user !== 'string' && user.module_permissions) {
+    const entry = user.module_permissions[moduleKey];
+    if (entry) {
+      if (subModuleKey && entry.subModules && entry.subModules[subModuleKey]) {
+        return entry.subModules[subModuleKey];
+      }
+      if (entry.access) {
+        return entry.access;
+      }
+    }
+  }
+
+  // Legacy role fallback
+  const dept =
+    typeof user === 'string'
+      ? meta?.department || 'TECH_OFFICE'
+      : user.department || meta?.department || 'TECH_OFFICE';
+  const fallbackMap = getDefaultModulePermissions(tier, dept);
+
+  // Preserve historical Tier 3 edit rights when no explicit module_permissions exist
+  if (tier === 3) {
+    if (role === 'PURCHASING_AGENT' && moduleKey === 'purchasing') return 'EDIT';
+    if (role === 'DEPOT_SENIOR_STAFF' && moduleKey === 'depot') {
+      return subModuleKey === 'monitoring_reports' ? 'READ_ONLY' : 'EDIT';
+    }
+    if (role === 'TECH_OFFICE_USER' && moduleKey === 'purchasing') return 'EDIT';
+  }
+
+  const entry = fallbackMap[moduleKey];
+  if (subModuleKey && entry?.subModules?.[subModuleKey]) {
+    return entry.subModules[subModuleKey];
+  }
+  return entry?.access || 'NONE';
+}
+
+/**
+ * Validates that a Tier 2 manager only grants 'EDIT' privileges within their own
+ * department's primary module (or purchasing/portfolio for Technical Office).
+ */
+export function validateTier2PermissionGrant(
+  actorDeptCode: string,
+  actorPrimaryModuleKey: string | null | undefined,
+  requestedPermissions: ModulePermissionsMap | null | undefined
+): { valid: boolean; forbiddenModules: PermissionModuleKey[] } {
+  if (!requestedPermissions) {
+    return { valid: true, forbiddenModules: [] };
+  }
+  const normDept = normalizeDepartmentCode(actorDeptCode);
+  const allowedEditModules = new Set<PermissionModuleKey>();
+  const primary = getPrimaryModuleForDepartment(normDept, actorPrimaryModuleKey);
+
+  if (primary) {
+    allowedEditModules.add(primary);
+  } else if (normDept === 'TECHNICAL_OFFICE') {
+    allowedEditModules.add('purchasing');
+    allowedEditModules.add('portfolio');
+  }
+
+  const forbidden: PermissionModuleKey[] = [];
+  const keys: PermissionModuleKey[] = [
+    'purchasing',
+    'depot',
+    'portfolio',
+    'aftersales',
+  ];
+
+  for (const modKey of keys) {
+    const entry = requestedPermissions[modKey];
+    if (!entry) continue;
+    const hasEditOnModule = entry.access === 'EDIT';
+    const hasEditOnSub = Object.values(entry.subModules || {}).some(
+      (lvl) => lvl === 'EDIT'
+    );
+    if ((hasEditOnModule || hasEditOnSub) && !allowedEditModules.has(modKey)) {
+      forbidden.push(modKey);
+    }
+  }
+
+  return { valid: forbidden.length === 0, forbiddenModules: forbidden };
 }

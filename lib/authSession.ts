@@ -9,6 +9,7 @@ import { PROTECTED_ROOT_EMAIL, ROLE_METADATA } from '@/lib/rbac';
 import {
   AuthorityTier,
   DepartmentCode,
+  ModulePermissionsMap,
   RoleTier,
   UserAccountStatus,
 } from '@/types/requisition';
@@ -33,6 +34,10 @@ export interface VerifiedAuthSession {
   email: string;
   role: RoleTier;
   department: DepartmentCode;
+  departmentId: string | null;
+  departmentRoleId: string | null;
+  roleTitle: string | null;
+  modulePermissions: ModulePermissionsMap | null;
   authorityTier: AuthorityTier;
   fullName: string;
   avatarUrl: string | null;
@@ -60,7 +65,12 @@ export type AuthAuditEventType =
   | 'PASSWORD_RESET_REQUESTED'
   | 'PASSWORD_RESET_COMPLETED'
   | 'PASSWORD_CHANGED'
-  | 'EXTERNAL_PORTAL_UPDATED';
+  | 'EXTERNAL_PORTAL_UPDATED'
+  | 'DEPARTMENT_CREATED'
+  | 'DEPARTMENT_UPDATED'
+  | 'DEPARTMENT_ROLE_UPDATED'
+  | 'USER_PERMISSIONS_UPDATED'
+  | 'USER_ROLE_CHANGED';
 
 export type AuthAuditMethod =
   | 'PASSWORD'
@@ -314,6 +324,10 @@ interface RawCorporateUserRow {
   full_name: string;
   role: RoleTier;
   department: DepartmentCode;
+  department_id?: string | null;
+  department_role_id?: string | null;
+  role_title?: string | null;
+  module_permissions?: ModulePermissionsMap | null;
   authority_tier?: number | null;
   account_status?: string | null;
   avatar_url?: string | null;
@@ -337,9 +351,7 @@ export async function resolveActiveCorporateProfile(
 
   const { data: byAuthId } = await supabaseAdmin
     .from('corporate_users')
-    .select(
-      'id, auth_user_id, email, full_name, role, department, authority_tier, account_status, avatar_url, team_id, is_protected_root'
-    )
+    .select('*')
     .eq('auth_user_id', authUser.id)
     .maybeSingle();
 
@@ -349,9 +361,7 @@ export async function resolveActiveCorporateProfile(
     const cleanEmail = authUser.email.trim().toLowerCase();
     const { data: byEmail } = await supabaseAdmin
       .from('corporate_users')
-      .select(
-        'id, auth_user_id, email, full_name, role, department, authority_tier, account_status, avatar_url, team_id, is_protected_root'
-      )
+      .select('*')
       .eq('email', cleanEmail)
       .maybeSingle();
 
@@ -398,6 +408,10 @@ export async function resolveActiveCorporateProfile(
       email: cleanEmail,
       role,
       department: row.department || meta.department,
+      departmentId: row.department_id || null,
+      departmentRoleId: row.department_role_id || null,
+      roleTitle: row.role_title || null,
+      modulePermissions: row.module_permissions || null,
       authorityTier,
       fullName: row.full_name || cleanEmail,
       avatarUrl: row.avatar_url || null,

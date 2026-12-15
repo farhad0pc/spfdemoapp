@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
-import { canInviteRole } from '@/lib/rbac';
+import { areDepartmentsEquivalent, canInviteRole } from '@/lib/rbac';
 import { DepartmentCode, RoleTier } from '@/types/requisition';
 import { sendUserInvitationEmail } from '@/lib/emailService';
 import {
@@ -52,7 +52,20 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (!canInviteRole(session.role, invite.target_role as RoleTier)) {
+    const invTier = Number(invite.target_tier ?? 4);
+    const sameDeptForTier2 =
+      session.authorityTier === 2
+        ? invTier >= 3 &&
+          ((session.departmentId &&
+            invite.department_id &&
+            session.departmentId === invite.department_id) ||
+            areDepartmentsEquivalent(
+              session.department,
+              String(invite.target_department || '')
+            ))
+        : canInviteRole(session.role, invite.target_role as RoleTier);
+
+    if (session.authorityTier >= 3 || !sameDeptForTier2) {
       return NextResponse.json(
         { error: 'Bu daveti yenileme yetkiniz bulunmuyor.' },
         { status: 403 }
@@ -150,6 +163,11 @@ export async function POST(request: NextRequest) {
             role: invite.target_role,
             department: invite.target_department,
             authority_tier: invite.target_tier,
+            department_id: invite.department_id || null,
+            department_role_id: invite.department_role_id || null,
+            role_title: invite.role_title || null,
+            job_title: invite.role_title || null,
+            module_permissions: invite.module_permissions || null,
             auth_user_id: authUserId,
             account_status: 'PENDING_INVITE',
             updated_at: nowIso,
@@ -169,6 +187,11 @@ export async function POST(request: NextRequest) {
               role: invite.target_role,
               department: invite.target_department,
               authority_tier: invite.target_tier,
+              department_id: invite.department_id || null,
+              department_role_id: invite.department_role_id || null,
+              role_title: invite.role_title || null,
+              job_title: invite.role_title || null,
+              module_permissions: invite.module_permissions || null,
               auth_user_id: authUserId,
               account_status: 'INVITED',
               updated_at: nowIso,
@@ -186,6 +209,8 @@ export async function POST(request: NextRequest) {
       recipientName: invite.full_name,
       targetRole: invite.target_role as RoleTier,
       targetDepartment: invite.target_department as DepartmentCode,
+      roleTitle: invite.role_title || null,
+      targetTier: invTier,
       inviterName: session.fullName || session.email,
       inviterRole: session.role,
       inviteUrl: emailInviteUrl,

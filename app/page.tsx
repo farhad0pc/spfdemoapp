@@ -47,6 +47,7 @@ import DepotMonitoringWorkspace, {
 import PortfolioWorkspace from '@/components/PortfolioWorkspace';
 import ExternalLinkConfirmModal from '@/components/ExternalLinkConfirmModal';
 import ExternalPortalConfigCard from '@/components/ExternalPortalConfigCard';
+import DevDepartmentManagerCard from '@/components/DevDepartmentManagerCard';
 import UserManagementWorkspace from '@/components/UserManagementWorkspace';
 import {
   DEFAULT_EXTERNAL_PORTAL_CONFIG,
@@ -1149,6 +1150,12 @@ export default function PurchasingPortalPage() {
                 config={externalPortalConfig}
                 lang={lang}
                 onConfigUpdated={setExternalPortalConfig}
+                onShowToast={handleShowToast}
+              />
+
+              {/* Tier 0 Developer Department & Role Architecture Card */}
+              <DevDepartmentManagerCard
+                lang={lang}
                 onShowToast={handleShowToast}
               />
 

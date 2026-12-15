@@ -1,4 +1,4 @@
-import { AuthorityTier } from '@/types/requisition';
+import { AuthorityTier, PermissionModuleKey } from '@/types/requisition';
 
 export type ActiveModuleKey = 'purchasing' | 'depot' | 'users' | 'portfolio' | 'dossiers';
 export type RoadmapModuleKey = 'aftersales';
@@ -291,3 +291,122 @@ export function formatTierRangeLabel(tiers: AuthorityTier[]): string {
   if (sorted.length === 1) return `Tier ${sorted[0]}`;
   return `Tier ${sorted[0]}–${sorted[sorted.length - 1]}`;
 }
+
+export interface PermissionSubModuleNode {
+  id: SubSectionKey;
+  titleTr: string;
+  titleEn: string;
+  status: ModuleStatus;
+}
+
+export interface PermissionModuleNode {
+  id: PermissionModuleKey;
+  titleTr: string;
+  titleEn: string;
+  status: ModuleStatus;
+  subModules: PermissionSubModuleNode[];
+}
+
+/**
+ * Granular Operational Module & Sub-Module Tree for v3.2.0 4-Dimension RBAC.
+ */
+export const PERMISSION_MODULE_TREE: PermissionModuleNode[] = [
+  {
+    id: 'purchasing',
+    titleTr: 'Satın Alma ve Siparişler',
+    titleEn: 'Purchasing & Orders',
+    status: 'ACTIVE',
+    subModules: [
+      {
+        id: 'intake_calculator',
+        titleTr: 'Hesaplama Motoru',
+        titleEn: 'Intake Engine Calculator',
+        status: 'ACTIVE',
+      },
+      {
+        id: 'requisition_workspace',
+        titleTr: 'Talep Çalışma Alanı',
+        titleEn: 'Requisition Workspace',
+        status: 'ACTIVE',
+      },
+      {
+        id: 'accounting',
+        titleTr: 'Muhasebe & Faturalama',
+        titleEn: 'Accounting & Billing',
+        status: 'COMING_SOON',
+      },
+    ],
+  },
+  {
+    id: 'depot',
+    titleTr: 'Depo ve Stok Yönetimi',
+    titleEn: 'Depot & Inventory Management',
+    status: 'ACTIVE',
+    subModules: [
+      {
+        id: 'inventory_stock',
+        titleTr: 'Envanter ve Stok Kontrolü',
+        titleEn: 'Inventory & Stock Control',
+        status: 'ACTIVE',
+      },
+      {
+        id: 'monitoring_reports',
+        titleTr: 'İzleme ve Hareket Raporları',
+        titleEn: 'Monitoring & Movement Reports',
+        status: 'ACTIVE',
+      },
+    ],
+  },
+  {
+    id: 'portfolio',
+    titleTr: 'Caesar Proje Portföyü',
+    titleEn: 'Caesar Project Portfolio',
+    status: 'ACTIVE',
+    subModules: [
+      {
+        id: 'portfolio_explorer',
+        titleTr: 'Portföy Gezgini',
+        titleEn: 'Portfolio Explorer',
+        status: 'ACTIVE',
+      },
+      {
+        id: 'construction_map',
+        titleTr: 'İnşaat İlerleme Haritası',
+        titleEn: 'Construction Progress Map',
+        status: 'COMING_SOON',
+      },
+      {
+        id: 'project_maps',
+        titleTr: 'Proje Vaziyet Planları',
+        titleEn: 'Project Site Maps',
+        status: 'COMING_SOON',
+      },
+    ],
+  },
+  {
+    id: 'aftersales',
+    titleTr: 'Satış Sonrası Hizmetler',
+    titleEn: 'Aftersales & Handover',
+    status: 'COMING_SOON',
+    subModules: [
+      {
+        id: 'customer_portal',
+        titleTr: 'Müşteri Teslim Portalı',
+        titleEn: 'Customer Portal',
+        status: 'COMING_SOON',
+      },
+      {
+        id: 'catalog_management',
+        titleTr: 'Katalog Yönetimi',
+        titleEn: 'Catalog Management',
+        status: 'COMING_SOON',
+      },
+      {
+        id: 'customer_relations',
+        titleTr: 'Müşteri İlişkileri',
+        titleEn: 'Customer Relations',
+        status: 'COMING_SOON',
+      },
+    ],
+  },
+];

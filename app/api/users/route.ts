@@ -2,23 +2,33 @@ import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import {
   ROLE_METADATA,
+  areDepartmentsEquivalent,
   canChangeOperationalStatus,
   canChangeUserRole,
   canEditUserDetails,
   canSuspendAccount,
   canViewProtectedRoot,
+  getDefaultModulePermissions,
+  getLegacyRoleForDepartmentAndTier,
   isProtectedRootUser,
+  toLegacyDepartmentColumn,
+  validateTier2PermissionGrant,
 } from '@/lib/rbac';
 import {
   getSessionFromRequest,
   writeAuthAuditLog,
 } from '@/lib/authSession';
 import {
+  AuthorityTier,
   RoleTier,
   DepartmentCode,
   OperationalStatus,
   TeamRecord,
   CorporateUserProfile,
+  DepartmentCatalogRecord,
+  DepartmentRoleRecord,
+  ModulePermissionsMap,
+  UserInvitation,
 } from '@/types/requisition';
 
 const VALID_OPERATIONAL_STATUSES = new Set<OperationalStatus>([
@@ -136,32 +146,47 @@ export async function GET(request: NextRequest) {
         ? requestedPreviewRole || 'SYSTEM_ADMIN'
         : session.role;
     const effectiveMeta = ROLE_METADATA[effectiveRole];
+    const effectiveTier =
+      session.role === 'SYSTEM_ADMIN' && requestedPreviewRole
+        ? effectiveMeta?.tier ?? 4
+        : session.authorityTier ?? effectiveMeta?.tier ?? 4;
 
-    let usersQuery = supabaseAdmin
-      .from('corporate_users')
-      .select('*')
-      .order('authority_tier', { ascending: true })
-      .order('created_at', { ascending: false });
-
-    let invitesQuery = supabaseAdmin
-      .from('user_invitations')
-      .select('*')
-      .order('created_at', { ascending: false });
-
-    // Scope queries by department for Division Managers & Purchasing Agent
-    if (
-      effectiveMeta &&
-      effectiveMeta.tier >= 2 &&
-      effectiveRole !== 'SYSTEM_ADMIN' &&
-      effectiveRole !== 'EXECUTIVE'
-    ) {
-      const dept: DepartmentCode = effectiveMeta.department;
-      usersQuery = usersQuery.eq('department', dept);
-      invitesQuery = invitesQuery.eq('target_department', dept);
+    // Strictly block Tiers 3–4 from User Management API
+    if (effectiveTier >= 3) {
+      return apiError(
+        'Forbidden (403): User Management & RBAC is restricted to Tiers 0–2.',
+        'Yetkisiz işlem (403): Kullanıcı Yönetimi ve RBAC ekranına yalnızca Kademe 0–2 erişebilir.',
+        403
+      );
     }
 
-    const [{ data: users, error: usersErr }, { data: invites, error: invitesErr }] =
-      await Promise.all([usersQuery, invitesQuery]);
+    const [
+      { data: users, error: usersErr },
+      { data: invites, error: invitesErr },
+      deptsRes,
+      deptRolesRes,
+    ] = await Promise.all([
+      supabaseAdmin
+        .from('corporate_users')
+        .select('*')
+        .order('authority_tier', { ascending: true })
+        .order('created_at', { ascending: false }),
+      supabaseAdmin
+        .from('user_invitations')
+        .select('*')
+        .order('created_at', { ascending: false }),
+      supabaseAdmin
+        .from('departments')
+        .select('*')
+        .eq('is_active', true)
+        .order('sort_order', { ascending: true }),
+      supabaseAdmin
+        .from('department_roles')
+        .select('*')
+        .eq('is_active', true)
+        .order('default_tier', { ascending: true })
+        .order('sort_order', { ascending: true }),
+    ]);
 
     if (usersErr || invitesErr) {
       const errMsg = usersErr?.message || invitesErr?.message || 'Unknown error';
@@ -171,6 +196,31 @@ export async function GET(request: NextRequest) {
         500
       );
     }
+
+    const rawDepartments = (deptsRes.data || []) as DepartmentCatalogRecord[];
+    const departmentRoles = (
+      deptRolesRes.error ? [] : deptRolesRes.data || []
+    ) as DepartmentRoleRecord[];
+
+    const allUsersRaw = (users || []) as CorporateUserProfile[];
+    const callerRecord = session.email
+      ? allUsersRaw.find(
+          (u) => u.email?.toLowerCase() === session.email.toLowerCase()
+        )
+      : undefined;
+
+    const callerDepartmentCode: string =
+      session.role === 'SYSTEM_ADMIN' && requestedPreviewRole
+        ? effectiveMeta?.department || 'TECH_OFFICE'
+        : callerRecord?.department || session.department || effectiveMeta?.department || 'TECH_OFFICE';
+
+    const callerDeptRecord = rawDepartments.find((d) =>
+      session.role !== 'SYSTEM_ADMIN' && callerRecord?.department_id
+        ? d.id === callerRecord.department_id
+        : areDepartmentsEquivalent(d.code, callerDepartmentCode)
+    );
+    const callerDepartmentId =
+      callerDeptRecord?.id || callerRecord?.department_id || null;
 
     // Fetch public.teams (gracefully empty if table not yet populated)
     let teams: TeamRecord[] = [];
@@ -193,11 +243,19 @@ export async function GET(request: NextRequest) {
 
     const canSeeRoot = canViewProtectedRoot(effectiveRole);
 
-    // Filter out protected root account for Tiers 1-4 and normalize additive fields
-    const normalizedUsers = ((users || []) as CorporateUserProfile[])
+    // Filter protected root + Tier 2 department/tier barrier
+    const normalizedUsers = allUsersRaw
       .filter((u) => {
         if (!canSeeRoot && isProtectedRootUser(u)) {
           return false;
+        }
+        if (effectiveTier === 2) {
+          const uTier = u.authority_tier ?? ROLE_METADATA[u.role]?.tier ?? 4;
+          if (uTier < 3) return false;
+          if (callerDepartmentId && u.department_id) {
+            return u.department_id === callerDepartmentId;
+          }
+          return areDepartmentsEquivalent(u.department, callerDepartmentCode);
         }
         return true;
       })
@@ -217,6 +275,10 @@ export async function GET(request: NextRequest) {
           avatar_url: u.avatar_url ?? null,
           phone_number: u.phone_number ?? null,
           job_title: u.job_title ?? null,
+          role_title: u.role_title ?? u.job_title ?? null,
+          department_id: u.department_id ?? null,
+          department_role_id: u.department_role_id ?? null,
+          module_permissions: u.module_permissions ?? null,
           team_id: u.team_id ?? null,
           team: u.team_id ? teamMap.get(u.team_id) || null : null,
           operational_status: resolvedOpStatus,
@@ -224,23 +286,62 @@ export async function GET(request: NextRequest) {
         };
       });
 
-    // Resolve caller's own team_id from corporate_users
-    let callerTeamId: string | null = null;
-    if (session?.email) {
-      const callerRecord = ((users || []) as CorporateUserProfile[]).find(
-        (u) => u.email?.toLowerCase() === session.email.toLowerCase()
-      );
-      callerTeamId = callerRecord?.team_id || null;
-    }
+    const scopedInvitations = ((invites || []) as UserInvitation[]).filter(
+      (inv) => {
+        if (effectiveTier === 2) {
+          const invTier = inv.target_tier ?? 4;
+          if (invTier < 3) return false;
+          if (callerDepartmentId && inv.department_id) {
+            return inv.department_id === callerDepartmentId;
+          }
+          return areDepartmentsEquivalent(
+            inv.target_department,
+            callerDepartmentCode
+          );
+        }
+        return true;
+      }
+    );
+
+    const enrichedDepartments: DepartmentCatalogRecord[] = rawDepartments.map(
+      (dept) => {
+        const deptMembers = allUsersRaw.filter(
+          (u) =>
+            (canSeeRoot || !isProtectedRootUser(u)) &&
+            u.account_status !== 'SUSPENDED' &&
+            ((u.department_id && u.department_id === dept.id) ||
+              (!u.department_id &&
+                areDepartmentsEquivalent(u.department, dept.code)))
+        );
+        const explicitHead = dept.head_user_id
+          ? deptMembers.find((m) => m.id === dept.head_user_id)
+          : null;
+        const inferredHead =
+          explicitHead ||
+          deptMembers.find((m) => Number(m.authority_tier) <= 2) ||
+          null;
+        return {
+          ...dept,
+          member_count: deptMembers.length,
+          head_name: inferredHead?.full_name || null,
+        };
+      }
+    );
+
+    const callerTeamId = callerRecord?.team_id || null;
 
     const isDevElevated =
       session.authorityTier === 0 && session.role === 'SYSTEM_ADMIN';
 
     return NextResponse.json({
       users: normalizedUsers,
-      invitations: invites || [],
+      invitations: scopedInvitations,
       teams,
+      departments: enrichedDepartments,
+      departmentRoles,
       callerTeamId,
+      callerDepartmentId,
+      callerDepartmentCode,
       effectiveRole,
       isFailsafeActive: false,
       isDevElevated,
@@ -274,6 +375,11 @@ export async function PATCH(request: NextRequest) {
       full_name,
       phone_number,
       job_title,
+      role_title,
+      department_id,
+      department_role_id,
+      authority_tier: requestedTier,
+      module_permissions,
       team_id,
       actor_role,
     } = body as {
@@ -288,6 +394,11 @@ export async function PATCH(request: NextRequest) {
       full_name?: string;
       phone_number?: string | null;
       job_title?: string | null;
+      role_title?: string | null;
+      department_id?: string | null;
+      department_role_id?: string | null;
+      authority_tier?: AuthorityTier;
+      module_permissions?: ModulePermissionsMap | null;
       team_id?: string | null;
       actor_role?: RoleTier;
     };
@@ -301,12 +412,24 @@ export async function PATCH(request: NextRequest) {
       session.role === 'SYSTEM_ADMIN'
         ? actor_role || 'SYSTEM_ADMIN'
         : session.role;
+    const effectiveActorTier =
+      session.role === 'SYSTEM_ADMIN' && actor_role
+        ? ROLE_METADATA[actor_role]?.tier ?? 4
+        : session.authorityTier ?? ROLE_METADATA[effectiveActorRole]?.tier ?? 4;
 
     if (!targetUserId || !effectiveActorRole) {
       return apiError(
         'user_id and an authenticated session are required.',
         'user_id ve yetkili oturum zorunludur.',
         400
+      );
+    }
+
+    if (effectiveActorTier >= 3) {
+      return apiError(
+        'Forbidden (403): Tiers 3–4 cannot modify user governance records.',
+        'Yetkisiz işlem (403): Kademe 3–4 kullanıcı yönetişim kayıtlarını düzenleyemez.',
+        403
       );
     }
 
@@ -327,7 +450,7 @@ export async function PATCH(request: NextRequest) {
     const targetUser = targetUserRaw as CorporateUserProfile;
     const isTargetRoot = isProtectedRootUser(targetUser);
 
-    // Resolve actor profile (for actorId and team scoping)
+    // Resolve actor profile & department catalog metadata
     let actorProfile: CorporateUserProfile | null = null;
     if (session?.email) {
       const { data: aData } = await supabaseAdmin
@@ -337,6 +460,24 @@ export async function PATCH(request: NextRequest) {
         .maybeSingle();
       actorProfile = (aData as CorporateUserProfile | null) || null;
     }
+
+    const { data: allDepts } = await supabaseAdmin
+      .from('departments')
+      .select('*');
+    const deptRows = (allDepts || []) as DepartmentCatalogRecord[];
+
+    const actorDeptCode =
+      session.role === 'SYSTEM_ADMIN' && actor_role
+        ? ROLE_METADATA[actor_role]?.department || 'TECH_OFFICE'
+        : actorProfile?.department || session.department || 'TECH_OFFICE';
+    const actorDeptRow =
+      deptRows.find((d) =>
+        actorProfile?.department_id
+          ? d.id === actorProfile.department_id
+          : areDepartmentsEquivalent(d.code, actorDeptCode)
+      ) || null;
+    const actorDepartmentId =
+      actorDeptRow?.id || actorProfile?.department_id || null;
 
     // =========================================================================
     // 1. PROTECTED ROOT ACCOUNT IMMUTABILITY & SINGLE TIER 0 GUARD
@@ -438,7 +579,8 @@ export async function PATCH(request: NextRequest) {
         !canChangeOperationalStatus(
           effectiveActorRole,
           targetUser,
-          actorProfile?.team_id
+          actorProfile?.team_id,
+          actorDepartmentId
         )
       ) {
         return apiError(
@@ -456,52 +598,163 @@ export async function PATCH(request: NextRequest) {
     }
 
     // =========================================================================
-    // 4. ROLE ASSIGNMENT
+    // 4. ROLE & DECOUPLED 4D RBAC ASSIGNMENT (TIER, DEPT, ROLE TITLE, MATRIX)
     // =========================================================================
-    if (resolvedNewRole && resolvedNewRole !== targetUser.role) {
-        const isSelfRoleEdit =
-          Boolean(session.email && targetUser.email) &&
-          session.email.trim().toLowerCase() === targetUser.email.trim().toLowerCase();
+    const has4DChanges =
+      (resolvedNewRole && resolvedNewRole !== targetUser.role) ||
+      requestedTier !== undefined ||
+      department_id !== undefined ||
+      department_role_id !== undefined ||
+      role_title !== undefined ||
+      module_permissions !== undefined;
 
-        if (isSelfRoleEdit && effectiveActorRole !== 'SYSTEM_ADMIN') {
-          return apiError(
-            'Forbidden (403): You cannot modify your own corporate role or authority tier.',
-            'Yetkisiz işlem (403): Kendi kurumsal rolünüzü veya yetki kademenizi değiştiremezsiniz.',
-            403
-          );
-        }
+    if (has4DChanges) {
+      const isSelfEdit =
+        Boolean(session.email && targetUser.email) &&
+        session.email.trim().toLowerCase() ===
+          targetUser.email.trim().toLowerCase();
 
-      if (!canChangeUserRole(effectiveActorRole, targetUser)) {
+      if (isSelfEdit && effectiveActorRole !== 'SYSTEM_ADMIN') {
         return apiError(
-          `Forbidden (403): Role ${effectiveActorRole} cannot change this user's role.`,
-          `Yetkisiz işlem (403): ${effectiveActorRole} rolü, bu kullanıcının rolünü değiştiremez.`,
+          'Forbidden (403): You cannot modify your own corporate role, authority tier, or permissions.',
+          'Yetkisiz işlem (403): Kendi kurumsal rolünüzü, yetki kademenizi veya izinlerinizi değiştiremezsiniz.',
           403
         );
       }
-      const newMeta = ROLE_METADATA[resolvedNewRole];
-        if (
-          newMeta &&
-          effectiveActorRole !== 'SYSTEM_ADMIN' &&
-          ROLE_METADATA[effectiveActorRole]?.tier === 1 &&
-          newMeta.tier < 2
-        ) {
-          return apiError(
-            'Forbidden (403): Executives can only assign Tiers 2–4 to lower-tier users.',
-            'Yetkisiz işlem (403): Yönetim Kurulu (Tier 1) yalnızca Tier 2–4 roller atayabilir.',
-            403
-          );
-        }
-      if (!newMeta) {
+
+      if (
+        !canChangeUserRole(effectiveActorRole, targetUser, actorDepartmentId)
+      ) {
         return apiError(
-          'Invalid target role definition.',
-          'Geçersiz yeni rol tanımı.',
-          400
+          `Forbidden (403): Role ${effectiveActorRole} cannot modify this user's RBAC assignment.`,
+          `Yetkisiz işlem (403): ${effectiveActorRole} rolü, bu kullanıcının yetki atamasını değiştiremez.`,
+          403
         );
       }
-      updates.role = resolvedNewRole;
-      updates.department = newMeta.department;
-      updates.authority_tier = newMeta.tier;
-      auditChanges.role = { from: targetUser.role, to: resolvedNewRole };
+
+      const nextTier = (
+        requestedTier !== undefined
+          ? Math.min(Math.max(Number(requestedTier), 1), 4)
+          : resolvedNewRole
+          ? ROLE_METADATA[resolvedNewRole]?.tier ?? targetUser.authority_tier
+          : targetUser.authority_tier
+      ) as AuthorityTier;
+
+      if (nextTier === 0 && !isTargetRoot) {
+        return apiError(
+          'Forbidden (403): Tier 0 cannot be assigned.',
+          'Yetkisiz işlem (403): Kademe 0 atanamaz.',
+          403
+        );
+      }
+
+      if (effectiveActorTier === 1 && nextTier < 2 && !isTargetRoot) {
+        return apiError(
+          'Forbidden (403): Executives can only manage and assign Tiers 2–4.',
+          'Yetkisiz işlem (403): Yönetim Kurulu (Tier 1) yalnızca Kademe 2–4 düzenleyebilir.',
+          403
+        );
+      }
+
+      if (effectiveActorTier === 2 && (nextTier < 3 || nextTier > 4)) {
+        return apiError(
+          'Forbidden (403): Department managers can only assign Tiers 3–4 within their own department.',
+          'Yetkisiz işlem (403): Departman yöneticileri kendi birimlerinde yalnızca Kademe 3–4 atayabilir.',
+          403
+        );
+      }
+
+      const nextDeptId =
+        department_id !== undefined ? department_id : targetUser.department_id;
+      const matchedDept =
+        (nextDeptId ? deptRows.find((d) => d.id === nextDeptId) : null) ||
+        deptRows.find((d) =>
+          areDepartmentsEquivalent(
+            d.code,
+            resolvedNewRole
+              ? ROLE_METADATA[resolvedNewRole]?.department
+              : targetUser.department
+          )
+        ) ||
+        null;
+
+      if (
+        effectiveActorTier === 2 &&
+        actorDepartmentId &&
+        matchedDept &&
+        matchedDept.id !== actorDepartmentId
+      ) {
+        return apiError(
+          'Forbidden (403): Department managers cannot transfer users outside their own department.',
+          'Yetkisiz işlem (403): Departman yöneticileri personeli kendi departmanı dışına taşıyamaz.',
+          403
+        );
+      }
+
+      const nextDeptCode = matchedDept?.code || targetUser.department;
+      const derivedLegacyRole =
+        resolvedNewRole && ROLE_METADATA[resolvedNewRole]
+          ? resolvedNewRole
+          : getLegacyRoleForDepartmentAndTier(nextDeptCode, nextTier);
+
+      if (module_permissions !== undefined && module_permissions !== null) {
+        if (effectiveActorTier === 2) {
+          const check = validateTier2PermissionGrant(
+            actorDeptRow?.code || actorDeptCode,
+            actorDeptRow?.primary_module_key,
+            module_permissions
+          );
+          if (!check.valid) {
+            return apiError(
+              `Forbidden (403): Department managers can only grant EDIT permissions within their own department module (blocked: ${check.forbiddenModules.join(', ')}).`,
+              `Yetkisiz işlem (403): Departman yöneticileri yalnızca kendi birim modülünde DÜZENLEME (EDIT) yetkisi verebilir (engellenen: ${check.forbiddenModules.join(', ')}).`,
+              403
+            );
+          }
+        }
+        updates.module_permissions = module_permissions;
+        auditChanges.module_permissions = module_permissions;
+      } else if (
+        requestedTier !== undefined ||
+        department_id !== undefined ||
+        resolvedNewRole
+      ) {
+        // Recompute default permissions only if caller didn't send an explicit matrix and user had none
+        if (!targetUser.module_permissions) {
+          updates.module_permissions = getDefaultModulePermissions(
+            nextTier,
+            nextDeptCode,
+            matchedDept?.primary_module_key
+          );
+        }
+      }
+
+      if (department_id !== undefined || matchedDept) {
+        updates.department_id = matchedDept?.id || nextDeptId || null;
+        updates.department = toLegacyDepartmentColumn(nextDeptCode);
+        auditChanges.department = updates.department;
+      }
+      if (department_role_id !== undefined) {
+        updates.department_role_id = department_role_id || null;
+        auditChanges.department_role_id = updates.department_role_id;
+      }
+      if (role_title !== undefined) {
+        const cleanRoleTitle =
+          typeof role_title === 'string' && role_title.trim()
+            ? role_title.trim()
+            : null;
+        updates.role_title = cleanRoleTitle;
+        updates.job_title = cleanRoleTitle;
+        auditChanges.role_title = cleanRoleTitle;
+      }
+
+      updates.role = derivedLegacyRole;
+      updates.authority_tier = nextTier;
+      auditChanges.role = { from: targetUser.role, to: derivedLegacyRole };
+      auditChanges.authority_tier = {
+        from: targetUser.authority_tier,
+        to: nextTier,
+      };
     }
 
     // =========================================================================
@@ -518,7 +771,8 @@ export async function PATCH(request: NextRequest) {
         !canEditUserDetails(
           effectiveActorRole,
           targetUser,
-          actorProfile?.team_id
+          actorProfile?.team_id,
+          actorDepartmentId
         )
       ) {
         return apiError(
@@ -540,12 +794,13 @@ export async function PATCH(request: NextRequest) {
         updates.phone_number = cleanPhone;
         auditChanges.phone_number = cleanPhone;
       }
-      if (job_title !== undefined) {
+      if (job_title !== undefined && role_title === undefined) {
         const cleanTitle =
           typeof job_title === 'string' && job_title.trim()
             ? job_title.trim()
             : null;
         updates.job_title = cleanTitle;
+        updates.role_title = cleanTitle;
         auditChanges.job_title = cleanTitle;
       }
       if (team_id !== undefined) {
@@ -597,6 +852,19 @@ export async function PATCH(request: NextRequest) {
         actorUserId: session.userId,
         actorEmail: session.email,
         eventType: 'USER_SUSPENDED',
+        authMethod: 'SYSTEM',
+        targetRef: targetUser.email,
+        request,
+        metadata: { target_user_id: targetUserId, changes: auditChanges },
+      });
+    } else if (has4DChanges) {
+      await writeAuthAuditLog({
+        actorUserId: session.userId,
+        actorEmail: session.email,
+        eventType:
+          module_permissions !== undefined
+            ? 'USER_PERMISSIONS_UPDATED'
+            : 'USER_ROLE_CHANGED',
         authMethod: 'SYSTEM',
         targetRef: targetUser.email,
         request,

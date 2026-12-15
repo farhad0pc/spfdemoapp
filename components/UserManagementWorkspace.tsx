@@ -10,20 +10,27 @@ import React, {
   useSyncExternalStore,
 } from 'react';
 import {
+  AuthorityTier,
   RoleTier,
   CorporateUserProfile,
+  DepartmentCatalogRecord,
+  DepartmentRoleRecord,
+  ModulePermissionsMap,
   UserInvitation,
   PortfolioProject,
   TeamRecord,
 } from '@/types/requisition';
 import {
   ROLE_METADATA,
+  areDepartmentsEquivalent,
   canChangeOperationalStatus,
   canChangeUserRole,
   canInviteRole,
   canSuspendAccount,
   canViewProtectedRoot,
   getAssignableRoles,
+  getDefaultModulePermissions,
+  getLegacyRoleForDepartmentAndTier,
   isProtectedRootUser,
 } from '@/lib/rbac';
 import { DICTIONARY } from '@/lib/i18n';
@@ -35,6 +42,7 @@ import {
 import WebcamCaptureModal from '@/components/WebcamCaptureModal';
 import ConfirmActionModal from '@/components/ConfirmActionModal';
 import UserDetailDrawer from '@/components/UserDetailDrawer';
+import ModulePermissionsMatrix from '@/components/ModulePermissionsMatrix';
 
 interface UserManagementWorkspaceProps {
   currentRole: RoleTier;
@@ -87,7 +95,17 @@ export default function UserManagementWorkspace({
   const [users, setUsers] = useState<CorporateUserProfile[]>([]);
   const [invitations, setInvitations] = useState<UserInvitation[]>([]);
   const [teams, setTeams] = useState<TeamRecord[]>([]);
+  const [departments, setDepartments] = useState<DepartmentCatalogRecord[]>([]);
+  const [departmentRoles, setDepartmentRoles] = useState<
+    DepartmentRoleRecord[]
+  >([]);
   const [callerTeamId, setCallerTeamId] = useState<string | null>(null);
+  const [callerDepartmentId, setCallerDepartmentId] = useState<string | null>(
+    null
+  );
+  const [callerDepartmentCode, setCallerDepartmentCode] = useState<
+    string | null
+  >(null);
   const [isDevElevated, setIsDevElevated] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -105,10 +123,20 @@ export default function UserManagementWorkspace({
   >(null);
   const [revokingInvite, setRevokingInvite] = useState(false);
 
-  // Invite Modal State
+  // Invite Modal State (4-Dimension Decoupled Flow)
   const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteFullName, setInviteFullName] = useState('');
+  const [inviteTier, setInviteTier] = useState<AuthorityTier>(3);
+  const [inviteDepartmentId, setInviteDepartmentId] = useState<string>('');
+  const [inviteDeptRoleId, setInviteDeptRoleId] = useState<string>('');
+  const [inviteCustomRoleMode, setInviteCustomRoleMode] =
+    useState<boolean>(false);
+  const [inviteRoleTitle, setInviteRoleTitle] = useState<string>('');
+  const [inviteModulePermissions, setInviteModulePermissions] =
+    useState<ModulePermissionsMap>(() =>
+      getDefaultModulePermissions(3, 'TECHNICAL_OFFICE')
+    );
   const [inviteRole, setInviteRole] = useState<RoleTier | ''>('');
   const [inviteProjects, setInviteProjects] = useState<string[]>([]);
   const [inviteSubmitting, setInviteSubmitting] = useState(false);
@@ -153,7 +181,17 @@ export default function UserManagementWorkspace({
         setUsers(fetchedUsers);
         setInvitations((data.invitations || []) as UserInvitation[]);
         setTeams((data.teams || []) as TeamRecord[]);
+        setDepartments((data.departments || []) as DepartmentCatalogRecord[]);
+        setDepartmentRoles(
+          (data.departmentRoles || []) as DepartmentRoleRecord[]
+        );
         setCallerTeamId((data.callerTeamId as string | null) ?? null);
+        setCallerDepartmentId(
+          (data.callerDepartmentId as string | null) ?? null
+        );
+        setCallerDepartmentCode(
+          (data.callerDepartmentCode as string | null) ?? null
+        );
         setIsDevElevated(Boolean(data.isDevElevated));
 
         setSelectedUserForDrawer((prev) => {
@@ -178,7 +216,17 @@ export default function UserManagementWorkspace({
           setUsers((data.users || []) as CorporateUserProfile[]);
           setInvitations((data.invitations || []) as UserInvitation[]);
           setTeams((data.teams || []) as TeamRecord[]);
+          setDepartments((data.departments || []) as DepartmentCatalogRecord[]);
+          setDepartmentRoles(
+            (data.departmentRoles || []) as DepartmentRoleRecord[]
+          );
           setCallerTeamId((data.callerTeamId as string | null) ?? null);
+          setCallerDepartmentId(
+            (data.callerDepartmentId as string | null) ?? null
+          );
+          setCallerDepartmentCode(
+            (data.callerDepartmentCode as string | null) ?? null
+          );
           setIsDevElevated(Boolean(data.isDevElevated));
         }
       } catch {
@@ -217,9 +265,12 @@ export default function UserManagementWorkspace({
         u.team?.name?.toLowerCase().includes(q);
       const roleMatch =
         u.role?.toLowerCase().includes(q) ||
+        (u.role_title || '').toLowerCase().includes(q) ||
         u.department?.toLowerCase().includes(q);
       const deptMatch =
-        departmentFilter === 'ALL' || u.department === departmentFilter;
+        departmentFilter === 'ALL' ||
+        u.department_id === departmentFilter ||
+        areDepartmentsEquivalent(u.department, departmentFilter);
       const tmMatch =
         teamFilter === 'ALL'
           ? true
@@ -276,10 +327,12 @@ export default function UserManagementWorkspace({
         inv.email?.toLowerCase().includes(q);
       const roleMatch =
         inv.target_role?.toLowerCase().includes(q) ||
+        (inv.role_title || '').toLowerCase().includes(q) ||
         inv.target_department?.toLowerCase().includes(q);
       const deptMatch =
         departmentFilter === 'ALL' ||
-        inv.target_department === departmentFilter;
+        inv.department_id === departmentFilter ||
+        areDepartmentsEquivalent(inv.target_department, departmentFilter);
       return (!q || nameMatch || roleMatch) && deptMatch;
     });
   }, [invitations, searchQuery, departmentFilter]);
@@ -345,10 +398,24 @@ export default function UserManagementWorkspace({
     );
   };
 
-  // Handle Invite Submit
+  // Handle Invite Submit (4-Dimension Decoupled RBAC)
   const handleCreateInvite = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inviteEmail || !inviteFullName || !inviteRole) return;
+    if (!inviteEmail || !inviteFullName) return;
+
+    const actorMeta = ROLE_METADATA[currentRole];
+    const actorTier = actorMeta?.tier ?? 4;
+    const selectedDept =
+      departments.find((dept) => dept.id === inviteDepartmentId) || null;
+    const targetDeptCode =
+      selectedDept?.code ||
+      callerDepartmentCode ||
+      actorMeta?.department ||
+      'TECHNICAL_OFFICE';
+    const derivedTargetRole: RoleTier =
+      inviteRole && ROLE_METADATA[inviteRole]
+        ? inviteRole
+        : getLegacyRoleForDepartmentAndTier(targetDeptCode, inviteTier);
 
     setInviteSubmitting(true);
     setInviteError(null);
@@ -361,7 +428,14 @@ export default function UserManagementWorkspace({
         body: JSON.stringify({
           email: inviteEmail.trim().toLowerCase(),
           full_name: inviteFullName.trim(),
-          target_role: inviteRole,
+          target_role: derivedTargetRole,
+          target_tier: actorTier === 2 ? Math.max(3, inviteTier) : inviteTier,
+          department_id: inviteDepartmentId || null,
+          department_role_id: inviteCustomRoleMode
+            ? null
+            : inviteDeptRoleId || null,
+          role_title: inviteRoleTitle.trim() || null,
+          module_permissions: inviteModulePermissions,
           actor_role: currentRole,
           actor_name: currentUserEmail || currentRole,
         }),
@@ -825,11 +899,51 @@ export default function UserManagementWorkspace({
               <button
                 type="button"
                 onClick={() => {
+                  const actorMeta = ROLE_METADATA[currentRole];
+                  const actorTier = actorMeta?.tier ?? 4;
+                  const defaultTier: AuthorityTier = actorTier <= 1 ? 2 : 3;
+                  const defaultDept =
+                    (actorTier === 2
+                      ? departments.find((dept) =>
+                          callerDepartmentId
+                            ? dept.id === callerDepartmentId
+                            : areDepartmentsEquivalent(
+                                dept.code,
+                                callerDepartmentCode || actorMeta?.department
+                              )
+                        )
+                      : departments[0]) || null;
+                  const firstMatchingRole = departmentRoles.find(
+                    (r) =>
+                      (!defaultDept || r.department_id === defaultDept.id) &&
+                      r.default_tier === defaultTier
+                  );
+
                   setIsInviteModalOpen(true);
                   setInviteSuccessUrl(null);
                   setInviteError(null);
                   setInviteEmail('');
                   setInviteFullName('');
+                  setInviteTier(defaultTier);
+                  setInviteDepartmentId(defaultDept?.id || '');
+                  setInviteDeptRoleId(firstMatchingRole?.id || '');
+                  setInviteCustomRoleMode(false);
+                  setInviteRoleTitle(
+                    firstMatchingRole
+                      ? lang === 'tr'
+                        ? firstMatchingRole.name_tr
+                        : firstMatchingRole.name_en
+                      : ''
+                  );
+                  setInviteModulePermissions(
+                    getDefaultModulePermissions(
+                      defaultTier,
+                      defaultDept?.code ||
+                        actorMeta?.department ||
+                        'TECHNICAL_OFFICE',
+                      defaultDept?.primary_module_key
+                    )
+                  );
                   setInviteRole(assignableRoles[0] || '');
                 }}
                 className="w-full sm:w-auto min-h-[44px] px-4 py-2.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center justify-center space-x-2 cursor-pointer"
@@ -903,6 +1017,81 @@ export default function UserManagementWorkspace({
               </select>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Executive Interdepartmental Overview (Tier 0-1) or Department Team Scope Banner (Tier 2) */}
+      {(ROLE_METADATA[currentRole]?.tier ?? 4) <= 1 && departments.length > 0 && (
+        <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 p-4 shadow-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-white">
+                {d.execOverviewTitle}
+              </h2>
+              <p className="text-[11px] font-light text-slate-500 dark:text-slate-400">
+                {d.execOverviewSub}
+              </p>
+            </div>
+            {departmentFilter !== 'ALL' && (
+              <button
+                type="button"
+                onClick={() => setDepartmentFilter('ALL')}
+                className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 cursor-pointer"
+              >
+                {d.allDepartments} ✕
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+            {departments.map((dept) => {
+              const isSelected =
+                departmentFilter === dept.id ||
+                areDepartmentsEquivalent(departmentFilter, dept.code);
+              return (
+                <button
+                  key={dept.id}
+                  type="button"
+                  onClick={() =>
+                    setDepartmentFilter(isSelected ? 'ALL' : dept.id)
+                  }
+                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                    isSelected
+                      ? 'bg-blue-50 dark:bg-blue-950/50 border-blue-500 ring-1 ring-blue-500/40'
+                      : 'bg-slate-50/70 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 hover:border-blue-400'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[10px] font-mono font-bold text-blue-600 dark:text-blue-400 truncate">
+                      {dept.code}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700">
+                      {dept.member_count ?? 0} {d.deptMembersLabel}
+                    </span>
+                  </div>
+                  <div className="text-xs font-bold text-slate-900 dark:text-white truncate mt-1">
+                    {lang === 'tr' ? dept.name_tr : dept.name_en}
+                  </div>
+                  <div className="text-[10px] font-light text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                    {d.deptHeadLabel}{' '}
+                    <span className="font-bold">
+                      {dept.head_name || d.deptNoHead}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {(ROLE_METADATA[currentRole]?.tier ?? 4) === 2 && (
+        <div className="px-4 py-2.5 rounded-2xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-bold text-blue-800 dark:text-blue-200">
+            {d.deptTeamScopeBanner}
+          </span>
+          <span className="font-mono font-bold text-blue-600 dark:text-blue-400">
+            {callerDepartmentCode || ROLE_METADATA[currentRole]?.department}
+          </span>
         </div>
       )}
 
@@ -1023,11 +1212,22 @@ export default function UserManagementWorkspace({
               className="w-full sm:w-auto min-h-[44px] h-11 sm:h-10 text-xs font-bold bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-1.5 text-slate-700 dark:text-slate-300 focus:outline-hidden cursor-pointer"
             >
               <option value="ALL">{d.allDepartments}</option>
-              <option value="SYSTEM">SYSTEM</option>
-              <option value="EXECUTIVE">EXECUTIVE</option>
-              <option value="TECH_OFFICE">TECH_OFFICE</option>
-              <option value="PURCHASING">PURCHASING</option>
-              <option value="DEPOT">DEPOT</option>
+              {departments.length > 0 ? (
+                departments.map((dept) => (
+                  <option key={dept.id} value={dept.id}>
+                    {lang === 'tr' ? dept.name_tr : dept.name_en} ({dept.code})
+                  </option>
+                ))
+              ) : (
+                <>
+                  <option value="SYSTEM">SYSTEM</option>
+                  <option value="EXECUTIVE">EXECUTIVE</option>
+                  <option value="TECH_OFFICE">TECH_OFFICE</option>
+                  <option value="PURCHASING">PURCHASING</option>
+                  <option value="DEPOT">DEPOT</option>
+                  <option value="AFTERSALES">AFTERSALES</option>
+                </>
+              )}
             </select>
 
             {activeTab !== 'INVITATIONS' && (
@@ -1095,9 +1295,14 @@ export default function UserManagementWorkspace({
                   const allowOpToggle = canChangeOperationalStatus(
                     currentRole,
                     u,
-                    callerTeamId
+                    callerTeamId,
+                    callerDepartmentId
                   );
-                  const allowRoleEdit = canChangeUserRole(currentRole, u);
+                  const allowRoleEdit = canChangeUserRole(
+                    currentRole,
+                    u,
+                    callerDepartmentId
+                  );
                   const initialLetter =
                     u.full_name?.charAt(0).toUpperCase() || 'U';
 
@@ -1169,11 +1374,12 @@ export default function UserManagementWorkspace({
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800">
                         <div>
                           <span className="font-bold text-blue-600 dark:text-blue-400 block">
-                            {roleMeta
-                              ? lang === 'tr'
-                                ? roleMeta.titleTr
-                                : roleMeta.titleEn
-                              : u.role}
+                            {u.role_title ||
+                              (roleMeta
+                                ? lang === 'tr'
+                                  ? roleMeta.titleTr
+                                  : roleMeta.titleEn
+                                : u.role)}
                           </span>
                           <span className="text-[10px] font-mono font-light text-slate-400">
                             {u.department}
@@ -1296,9 +1502,14 @@ export default function UserManagementWorkspace({
                       const allowOpToggle = canChangeOperationalStatus(
                         currentRole,
                         u,
-                        callerTeamId
+                        callerTeamId,
+                        callerDepartmentId
                       );
-                      const allowRoleEdit = canChangeUserRole(currentRole, u);
+                      const allowRoleEdit = canChangeUserRole(
+                        currentRole,
+                        u,
+                        callerDepartmentId
+                      );
                       const initialLetter =
                         u.full_name?.charAt(0).toUpperCase() || 'U';
 
@@ -1396,11 +1607,12 @@ export default function UserManagementWorkspace({
                           </td>
                           <td className="px-4 py-3">
                             <div className="font-bold text-blue-600 dark:text-blue-400">
-                              {roleMeta
-                                ? lang === 'tr'
-                                  ? roleMeta.titleTr
-                                  : roleMeta.titleEn
-                                : u.role}
+                              {u.role_title ||
+                                (roleMeta
+                                  ? lang === 'tr'
+                                    ? roleMeta.titleTr
+                                    : roleMeta.titleEn
+                                  : u.role)}
                             </div>
                             <div className="text-[10px] font-mono font-light text-slate-400">
                               {u.job_title ? `${u.job_title} • ` : ''}
@@ -1858,6 +2070,9 @@ export default function UserManagementWorkspace({
         isOpen={Boolean(selectedUserForDrawer)}
         user={selectedUserForDrawer}
         teams={teams}
+        departments={departments}
+        departmentRoles={departmentRoles}
+        callerDepartmentId={callerDepartmentId}
         currentRole={currentRole}
         callerTeamId={callerTeamId}
         isDevElevated={isDevElevated}
@@ -1979,38 +2194,221 @@ export default function UserManagementWorkspace({
                   />
                 </div>
 
-                <div>
-                  <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
-                    {d.lblTargetRole}
-                  </label>
-                  <select
-                    required
-                    value={inviteRole}
-                    onChange={(e) => setInviteRole(e.target.value as RoleTier)}
-                    className="w-full min-h-[44px] h-11 sm:h-10 px-3.5 py-2 text-xs font-bold rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-hidden cursor-pointer"
-                  >
-                    {assignableRoles.map((role) => (
-                      <option key={role} value={role}>
-                        {ROLE_METADATA[role]?.titleTr || role} (Tier{' '}
-                        {ROLE_METADATA[role]?.tier})
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                {/* Step 1: Access Tier */}
+                {(() => {
+                  const actorMeta = ROLE_METADATA[currentRole];
+                  const actorTier = actorMeta?.tier ?? 4;
+                  const allowedTiers: AuthorityTier[] =
+                    actorTier <= 1 ? [1, 2, 3, 4] : [3, 4];
+                  const selectedDeptObj =
+                    departments.find((dept) => dept.id === inviteDepartmentId) ||
+                    null;
+                  const filteredRoles = departmentRoles.filter(
+                    (r) =>
+                      (!inviteDepartmentId ||
+                        r.department_id === inviteDepartmentId) &&
+                      r.default_tier === inviteTier
+                  );
+                  const callerDeptObj =
+                    departments.find((dept) =>
+                      callerDepartmentId
+                        ? dept.id === callerDepartmentId
+                        : areDepartmentsEquivalent(
+                            dept.code,
+                            callerDepartmentCode || actorMeta?.department
+                          )
+                    ) || null;
 
-                {inviteRole && (
-                  <div className="p-3 bg-blue-50/50 dark:bg-blue-950/30 rounded-xl border border-blue-200 dark:border-blue-900 text-xs">
-                    <span className="text-[10px] font-bold text-slate-400 uppercase block">
-                      {d.lblDepartmentAuto}
-                    </span>
-                    <span className="font-bold text-blue-600 dark:text-blue-400">
-                      {ROLE_METADATA[inviteRole as RoleTier]?.department}
-                    </span>
-                    <p className="text-[11px] font-light text-slate-500 dark:text-slate-400 mt-1">
-                      {ROLE_METADATA[inviteRole as RoleTier]?.descriptionTr}
-                    </p>
-                  </div>
-                )}
+                  return (
+                    <div className="space-y-3.5 p-3.5 rounded-2xl bg-slate-50/70 dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800">
+                      {/* Step 1: Access Tier */}
+                      <div>
+                        <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
+                          {d.step1Tier}
+                        </label>
+                        <select
+                          value={inviteTier}
+                          onChange={(e) => {
+                            const nextT = Number(
+                              e.target.value
+                            ) as AuthorityTier;
+                            setInviteTier(nextT);
+                            const deptCode =
+                              selectedDeptObj?.code ||
+                              callerDepartmentCode ||
+                              'TECHNICAL_OFFICE';
+                            const matchingRole = departmentRoles.find(
+                              (r) =>
+                                (!inviteDepartmentId ||
+                                  r.department_id === inviteDepartmentId) &&
+                                r.default_tier === nextT
+                            );
+                            setInviteDeptRoleId(matchingRole?.id || '');
+                            if (matchingRole && !inviteCustomRoleMode) {
+                              setInviteRoleTitle(
+                                lang === 'tr'
+                                  ? matchingRole.name_tr
+                                  : matchingRole.name_en
+                              );
+                            }
+                            setInviteRole(
+                              getLegacyRoleForDepartmentAndTier(deptCode, nextT)
+                            );
+                            setInviteModulePermissions(
+                              getDefaultModulePermissions(
+                                nextT,
+                                deptCode,
+                                selectedDeptObj?.primary_module_key
+                              )
+                            );
+                          }}
+                          className="w-full min-h-[40px] h-10 px-3.5 text-xs font-bold rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white cursor-pointer"
+                        >
+                          {allowedTiers.map((tVal) => (
+                            <option key={`inv-tier-${tVal}`} value={tVal}>
+                              Tier {tVal}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {/* Step 2: Department / Unit */}
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <label className="block text-[11px] font-bold uppercase text-slate-500">
+                            {d.step2Department}
+                          </label>
+                          {actorTier === 2 && (
+                            <span className="text-[10px] font-light text-amber-600 dark:text-amber-400">
+                              {d.deptLockedHint}
+                            </span>
+                          )}
+                        </div>
+                        <select
+                          disabled={actorTier === 2}
+                          value={inviteDepartmentId}
+                          onChange={(e) => {
+                            const nextDeptId = e.target.value;
+                            setInviteDepartmentId(nextDeptId);
+                            const deptObj = departments.find(
+                              (dept) => dept.id === nextDeptId
+                            );
+                            const deptCode =
+                              deptObj?.code || 'TECHNICAL_OFFICE';
+                            const matchingRole = departmentRoles.find(
+                              (r) =>
+                                r.department_id === nextDeptId &&
+                                r.default_tier === inviteTier
+                            );
+                            setInviteDeptRoleId(matchingRole?.id || '');
+                            if (matchingRole && !inviteCustomRoleMode) {
+                              setInviteRoleTitle(
+                                lang === 'tr'
+                                  ? matchingRole.name_tr
+                                  : matchingRole.name_en
+                              );
+                            }
+                            setInviteRole(
+                              getLegacyRoleForDepartmentAndTier(
+                                deptCode,
+                                inviteTier
+                              )
+                            );
+                            setInviteModulePermissions(
+                              getDefaultModulePermissions(
+                                inviteTier,
+                                deptCode,
+                                deptObj?.primary_module_key
+                              )
+                            );
+                          }}
+                          className="w-full min-h-[40px] h-10 px-3.5 text-xs font-bold rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white disabled:opacity-60 cursor-pointer"
+                        >
+                          {departments.map((dept) => (
+                            <option key={dept.id} value={dept.id}>
+                              {lang === 'tr' ? dept.name_tr : dept.name_en} (
+                              {dept.code})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {/* Step 3: Department Role / Custom Title */}
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <label className="block text-[11px] font-bold uppercase text-slate-500">
+                            {d.step3RoleTitle}
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setInviteCustomRoleMode((prev) => !prev)
+                            }
+                            className="text-[10px] font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                          >
+                            {d.customRoleToggle}
+                          </button>
+                        </div>
+
+                        {!inviteCustomRoleMode && filteredRoles.length > 0 ? (
+                          <select
+                            value={inviteDeptRoleId}
+                            onChange={(e) => {
+                              const rId = e.target.value;
+                              setInviteDeptRoleId(rId);
+                              const rObj = filteredRoles.find(
+                                (r) => r.id === rId
+                              );
+                              if (rObj) {
+                                setInviteRoleTitle(
+                                  lang === 'tr' ? rObj.name_tr : rObj.name_en
+                                );
+                              }
+                            }}
+                            className="w-full min-h-[40px] h-10 px-3.5 text-xs font-bold rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white cursor-pointer"
+                          >
+                            <option value="">—</option>
+                            {filteredRoles.map((dr) => (
+                              <option key={dr.id} value={dr.id}>
+                                {lang === 'tr' ? dr.name_tr : dr.name_en} (Tier{' '}
+                                {dr.default_tier})
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            type="text"
+                            value={inviteRoleTitle}
+                            onChange={(e) => setInviteRoleTitle(e.target.value)}
+                            placeholder={d.customRolePlaceholder}
+                            className="w-full min-h-[40px] h-10 px-3.5 text-xs font-light rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-hidden"
+                          />
+                        )}
+                      </div>
+
+                      {/* Step 4: Granular Module & Sub-Module Permissions */}
+                      <div>
+                        <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1.5">
+                          {d.step4Permissions}
+                        </label>
+                        <ModulePermissionsMatrix
+                          value={inviteModulePermissions}
+                          onChange={setInviteModulePermissions}
+                          actorTier={actorTier}
+                          actorDepartmentCode={
+                            callerDeptObj?.code ||
+                            callerDepartmentCode ||
+                            actorMeta?.department
+                          }
+                          actorPrimaryModuleKey={
+                            callerDeptObj?.primary_module_key
+                          }
+                          lang={lang}
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 <div>
                   <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
@@ -2058,7 +2456,7 @@ export default function UserManagementWorkspace({
                   </button>
                   <button
                     type="submit"
-                    disabled={inviteSubmitting || !inviteRole}
+                    disabled={inviteSubmitting}
                     className="min-h-[44px] px-5 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold shadow-xs cursor-pointer"
                   >
                     {inviteSubmitting

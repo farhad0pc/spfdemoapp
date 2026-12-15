@@ -249,11 +249,62 @@ export interface AssetRegisterItem {
 // STEP D & MILESTONE v2.9.9: 2D RBAC, TEAMS, ROOT VAULT & USER GOVERNANCE
 // ==========================================
 
-export type DepartmentCode = 'SYSTEM' | 'EXECUTIVE' | 'TECH_OFFICE' | 'PURCHASING' | 'DEPOT';
+export type DepartmentCode =
+  | 'SYSTEM'
+  | 'EXECUTIVE'
+  | 'TECH_OFFICE'
+  | 'TECHNICAL_OFFICE'
+  | 'PURCHASING'
+  | 'DEPOT'
+  | 'AFTERSALES';
 export type AuthorityTier = 0 | 1 | 2 | 3 | 4;
 export type UserAccountStatus = 'ACTIVE' | 'INVITED' | 'PENDING_INVITE' | 'SUSPENDED';
 export type OperationalStatus = 'ACTIVE' | 'ON_LEAVE' | 'SUSPENDED';
 export type InvitationStatus = 'PENDING' | 'ACCEPTED' | 'REVOKED' | 'EXPIRED';
+
+export type PermissionLevel = 'NONE' | 'READ_ONLY' | 'EDIT';
+export type PermissionModuleKey =
+  | 'purchasing'
+  | 'depot'
+  | 'portfolio'
+  | 'aftersales';
+
+export interface ModulePermissionEntry {
+  access: PermissionLevel;
+  subModules?: Record<string, PermissionLevel>;
+}
+
+export type ModulePermissionsMap = Partial<
+  Record<PermissionModuleKey, ModulePermissionEntry>
+>;
+
+export interface DepartmentCatalogRecord {
+  id: string;
+  code: string;
+  name_en: string;
+  name_tr: string;
+  primary_module_key?: string | null;
+  head_user_id?: string | null;
+  is_active: boolean;
+  sort_order: number;
+  created_at?: string;
+  updated_at?: string;
+  member_count?: number;
+  head_name?: string | null;
+}
+
+export interface DepartmentRoleRecord {
+  id: string;
+  department_id: string;
+  code: string;
+  name_en: string;
+  name_tr: string;
+  default_tier: AuthorityTier;
+  is_active: boolean;
+  sort_order: number;
+  created_at?: string;
+  updated_at?: string;
+}
 
 export interface TeamRecord {
   id: string;
@@ -272,6 +323,10 @@ export interface CorporateUserProfile {
   full_name: string;
   role: RoleTier;
   department: DepartmentCode;
+  department_id?: string | null;
+  department_role_id?: string | null;
+  role_title?: string | null;
+  module_permissions?: ModulePermissionsMap | null;
   authority_tier: AuthorityTier;
   account_status: UserAccountStatus;
   operational_status?: OperationalStatus | null;
@@ -309,6 +364,10 @@ export interface UserInvitation {
   target_role: RoleTier;
   target_department: DepartmentCode;
   target_tier: AuthorityTier;
+  department_id?: string | null;
+  department_role_id?: string | null;
+  role_title?: string | null;
+  module_permissions?: ModulePermissionsMap | null;
   token_hash: string;
   status: InvitationStatus;
   invited_by_uuid: string;

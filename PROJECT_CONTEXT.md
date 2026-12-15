@@ -702,3 +702,25 @@ Milestone v2.9.8 is completed and verified clean:
   - Added automatic GS1 Turkey (`868`/`869`) prefix detection and a 1-tap **Turkish Brand Quick-Fill Strip** highlighting **Stiller** alongside `Bürosit`, `Faber-Castell`, `Viko`, `Kale`, `Eczacıbaşı`, `Vitra`, and `Arçelik` to instantly populate `Brand / Model` and assist item titles for local Turkish SKUs.
 - **Track 3 — Symmetric `EN`/`TR` Localization & Version Bump (`lib/i18n.ts`, `package.json`)**:
   - Added symmetric `TR`/`EN` strings with clean UTF-8 Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`) and bumped version to `3.1.6` / `v3.1.6`.
+
+
+---
+
+### Milestone v3.2.0 — Decoupled 4-Dimension RBAC, Granular Sub-Module Permissions, Dynamic Department/Role Catalog & Tier-Scoped User Management Barrier (`2026-12-15`)
+
+#### Implemented Changes (Controlled Zero-Lockout SQL Migration)
+- **Track 1 — Idempotent, Zero-Lockout SQL Migration (`supabase/migrations/20261215_v3_2_0_decoupled_rbac_departments.sql`)**:
+  - Extended `public.departments` with `primary_module_key` and upserted the 5 canonical departments (`EXECUTIVE` / `Üst Yönetim`, `PURCHASING` / `Satın Alma ve Siparişler`, `DEPOT` / `Depo ve Envanter`, `AFTERSALES` / `Satış Sonrası`, `TECHNICAL_OFFICE` / `Teknik Ofis`).
+  - Created `public.department_roles` (with `ENABLE + FORCE ROW LEVEL SECURITY`, zero `TO anon` policies, `TO authenticated` read policy, and Tier 0 write policy) and seeded all 14 canonical roles idempotently.
+  - Added `department_id`, `department_role_id`, `role_title`, and `module_permissions JSONB` to `public.corporate_users` and `public.user_invitations`, safely backfilled existing `corporate_users` rows without breaking or locking out any existing account, passkey, TOTP factor, or session, and extended `auth_audit_logs.event_type` additively.
+- **Track 2 — Granular 3-State Permission Model & Backward-Compatible RBAC Engine (`types/requisition.ts`, `lib/moduleRegistry.ts`, `lib/rbac.ts`, `lib/authSession.ts`)**:
+  - Added `PERMISSION_MODULE_TREE`, `PermissionLevel` (`NONE | READ_ONLY | EDIT`), `getDefaultModulePermissions()`, `resolveEffectiveModuleAccess()` (prioritizing `module_permissions` with automatic legacy `role` fallback), and `validateTier2PermissionGrant()`.
+  - Tightened Tier 1 authority barriers (`canSuspendAccount`, `canChangeUserRole`, `canEditUserDetails`, `canManageUser` strictly require `targetTier >= 2`, while `canInviteRole` allows Tier 1 to invite Tiers 1–4), and removed legacy Tier 3 delegation exceptions.
+- **Track 3 — Dynamic Department/Role API & Hardened User Governance APIs (`app/api/system/departments/route.ts`, `app/api/users/route.ts`, `app/api/auth/invite/route.ts`, `app/api/auth/resend-invite/route.ts`, `app/api/auth/revoke-invite/route.ts`, `app/api/auth/accept-invite/route.ts`)**:
+  - Created `GET/POST/PATCH/DELETE /api/system/departments` (`GET` for authenticated Tiers 0–4; `POST/PATCH/DELETE` strictly Tier 0 `SYSTEM_ADMIN` only).
+  - Enforced `403` barriers across all User Management & Invite APIs for Tiers 3–4, prevented Tier 1 from mutating Tier 0/1 peers, enforced Tier 2 own-department + Tiers 3–4 scoping + own-module `EDIT` cap, and persisted `department_id`, `department_role_id`, `role_title`, and `module_permissions` across invite creation, resend, and acceptance.
+- **Track 4 — Cascading 4-Step Assignment UI, Tier-Scoped Views & Tier 0 Developer Controls (`components/ModulePermissionsMatrix.tsx`, `components/DevDepartmentManagerCard.tsx`, `components/UserManagementWorkspace.tsx`, `components/UserDetailDrawer.tsx`, `app/page.tsx`)**:
+  - Implemented the 4-step cascading Invite & Edit flow (`Access Tier` → `Department / Unit` → `Department Role / Title` + Custom Title → Granular Sub-Module Permission Matrix).
+  - Added the **Executive Interdepartmental Overview** strip for Tiers 0–1, the **Department Team View** banner for Tier 2, and `<DevDepartmentManagerCard />` inside `view === 'DEV_TOOLS'` for Tier 0 (`SYSTEM_ADMIN`).
+- **Track 5 — Symmetric `EN`/`TR` Localization & Version Bump (`lib/i18n.ts`, `package.json`)**:
+  - Added symmetric `TR`/`EN` strings with clean UTF-8 Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`) and bumped version to `3.2.0` / `v3.2.0`.
