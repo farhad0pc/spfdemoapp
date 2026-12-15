@@ -51,7 +51,7 @@ export const DICTIONARY = {
     },
     sidebar: {
       brand: 'CAESAR CENTRAL HUB',
-      version: 'v3.1.5',
+      version: 'v3.1.6',
       subLedger: 'DAHİLİ OPERASYON PORTALI',
       activeSection: 'Operasyon Modülleri',
       roadmapSection: 'Yol Haritası & Yakında',
@@ -551,6 +551,11 @@ export const DICTIONARY = {
       lblLegacyCode: 'Referans Kodu / SKU (Boş ise otomatik MAT/WH/DEP üretilir)',
       lblBrandModel: 'Marka / Model',
       ikeaAutoSkuHint: 'IKEA seçili: Yeni kayıt için sıradaki IKEA-XXX SKU otomatik atanır (kategori bağımsız kalır).',
+      publicRepoAutofilled: 'Açık Veri Deposunda Bulundu • Otomatik Dolduruldu',
+      noPublicMatchHint: 'Küresel barkod dizinlerinde kayıt bulunamadı — aşağıdan hızlıca doldurun.',
+      gs1TurkeyBadge: 'GS1 Türkiye (868/869)',
+      turkishBrandQuickFill: 'Türk Marka Hızlı Doldurma (GS1 868/869)',
+      turkishBrandHint: 'Bir markaya dokunarak Marka/Model alanını anında doldurun:',
       lblSupplier: 'Tedarikçi Firma',
       lblCost: 'Birim Maliyet (Kaynak)',
       lblSourceCurrency: 'Kaynak Para Birimi',
@@ -867,7 +872,7 @@ export const DICTIONARY = {
       submitting: 'Talep Oluşturuluyor...',
     },
     portfolio: {
-      badge: 'PORTFÖY OMURGASI • v3.1.5',
+      badge: 'PORTFÖY OMURGASI • v3.1.6',
       title: 'CAESAR PORTFÖY GEZGİNİ',
       subtitle:
         '8 Kurumsal Proje • 440 Yapı ve Varlık Envanteri • Finder 3 Sütunlu Gezgin',
@@ -1008,7 +1013,7 @@ export const DICTIONARY = {
     },
     sidebar: {
       brand: 'CAESAR CENTRAL HUB',
-      version: 'v3.1.5',
+      version: 'v3.1.6',
       subLedger: 'INTERNAL OPERATIONS PORTAL',
       activeSection: 'Operational Modules',
       roadmapSection: 'Roadmap & Upcoming',
@@ -1506,6 +1511,11 @@ export const DICTIONARY = {
       lblLegacyCode: 'Reference SKU (Auto-generated MAT/WH/DEP if blank)',
       lblBrandModel: 'Brand / Model',
       ikeaAutoSkuHint: 'IKEA selected: Next sequential IKEA-XXX SKU auto-assigned on creation (category remains independent).',
+      publicRepoAutofilled: 'Found in Public Repository • Autofilled',
+      noPublicMatchHint: 'Not indexed in global barcode directories — use quick-fill below.',
+      gs1TurkeyBadge: 'GS1 Turkey (868/869)',
+      turkishBrandQuickFill: 'Turkish Brand Quick-Fill (GS1 868/869)',
+      turkishBrandHint: 'Tap a brand chip to instantly populate Brand / Model:',
       lblSupplier: 'Supplier',
       lblCost: 'Unit Cost (Source)',
       lblSourceCurrency: 'Source Currency',
@@ -1823,7 +1833,7 @@ export const DICTIONARY = {
       submitting: 'Submitting Requisition...',
     },
     portfolio: {
-      badge: 'PORTFOLIO BACKBONE • v3.1.5',
+      badge: 'PORTFOLIO BACKBONE • v3.1.6',
       title: 'CAESAR PORTFOLIO EXPLORER',
       subtitle:
         '8 Active Projects • 440 Normalized Buildings & Assets • Finder 3-Column Navigator',

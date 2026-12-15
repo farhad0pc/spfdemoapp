@@ -685,3 +685,20 @@ Milestone v2.9.8 is completed and verified clean:
   - Replaced the broken `<datalist>` in `ItemDetailsModal.tsx` and native `<select>` + plain subcategory `<input>` in `MobileBarcodeScannerModal.tsx` with `CategoryCombobox.tsx` featuring dual Light/Dark high-contrast popovers, live search, SKU counts, cascading subcategories, and a Tier 0–2 **Manage Categories** panel (Add, Rename via `PATCH /api/depot/catalog` `RENAME_CATEGORY`, and Reassign/Remove via `REASSIGN_CATEGORY`).
 - **Track 4 — Symmetric `EN`/`TR` Localization & Version Bump (`lib/i18n.ts`, `package.json`)**:
   - Added symmetric `TR`/`EN` strings with clean UTF-8 Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`) and bumped version to `3.1.5` / `v3.1.5`.
+
+
+---
+
+### Milestone v3.1.6 — Public Repository Barcode Autofill Waterfall & GS1 Turkey (868/869 — Stiller & Turkish Brands) Fast-Entry Accelerator (`2026-12-15`)
+
+#### Implemented Changes (Zero SQL Migration)
+- **Track 1 — Inventory-First & Multi-Provider Public Barcode Lookup (`app/api/depot/barcode-lookup/route.ts`)**:
+  - Enforced strict in-handler `getSessionFromRequest(request)` (`401` if unauthenticated) and GTIN-8/12/13/14 normalization (preserving leading zeros while rejecting URLs and non-GTIN text).
+  - Added an Inventory-First lookup against `public.inventory_catalog` before querying external providers.
+  - Replaced the brittle sequential 2-provider call with a concurrent `Promise.allSettled` priority waterfall across optional `BARCODE_LOOKUP_API_KEY`, optional `EAN_SEARCH_TOKEN`, `Open Products Facts`, `Open Food Facts`, and `UPCitemdb` with `User-Agent: CaesarCentralHub/3.1.6` and `3500ms` per-provider `AbortSignal.timeout`.
+  - Attached GS1 prefix origin metadata (`gs1CountryCode`, `isTurkishGs1` for `868`/`869`) and returned normalized `{ foundInCatalog, catalogItem, publicMatch: { found, source, barcode, title, brand, categoryHint, specification, imageUrl, gs1CountryCode, isTurkishGs1 } }`.
+- **Track 2 — Scanner Modal Autofill Hydration & GS1 Turkey (`868`/`869`) Fast-Entry Accelerator (`components/MobileBarcodeScannerModal.tsx`)**:
+  - Updated `stageAndResolveBarcode`, `triggerManualExternalLookup`, and `handleProceedToAddNewItem` to consume `publicMatch`, hydrate `regNameTr`, `regNameEn`, `regBrandModel`, and `regSpec`, auto-trigger lookup if transitioning from a `CHECKING` scan, and display the `Found in Public Repository • Autofilled` badge.
+  - Added automatic GS1 Turkey (`868`/`869`) prefix detection and a 1-tap **Turkish Brand Quick-Fill Strip** highlighting **Stiller** alongside `Bürosit`, `Faber-Castell`, `Viko`, `Kale`, `Eczacıbaşı`, `Vitra`, and `Arçelik` to instantly populate `Brand / Model` and assist item titles for local Turkish SKUs.
+- **Track 3 — Symmetric `EN`/`TR` Localization & Version Bump (`lib/i18n.ts`, `package.json`)**:
+  - Added symmetric `TR`/`EN` strings with clean UTF-8 Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`) and bumped version to `3.1.6` / `v3.1.6`.

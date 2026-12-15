@@ -45,6 +45,27 @@ const MAX_STAGED_BARCODES = 5;
 const PREFERRED_CAMERA_STORAGE_KEY = 'caesar_preferred_camera_id';
 const REMOTE_SCAN_COOLDOWN_MS = 2500;
 
+const TURKISH_BRAND_QUICK_CHIPS = [
+  { label: 'Stiller', value: 'STILLER', featured: true },
+  { label: 'Bürosit', value: 'BÜROSİT', featured: false },
+  { label: 'Faber-Castell', value: 'FABER-CASTELL', featured: false },
+  { label: 'Viko', value: 'VİKO', featured: false },
+  { label: 'Kale', value: 'KALE', featured: false },
+  { label: 'Eczacıbaşı', value: 'ECZACIBAŞI', featured: false },
+  { label: 'Vitra', value: 'VİTRA', featured: false },
+  { label: 'Arçelik', value: 'ARÇELİK', featured: false },
+] as const;
+
+function isTurkishGs1Barcode(rawCode: string): boolean {
+  const digits = rawCode.trim().replace(/[\s-]+/g, '');
+  if (!/^\d+$/.test(digits)) return false;
+  const ean13 = digits.length === 14 ? digits.slice(1) : digits;
+  return (
+    ean13.length === 13 &&
+    (ean13.startsWith('868') || ean13.startsWith('869'))
+  );
+}
+
 export interface RemoteScanBridgeSession {
   channelId: string;
   hostEmail?: string;
@@ -76,7 +97,11 @@ export interface StagedBarcodeEntry {
     brand?: string;
     specification?: string;
     source?: string;
+    categoryHint?: string;
+    imageUrl?: string;
   };
+  gs1CountryCode?: string | null;
+  isTurkishGs1?: boolean;
   skippedExternalReason?: 'URL_OR_NON_GTIN';
   detectedAt: number;
 }
@@ -265,6 +290,8 @@ export default function MobileBarcodeScannerModal({
   const [externalSuggestionSource, setExternalSuggestionSource] = useState<
     string | null
   >(null);
+  const [externalLookupMissed, setExternalLookupMissed] =
+    useState<boolean>(false);
 
   // Registration Form State
   const [isRegistering, setIsRegistering] = useState<boolean>(false);
@@ -375,30 +402,49 @@ export default function MobileBarcodeScannerModal({
     if (!isEligibleForExternalLookup(code)) return;
     setExternalLookingUp(true);
     setExternalSuggestionSource(null);
+    setExternalLookupMissed(false);
     try {
       const res = await fetch(
         `/api/depot/barcode-lookup?code=${encodeURIComponent(code)}`
       );
       if (res.ok) {
         const data = (await res.json()) as {
-          found: boolean;
+          found?: boolean;
           name?: string;
           brand?: string;
           specification?: string;
           source?: string;
+          publicMatch?: {
+            found?: boolean;
+            source?: string;
+            title?: string;
+            brand?: string;
+            specification?: string;
+            categoryHint?: string;
+          };
         };
-        if (data.found) {
-          if (data.name) {
-            setRegNameTr(data.name);
-            setRegNameEn(data.name);
+        const pm = data.publicMatch;
+        const isHit = Boolean(pm?.found || data.found);
+        const resolvedTitle = pm?.title || data.name;
+        const resolvedBrand = pm?.brand || data.brand;
+        const resolvedSpec =
+          pm?.specification || data.specification || pm?.categoryHint;
+        const resolvedSource = pm?.source || data.source || 'Public Directory';
+
+        if (isHit) {
+          if (resolvedTitle) {
+            setRegNameTr(resolvedTitle);
+            setRegNameEn(resolvedTitle);
           }
-          if (data.brand) {
-            setRegBrandModel(data.brand);
+          if (resolvedBrand) {
+            setRegBrandModel(resolvedBrand);
           }
-          if (data.specification) {
-            setRegSpec(data.specification);
+          if (resolvedSpec) {
+            setRegSpec(resolvedSpec);
           }
-          setExternalSuggestionSource(data.source || 'Public Directory');
+          setExternalSuggestionSource(resolvedSource);
+        } else {
+          setExternalLookupMissed(true);
         }
       }
     } catch {
@@ -560,22 +606,60 @@ export default function MobileBarcodeScannerModal({
         );
         if (res.ok) {
           const data = (await res.json()) as {
-            found: boolean;
+            foundInCatalog?: boolean;
+            catalogItem?: InventoryCatalogItem | null;
+            found?: boolean;
             name?: string;
             brand?: string;
             specification?: string;
             source?: string;
+            gs1CountryCode?: string | null;
+            isTurkishGs1?: boolean;
             skippedReason?: 'URL_OR_NON_GTIN';
+            publicMatch?: {
+              found?: boolean;
+              source?: string;
+              title?: string;
+              brand?: string;
+              categoryHint?: string;
+              specification?: string;
+              imageUrl?: string;
+              gs1CountryCode?: string | null;
+              isTurkishGs1?: boolean;
+            };
           };
 
-          if (data.found) {
+          if (data.foundInCatalog && data.catalogItem) {
+            updateEntry({
+              status: 'INVENTORY_MATCH',
+              inventoryItem: data.catalogItem,
+              gs1CountryCode: data.gs1CountryCode ?? null,
+              isTurkishGs1: Boolean(data.isTurkishGs1),
+            });
+            return;
+          }
+
+          const pm = data.publicMatch;
+          const isPublicHit = Boolean(pm?.found || data.found);
+          const resolvedGs1Country =
+            pm?.gs1CountryCode ?? data.gs1CountryCode ?? null;
+          const resolvedTurkishGs1 = Boolean(
+            pm?.isTurkishGs1 || data.isTurkishGs1 || isTurkishGs1Barcode(clean)
+          );
+
+          if (isPublicHit) {
             updateEntry({
               status: 'PUBLIC_MATCH',
+              gs1CountryCode: resolvedGs1Country,
+              isTurkishGs1: resolvedTurkishGs1,
               publicSuggestion: {
-                name: data.name,
-                brand: data.brand,
-                specification: data.specification,
-                source: data.source || 'Public Directory',
+                name: pm?.title || data.name,
+                brand: pm?.brand || data.brand,
+                specification:
+                  pm?.specification || data.specification || pm?.categoryHint,
+                source: pm?.source || data.source || 'Public Directory',
+                categoryHint: pm?.categoryHint,
+                imageUrl: pm?.imageUrl,
               },
             });
             return;
@@ -583,6 +667,8 @@ export default function MobileBarcodeScannerModal({
 
           updateEntry({
             status: 'UNLISTED',
+            gs1CountryCode: resolvedGs1Country,
+            isTurkishGs1: resolvedTurkishGs1,
             skippedExternalReason: data.skippedReason,
           });
           return;
@@ -593,6 +679,7 @@ export default function MobileBarcodeScannerModal({
 
       updateEntry({
         status: 'UNLISTED',
+        isTurkishGs1: isTurkishGs1Barcode(clean),
       });
     },
     [assetRegister, catalogItems, playBeep]
@@ -1310,6 +1397,9 @@ export default function MobileBarcodeScannerModal({
     setRegBrandModel(entry.publicSuggestion?.brand || '');
     setRegSpec(entry.publicSuggestion?.specification || '');
     setExternalSuggestionSource(entry.publicSuggestion?.source || null);
+    setExternalLookupMissed(
+      entry.status === 'UNLISTED' && !entry.publicSuggestion?.source
+    );
     setRegAttributes({});
     setRegRefPhoto(null);
     setRegError(null);
@@ -1317,6 +1407,10 @@ export default function MobileBarcodeScannerModal({
     setRegFormKey((k) => k + 1);
     setActiveMode('MANUAL_ADD');
     setIsRegistering(true);
+
+    if (entry.status === 'CHECKING' && isEligibleForExternalLookup(entry.code)) {
+      void triggerManualExternalLookup(entry.code);
+    }
   };
 
   // Switch to blank Manual Add mode
@@ -2468,8 +2562,13 @@ export default function MobileBarcodeScannerModal({
                       </span>
                     )}
                     {externalSuggestionSource && !externalLookingUp && (
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
-                        ✨ {d.externalSuggestion} ({externalSuggestionSource})
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
+                        ✨ {d.publicRepoAutofilled} ({externalSuggestionSource})
+                      </span>
+                    )}
+                    {isTurkishGs1Barcode(regBarcode) && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-300 dark:border-rose-800">
+                        TR • {d.gs1TurkeyBadge}
                       </span>
                     )}
                   </div>
@@ -2478,6 +2577,13 @@ export default function MobileBarcodeScannerModal({
                       ID / EAN: <span className="font-bold">{regBarcode}</span>
                     </p>
                   )}
+                  {externalLookupMissed &&
+                    !externalLookingUp &&
+                    !externalSuggestionSource && (
+                      <p className="text-[11px] font-light text-amber-700 dark:text-amber-300 mt-1">
+                        {d.noPublicMatchHint}
+                      </p>
+                    )}
                 </div>
                 <button
                   type="button"
@@ -2491,6 +2597,55 @@ export default function MobileBarcodeScannerModal({
               {regError && (
                 <div className="p-3 bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 rounded-xl text-xs font-bold text-rose-700 dark:text-rose-300">
                   {regError}
+                </div>
+              )}
+
+              {/* GS1 Turkey (868/869) & Turkish Brand Quick-Fill Accelerator */}
+              {isTurkishGs1Barcode(regBarcode) && (
+                <div className="rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/25 p-3.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-rose-600 text-white">
+                        {d.gs1TurkeyBadge}
+                      </span>
+                      <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                        {d.turkishBrandQuickFill}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-light text-slate-500 dark:text-slate-400">
+                      {d.turkishBrandHint}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {TURKISH_BRAND_QUICK_CHIPS.map((chip) => {
+                      const isSelected =
+                        regBrandModel.trim().toUpperCase() === chip.value;
+                      return (
+                        <button
+                          key={chip.value}
+                          type="button"
+                          onClick={() => {
+                            setRegBrandModel(chip.value);
+                            if (!regNameTr.trim()) {
+                              setRegNameTr(`${chip.label} `);
+                            }
+                            if (!regNameEn.trim()) {
+                              setRegNameEn(`${chip.label} `);
+                            }
+                          }}
+                          className={`h-8 px-3 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
+                              : chip.featured
+                                ? 'bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-700 hover:bg-rose-100 dark:hover:bg-rose-950/60'
+                                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-blue-400 dark:hover:border-blue-500'
+                          }`}
+                        >
+                          {chip.featured ? `★ ${chip.label}` : chip.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
 
