@@ -133,37 +133,54 @@ async function syncCatalogPrimaryImage(
     .eq('item_id', catalogItemId);
 }
 
+async function resolveDepotAndValuationForItem(
+  catalogItemId: string,
+  explicitDepotId?: string | null
+): Promise<{ depotId: string; baseCost: number; valuedCost: number }> {
+  const [{ data: balRow }, { data: catRow }] = await Promise.all([
+    supabaseAdmin
+      .from('depot_stock_balances')
+      .select('depot_id')
+      .eq('catalog_item_id', catalogItemId)
+      .limit(1)
+      .maybeSingle(),
+    supabaseAdmin
+      .from('inventory_catalog')
+      .select('product_domain, base_cost_eur, commercial_markup_pct')
+      .eq('item_id', catalogItemId)
+      .maybeSingle(),
+  ]);
+
+  const depotId =
+    (explicitDepotId && explicitDepotId.trim() && explicitDepotId.trim() !== 'ALL'
+      ? explicitDepotId.trim()
+      : null) ||
+    balRow?.depot_id ||
+    (catRow?.product_domain === 'CONSTRUCTION_MATERIALS'
+      ? 'DEPOT-PRJ02-CONST'
+      : 'DEPOT-PRJ02-MAIN');
+
+  const baseCost = Math.max(0, Number(catRow?.base_cost_eur || 0));
+  const markup = Number(catRow?.commercial_markup_pct ?? 15);
+  const valuedCost = Number((baseCost * (1 + markup / 100)).toFixed(2));
+
+  return { depotId, baseCost, valuedCost };
+}
+
 async function recordMediaModificationAudit(params: {
   catalogItemId: string;
   actorName: string;
-  action: 'MEDIA_UPLOADED' | 'MEDIA_PRIMARY_CHANGED' | 'MEDIA_DELETED';
+  action:
+    | 'MEDIA_UPLOADED'
+    | 'MEDIA_PRIMARY_CHANGED'
+    | 'MEDIA_DELETED'
+    | 'RECEIPT_DELETED';
   details: Record<string, unknown>;
   notes: string;
 }): Promise<void> {
   try {
-    const [{ data: balRow }, { data: catRow }] = await Promise.all([
-      supabaseAdmin
-        .from('depot_stock_balances')
-        .select('depot_id')
-        .eq('catalog_item_id', params.catalogItemId)
-        .limit(1)
-        .maybeSingle(),
-      supabaseAdmin
-        .from('inventory_catalog')
-        .select('product_domain, base_cost_eur, commercial_markup_pct')
-        .eq('item_id', params.catalogItemId)
-        .maybeSingle(),
-    ]);
-
-    const depotId =
-      balRow?.depot_id ||
-      (catRow?.product_domain === 'CONSTRUCTION_MATERIALS'
-        ? 'DEPOT-PRJ02-CONST'
-        : 'DEPOT-PRJ02-MAIN');
-
-    const baseCost = Math.max(0, Number(catRow?.base_cost_eur || 0));
-    const markup = Number(catRow?.commercial_markup_pct ?? 15);
-    const valuedCost = Number((baseCost * (1 + markup / 100)).toFixed(2));
+    const { depotId, baseCost, valuedCost } =
+      await resolveDepotAndValuationForItem(params.catalogItemId);
     const nowIso = new Date().toISOString();
 
     // IMPORTANT: Never pass `has_missing_docs` in INSERT/UPDATE payloads (PostgreSQL GENERATED ALWAYS column).
@@ -274,6 +291,9 @@ export async function POST(request: NextRequest) {
     let catalogItemId = '';
     let uploadPurpose = 'SKU_PHOTO';
     let receiptTransactionId = '';
+    let receiptRefNumber = '';
+    let receiptDepotId = '';
+    let receiptFileName = '';
     let sourceType: MediaSourceType = 'LOCAL';
     let setPrimaryRequested = false;
     let actorRoleOverride: RoleTier | null = null;
@@ -289,6 +309,8 @@ export async function POST(request: NextRequest) {
       receiptTransactionId = String(
         formData.get('transaction_id') || ''
       ).trim();
+      receiptRefNumber = String(formData.get('ref_number') || '').trim();
+      receiptDepotId = String(formData.get('depot_id') || '').trim();
       const rawSource = String(formData.get('source_type') || 'LOCAL')
         .trim()
         .toUpperCase();
@@ -338,18 +360,24 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      const isReceiptUpload =
+        uploadPurpose === 'OPENING_STOCK_RECEIPT' ||
+        uploadPurpose === 'ITEM_RECEIPT';
+      receiptFileName =
+        fileEntry instanceof File && fileEntry.name
+          ? fileEntry.name
+          : 'receipt-document';
       uploadMimeType = fileEntry.type || 'image/webp';
       const isAllowedReceiptMime =
-        uploadPurpose === 'OPENING_STOCK_RECEIPT' &&
+        isReceiptUpload &&
         (uploadMimeType.startsWith('image/') ||
           uploadMimeType === 'application/pdf');
       if (!isAllowedReceiptMime && !uploadMimeType.startsWith('image/')) {
         return NextResponse.json(
           {
-            error:
-              uploadPurpose === 'OPENING_STOCK_RECEIPT'
-                ? 'Yalnızca görsel veya PDF dosyaları yüklenebilir. / Only image or PDF files are allowed.'
-                : 'Yalnızca görsel dosyaları yüklenebilir. / Only image files are allowed.',
+            error: isReceiptUpload
+              ? 'Yalnızca görsel veya PDF dosyaları yüklenebilir. / Only image or PDF files are allowed.'
+              : 'Yalnızca görsel dosyaları yüklenebilir. / Only image files are allowed.',
           },
           { status: 400 }
         );
@@ -358,7 +386,7 @@ export async function POST(request: NextRequest) {
       const arrayBuf = await fileEntry.arrayBuffer();
       uploadBuffer = Buffer.from(arrayBuf);
 
-      if (uploadPurpose === 'OPENING_STOCK_RECEIPT') {
+      if (isReceiptUpload) {
         if (!catalogItemId) {
           return NextResponse.json(
             { error: 'catalog_item_id alanı zorunludur.' },
@@ -382,7 +410,7 @@ export async function POST(request: NextRequest) {
           return NextResponse.json(
             {
               error:
-                'Açılış stoğu evrakı yüklenemedi: ' +
+                'Teslimat / irsaliye belgesi yüklenemedi: ' +
                 receiptUploadError.message,
             },
             { status: 500 }
@@ -393,22 +421,88 @@ export async function POST(request: NextRequest) {
           .from(STORAGE_BUCKET)
           .getPublicUrl(receiptPath);
         const receiptPublicUrl = receiptUrlData.publicUrl;
+        const nowIso = new Date().toISOString();
 
         if (receiptTransactionId) {
-          await supabaseAdmin
+          const updatePayload: Record<string, unknown> = {
+            receipt_document_url: receiptPublicUrl,
+            delivery_confirmed: true,
+            confirmed_at: nowIso,
+          };
+          if (receiptRefNumber) {
+            updatePayload.irsaliye_number = receiptRefNumber;
+          }
+          const { data: updatedTx } = await supabaseAdmin
             .from('depot_transactions')
-            .update({
-              receipt_document_url: receiptPublicUrl,
-              delivery_confirmed: true,
-              confirmed_at: new Date().toISOString(),
-            })
+            .update(updatePayload)
             .eq('transaction_id', receiptTransactionId)
-            .eq('catalog_item_id', catalogItemId);
+            .eq('catalog_item_id', catalogItemId)
+            .select('*')
+            .maybeSingle();
+
+          return NextResponse.json({
+            success: true,
+            receipt_document_url: receiptPublicUrl,
+            transaction: updatedTx || null,
+          });
+        }
+
+        const { depotId, baseCost, valuedCost } =
+          await resolveDepotAndValuationForItem(catalogItemId, receiptDepotId);
+
+        const receiptTxPayload = {
+          transaction_id: crypto.randomUUID(),
+          transaction_code: generateModTransactionCode(),
+          depot_id: depotId,
+          catalog_item_id: catalogItemId,
+          movement_type: 'CATALOG_UPDATED',
+          quantity: 0,
+          unit_cost_eur: baseCost,
+          final_valued_cost_eur: valuedCost,
+          irsaliye_number: receiptRefNumber || null,
+          receipt_document_url: receiptPublicUrl,
+          delivery_confirmed: true,
+          confirmed_at: nowIso,
+          created_at: nowIso,
+          actor_name: session.fullName || session.email,
+          changed_fields: {
+            action: 'RECEIPT_ATTACHED',
+            fields: {
+              storage_path: receiptPath,
+              file_name: receiptFileName,
+              mime_type: uploadMimeType,
+              file_size_bytes: uploadBuffer.byteLength,
+              ...(receiptRefNumber ? { ref_number: receiptRefNumber } : {}),
+            },
+          },
+          notes: receiptRefNumber
+            ? `Attached receipt / delivery document (${receiptRefNumber})`
+            : 'Attached inbound / delivery receipt document',
+        };
+
+        const { data: insertedTx, error: txErr } = await supabaseAdmin
+          .from('depot_transactions')
+          .insert([receiptTxPayload])
+          .select('*')
+          .maybeSingle();
+
+        if (txErr) {
+          await supabaseAdmin.storage
+            .from(STORAGE_BUCKET)
+            .remove([receiptPath]);
+          return NextResponse.json(
+            {
+              error:
+                'Belge işlem kaydı oluşturulamadı: ' + txErr.message,
+            },
+            { status: 500 }
+          );
         }
 
         return NextResponse.json({
           success: true,
           receipt_document_url: receiptPublicUrl,
+          transaction: insertedTx || receiptTxPayload,
         });
       }
     } else {
@@ -774,19 +868,29 @@ export async function DELETE(request: NextRequest) {
     }
 
     let mediaId = request.nextUrl.searchParams.get('media_id')?.trim() || '';
+    let transactionId =
+      request.nextUrl.searchParams.get('transaction_id')?.trim() || '';
+    let purpose =
+      request.nextUrl.searchParams.get('purpose')?.trim().toUpperCase() || '';
     let catalogItemId =
       request.nextUrl.searchParams.get('catalog_item_id')?.trim() || '';
     let actorRoleOverride =
       (request.nextUrl.searchParams.get('actor_role') as RoleTier) || null;
 
-    if (!mediaId || !catalogItemId) {
+    if ((!mediaId && !transactionId) || !catalogItemId) {
       try {
         const body = (await request.json()) as {
           media_id?: string;
+          transaction_id?: string;
+          purpose?: string;
           catalog_item_id?: string;
           actor_role?: RoleTier;
         };
         mediaId = mediaId || String(body.media_id || '').trim();
+        transactionId =
+          transactionId || String(body.transaction_id || '').trim();
+        purpose =
+          purpose || String(body.purpose || '').trim().toUpperCase();
         catalogItemId =
           catalogItemId || String(body.catalog_item_id || '').trim();
         actorRoleOverride = actorRoleOverride || body.actor_role || null;
@@ -804,10 +908,93 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json(
         {
           error:
-            'Yetkisiz işlem (403): Fotoğraf silme yetkisi yalnızca Kademe 0–2 (Sistem Yöneticisi, Yönetim Kurulu, Teknik Ofis Müdürü, Depo Müdürü) rollerine aittir.',
+            'Yetkisiz işlem (403): Medya ve belge silme yetkisi yalnızca Kademe 0–2 (Sistem Yöneticisi, Yönetim Kurulu, Teknik Ofis Müdürü, Depo Müdürü) rollerine aittir. / Forbidden (403): Only Tiers 0–2 can delete media or receipts.',
         },
         { status: 403 }
       );
+    }
+
+    if (purpose === 'RECEIPT' || transactionId) {
+      if (!transactionId || !catalogItemId) {
+        return NextResponse.json(
+          { error: 'transaction_id ve catalog_item_id alanları zorunludur.' },
+          { status: 400 }
+        );
+      }
+
+      const { data: targetTx, error: txFetchError } = await supabaseAdmin
+        .from('depot_transactions')
+        .select('*')
+        .eq('transaction_id', transactionId)
+        .eq('catalog_item_id', catalogItemId)
+        .maybeSingle();
+
+      if (txFetchError || !targetTx) {
+        return NextResponse.json(
+          { error: 'Silinecek belge kaydı bulunamadı.' },
+          { status: 404 }
+        );
+      }
+
+      const rawReceiptUrl =
+        typeof targetTx.receipt_document_url === 'string'
+          ? targetTx.receipt_document_url.trim()
+          : '';
+      const marker = `/object/public/${STORAGE_BUCKET}/`;
+      const idx = rawReceiptUrl.indexOf(marker);
+      if (idx !== -1) {
+        const extractedPath = decodeURIComponent(
+          rawReceiptUrl.slice(idx + marker.length).split('?')[0]
+        );
+        if (extractedPath) {
+          await supabaseAdmin.storage
+            .from(STORAGE_BUCKET)
+            .remove([extractedPath]);
+        }
+      }
+
+      const nextUpdate: Record<string, unknown> = {
+        receipt_document_url: null,
+      };
+      if (
+        targetTx.movement_type === 'OPENING_STOCK' &&
+        !String(targetTx.irsaliye_number || '').trim()
+      ) {
+        nextUpdate.delivery_confirmed = false;
+        nextUpdate.confirmed_at = null;
+      }
+
+      const { data: updatedTx, error: txUpdateError } = await supabaseAdmin
+        .from('depot_transactions')
+        .update(nextUpdate)
+        .eq('transaction_id', transactionId)
+        .eq('catalog_item_id', catalogItemId)
+        .select('*')
+        .maybeSingle();
+
+      if (txUpdateError) {
+        return NextResponse.json(
+          { error: 'Belge kaydı temizlenemedi: ' + txUpdateError.message },
+          { status: 500 }
+        );
+      }
+
+      await recordMediaModificationAudit({
+        catalogItemId,
+        actorName: session.fullName || session.email,
+        action: 'RECEIPT_DELETED',
+        details: {
+          transaction_id: transactionId,
+          removed_receipt_url: rawReceiptUrl || null,
+        },
+        notes: 'Removed attached receipt / delivery document',
+      });
+
+      return NextResponse.json({
+        success: true,
+        deleted_transaction_id: transactionId,
+        updated_transaction: updatedTx || null,
+      });
     }
 
     if (!mediaId || !catalogItemId) {

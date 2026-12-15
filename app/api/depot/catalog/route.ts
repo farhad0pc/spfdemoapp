@@ -571,6 +571,84 @@ export async function PATCH(request: NextRequest) {
       );
     }
 
+    // Bulk Category Rename / Reassignment (Strictly Tier 0–2)
+    const bulkAction = typeof body.action === 'string' ? body.action.trim() : '';
+    if (
+      bulkAction === 'RENAME_CATEGORY' ||
+      bulkAction === 'REASSIGN_CATEGORY'
+    ) {
+      const sourceCategory = String(
+        body.old_category || body.source_category || ''
+      ).trim();
+      const targetCategory = String(
+        body.new_category || body.target_category || ''
+      ).trim();
+
+      if (!sourceCategory || !targetCategory) {
+        return NextResponse.json(
+          {
+            error:
+              'Kaynak ve hedef kategori adları zorunludur. / Source and target category names are required.',
+          },
+          { status: 400 }
+        );
+      }
+
+      if (sourceCategory === targetCategory) {
+        return NextResponse.json({
+          success: true,
+          action: bulkAction,
+          source_category: sourceCategory,
+          target_category: targetCategory,
+          updated_count: 0,
+        });
+      }
+
+      const { data: updatedRows, error: catErr } = await supabaseAdmin
+        .from('inventory_catalog')
+        .update({ category: targetCategory })
+        .eq('category', sourceCategory)
+        .select('item_id');
+
+      if (catErr) {
+        return NextResponse.json(
+          {
+            error: 'Kategori güncellenemedi: ' + catErr.message,
+          },
+          { status: 500 }
+        );
+      }
+
+      const updatedCount = Array.isArray(updatedRows) ? updatedRows.length : 0;
+
+      try {
+        await supabaseAdmin.from('user_audit_logs').insert([
+          {
+            actor_user_id: session.userId,
+            target_user_id: session.userId,
+            action_type: bulkAction,
+            changes_payload: {
+              actor_email: session.email,
+              actor_role: effectiveRole,
+              source_category: sourceCategory,
+              target_category: targetCategory,
+              updated_count: updatedCount,
+            },
+          },
+        ]);
+      } catch {
+        // Non-fatal audit fallback
+      }
+
+      return NextResponse.json({
+        success: true,
+        action: bulkAction,
+        source_category: sourceCategory,
+        target_category: targetCategory,
+        updated_count: updatedCount,
+      });
+    }
+
     // Check direct stock-on-hand adjustment authorization strictly against CAN_ADJUST_OR_DELETE_CATALOG_ROLES
     const hasStockAdjustmentParam =
       body.new_quantity_on_hand !== undefined &&

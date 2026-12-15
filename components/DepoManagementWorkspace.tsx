@@ -20,6 +20,7 @@ import MobileBarcodeScannerModal from '@/components/MobileBarcodeScannerModal';
 import ItemDetailsModal, {
   getItemComplianceIssues,
   getComplianceIssueLabel,
+  hasItemReceiptDocument,
 } from '@/components/ItemDetailsModal';
 import DepotCategoryPieChart from '@/components/DepotCategoryPieChart';
 import ConfirmActionModal from '@/components/ConfirmActionModal';
@@ -674,6 +675,16 @@ export default function DepoManagementWorkspace({
     return text.toLocaleLowerCase('tr-TR').trim();
   }, []);
 
+  const documentedItemIds = useMemo(() => {
+    const set = new Set<string>();
+    transactions.forEach((tx) => {
+      if (tx.catalog_item_id && hasItemReceiptDocument(tx.catalog_item_id, [tx])) {
+        set.add(tx.catalog_item_id);
+      }
+    });
+    return set;
+  }, [transactions]);
+
   // Scope-filtered balances WITHOUT category filter (keeps all slices visible & clickable in pie chart)
   const scopedBalancesWithoutCategory = useMemo(() => {
     const query = normalizeText(filterText);
@@ -698,7 +709,10 @@ export default function DepoManagementWorkspace({
       }
       if (
         missingDocsOnly &&
-        getItemComplianceIssues(b.catalog_item).length === 0
+        getItemComplianceIssues(
+          b.catalog_item,
+          documentedItemIds.has(b.catalog_item_id)
+        ).length === 0
       ) {
         return false;
       }
@@ -735,6 +749,7 @@ export default function DepoManagementWorkspace({
     filterDepot,
     filterIkea,
     missingDocsOnly,
+    documentedItemIds,
     depotLocations,
   ]);
 
@@ -880,7 +895,12 @@ export default function DepoManagementWorkspace({
         outOfStockCount++;
       }
 
-      if (getItemComplianceIssues(b.catalog_item).length > 0) {
+      if (
+        getItemComplianceIssues(
+          b.catalog_item,
+          documentedItemIds.has(b.catalog_item_id)
+        ).length > 0
+      ) {
         catalogIncompleteCount++;
       }
 
@@ -910,7 +930,7 @@ export default function DepoManagementWorkspace({
       totalComplianceAlerts,
       assetCount,
     };
-  }, [filteredBalances, transactions, assets, rates]);
+  }, [filteredBalances, transactions, documentedItemIds, assets, rates]);
 
   const activeFilterCount = useMemo(() => {
     let count = 0;
@@ -1809,7 +1829,10 @@ export default function DepoManagementWorkspace({
                   const isLowStock =
                     b.quantity_on_hand <= 0 ||
                     b.quantity_on_hand < b.min_stock_threshold;
-                  const complianceIssues = getItemComplianceIssues(item);
+                  const complianceIssues = getItemComplianceIssues(
+                    item,
+                    documentedItemIds.has(b.catalog_item_id)
+                  );
                   const materialTitle =
                     lang === 'tr'
                       ? item?.item_name_tr
@@ -2043,7 +2066,10 @@ export default function DepoManagementWorkspace({
                       const isLowStock =
                         b.quantity_on_hand <= 0 ||
                         b.quantity_on_hand < b.min_stock_threshold;
-                      const complianceIssues = getItemComplianceIssues(item);
+                      const complianceIssues = getItemComplianceIssues(
+                    item,
+                    documentedItemIds.has(b.catalog_item_id)
+                  );
 
                       return (
                         <tr
@@ -2429,8 +2455,28 @@ export default function DepoManagementWorkspace({
         assets={assets}
         depotLocations={depotLocations}
         availableCategories={availableCategories}
+        catalogItems={allCatalogItems}
         currentRole={currentRole}
         lang={lang}
+        onTransactionsUpdated={(tx, mode) => {
+          setTransactions((prev) => {
+            if (mode === 'UPDATE') {
+              return prev.map((existing) =>
+                existing.transaction_id === tx.transaction_id ? tx : existing
+              );
+            }
+            if (prev.some((e) => e.transaction_id === tx.transaction_id)) {
+              return prev.map((e) =>
+                e.transaction_id === tx.transaction_id ? tx : e
+              );
+            }
+            return [tx, ...prev];
+          });
+        }}
+        onCategoriesMutated={async () => {
+          await fetchLiveDepotData();
+          await onCatalogUpdated?.();
+        }}
         onSaved={async (updatedItem, updatedBalance) => {
           setBalances((prev) => {
             let matched = false;

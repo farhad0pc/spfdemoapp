@@ -2,7 +2,7 @@
 
 /* eslint-disable @next/next/no-img-element */
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   InventoryCatalogItem,
   InventoryItemMedia,
@@ -18,6 +18,8 @@ import { DICTIONARY } from '@/lib/i18n';
 import AttributesEditor from '@/components/AttributesEditor';
 import ItemMediaUploadModal from '@/components/ItemMediaUploadModal';
 import ConfirmActionModal from '@/components/ConfirmActionModal';
+import CategoryCombobox from '@/components/CategoryCombobox';
+import { compressImageToWebP } from '@/lib/imageCompression';
 import { useCurrency } from '@/lib/currencyContext';
 import {
   normalizeDisplayCurrency,
@@ -61,10 +63,42 @@ const CONTROL_CLASS =
 export type ItemComplianceIssue =
   | 'UNPRICED'
   | 'MISSING_METADATA'
+  | 'MISSING_RECEIPT'
   | 'REVIEW_REQUIRED';
 
+export function hasItemReceiptDocument(
+  itemId: string | null | undefined,
+  transactions: DepotTransaction[]
+): boolean {
+  if (!itemId) return false;
+  return transactions.some((tx) => {
+    if (tx.catalog_item_id !== itemId) return false;
+    if (
+      tx.receipt_document_url?.trim() ||
+      tx.irsaliye_doc_url?.trim() ||
+      tx.invoice_doc_url?.trim()
+    ) {
+      return true;
+    }
+    if (
+      tx.movement_type === 'INBOUND_RECEIPT' &&
+      (tx.irsaliye_number?.trim() || tx.invoice_number?.trim())
+    ) {
+      return true;
+    }
+    if (tx.movement_type === 'OPENING_STOCK' && tx.irsaliye_number?.trim()) {
+      return true;
+    }
+    if (tx.movement_type === 'OUTBOUND_HANDOVER' && tx.delivery_confirmed) {
+      return true;
+    }
+    return false;
+  });
+}
+
 export function getItemComplianceIssues(
-  item: InventoryCatalogItem | null | undefined
+  item: InventoryCatalogItem | null | undefined,
+  hasReceiptDoc?: boolean
 ): ItemComplianceIssue[] {
   if (!item) return [];
   const issues: ItemComplianceIssue[] = [];
@@ -85,6 +119,10 @@ export function getItemComplianceIssues(
     issues.push('MISSING_METADATA');
   }
 
+  if (hasReceiptDoc === false) {
+    issues.push('MISSING_RECEIPT');
+  }
+
   if (
     item.lifecycle_status === 'REVIEW_REQUIRED' ||
     item.review_status === 'pending'
@@ -102,6 +140,7 @@ export function getComplianceIssueLabel(
   const t = DICTIONARY[lang].itemDetails;
   if (issue === 'UNPRICED') return t.complianceUnpriced;
   if (issue === 'MISSING_METADATA') return t.complianceMissingMetadata;
+  if (issue === 'MISSING_RECEIPT') return t.complianceMissingReceipt;
   return t.complianceReviewRequired;
 }
 
@@ -130,12 +169,18 @@ interface ItemDetailsModalProps {
   assets: AssetRegisterItem[];
   depotLocations: DepotLocation[];
   availableCategories: string[];
+  catalogItems?: InventoryCatalogItem[];
   currentRole: RoleTier;
   lang: 'tr' | 'en';
   onSaved?: (
     updatedItem: InventoryCatalogItem,
     updatedBalance?: DepotStockBalance | null
   ) => Promise<void> | void;
+  onTransactionsUpdated?: (
+    tx: DepotTransaction,
+    mode: 'ADD' | 'UPDATE'
+  ) => void;
+  onCategoriesMutated?: () => Promise<void> | void;
   onDeleted?: (deletedItemId: string) => Promise<void> | void;
   onScheduleDelete?: (payload: {
     item: InventoryCatalogItem;
@@ -153,9 +198,12 @@ export default function ItemDetailsModal({
   assets,
   depotLocations,
   availableCategories,
+  catalogItems = [],
   currentRole,
   lang,
   onSaved,
+  onTransactionsUpdated,
+  onCategoriesMutated,
   onDeleted,
   onScheduleDelete,
 }: ItemDetailsModalProps) {
@@ -201,6 +249,16 @@ export default function ItemDetailsModal({
   const [mediaActionBusy, setMediaActionBusy] = useState<boolean>(false);
   const [isUploadModalOpen, setIsUploadModalOpen] = useState<boolean>(false);
   const [isLightboxOpen, setIsLightboxOpen] = useState<boolean>(false);
+
+  // Inbound / Delivery Receipts State
+  const [receiptRefInput, setReceiptRefInput] = useState<string>('');
+  const [receiptUploading, setReceiptUploading] = useState<boolean>(false);
+  const [pendingReceiptDelete, setPendingReceiptDelete] = useState<{
+    transactionId: string;
+    url: string;
+    label: string;
+  } | null>(null);
+  const receiptFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Edit Form State
   const [formLegacyCode, setFormLegacyCode] = useState<string>('');
@@ -285,9 +343,24 @@ export default function ItemDetailsModal({
     return assets.filter((a) => a.catalog_item_id === item.item_id);
   }, [assets, item]);
 
+  const hasReceiptDoc = useMemo(
+    () => hasItemReceiptDocument(item?.item_id, transactions),
+    [item?.item_id, transactions]
+  );
+
+  const itemReceipts = useMemo(() => {
+    if (!item) return [];
+    return itemTransactions.filter(
+      (tx) =>
+        Boolean(tx.receipt_document_url?.trim()) ||
+        Boolean(tx.irsaliye_doc_url?.trim()) ||
+        Boolean(tx.invoice_doc_url?.trim())
+    );
+  }, [item, itemTransactions]);
+
   const complianceIssues = useMemo(
-    () => getItemComplianceIssues(item),
-    [item]
+    () => getItemComplianceIssues(item, hasReceiptDoc),
+    [item, hasReceiptDoc]
   );
 
   const activeMediaItem = useMemo(() => {
@@ -390,6 +463,88 @@ export default function ItemDetailsModal({
     } finally {
       setMediaActionBusy(false);
       setPendingMediaDelete(null);
+    }
+  };
+
+  const handleAttachReceiptFile = async (file: File) => {
+    if (!canUploadMedia || receiptUploading) return;
+    setReceiptUploading(true);
+    setErrorMessage(null);
+    try {
+      let fileToUpload: Blob = file;
+      if (file.type.startsWith('image/')) {
+        const compressed = await compressImageToWebP(file, 1280, 0.8);
+        fileToUpload = compressed.file;
+      }
+
+      const formData = new FormData();
+      formData.append('purpose', 'ITEM_RECEIPT');
+      formData.append('catalog_item_id', item.item_id);
+      formData.append(
+        'depot_id',
+        balance?.depot_id || depotLocations[0]?.depot_id || 'DEPOT-PRJ02-MAIN'
+      );
+      if (receiptRefInput.trim()) {
+        formData.append('ref_number', receiptRefInput.trim());
+      }
+      formData.append('actor_role', currentRole);
+      formData.append('file', fileToUpload, file.name || 'receipt-document');
+
+      const res = await fetch('/api/depot/media', {
+        method: 'POST',
+        body: formData,
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        transaction?: DepotTransaction | null;
+      };
+      if (!res.ok) {
+        setErrorMessage(data.error || 'Failed to upload receipt document.');
+        return;
+      }
+      if (data.transaction) {
+        onTransactionsUpdated?.(data.transaction, 'ADD');
+      }
+      setReceiptRefInput('');
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReceiptUploading(false);
+    }
+  };
+
+  const handleExecuteDeleteReceipt = async () => {
+    if (!pendingReceiptDelete || !canDeleteMedia || mediaActionBusy) return;
+    const target = pendingReceiptDelete;
+    setMediaActionBusy(true);
+    setErrorMessage(null);
+    try {
+      const res = await fetch('/api/depot/media', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          purpose: 'RECEIPT',
+          transaction_id: target.transactionId,
+          catalog_item_id: item.item_id,
+          actor_role: currentRole,
+        }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        updated_transaction?: DepotTransaction | null;
+      };
+      if (!res.ok) {
+        setErrorMessage(data.error || 'Failed to delete receipt document.');
+        return;
+      }
+      if (data.updated_transaction) {
+        onTransactionsUpdated?.(data.updated_transaction, 'UPDATE');
+      }
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMediaActionBusy(false);
+      setPendingReceiptDelete(null);
     }
   };
 
@@ -632,6 +787,149 @@ export default function ItemDetailsModal({
   const minThreshold = balance?.min_stock_threshold ?? 5;
   const itemDisplayTitle =
     lang === 'tr' ? item.item_name_tr : item.item_name_en || item.item_name_tr;
+
+  const renderReceiptsSection = () => (
+    <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 dark:border-slate-800 pb-2">
+        <div className="flex items-center gap-2">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
+            {t.secReceipts}
+          </h3>
+          <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+            {itemReceipts.length}
+          </span>
+        </div>
+        {!hasReceiptDoc && (
+          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
+            {td.docsPendingBadge}
+          </span>
+        )}
+      </div>
+
+      {itemReceipts.length === 0 ? (
+        <p className="text-xs font-light text-slate-500 dark:text-slate-400">
+          {t.receiptsEmptyHint}
+        </p>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {itemReceipts.map((tx) => {
+            const docUrl =
+              tx.receipt_document_url?.trim() ||
+              tx.irsaliye_doc_url?.trim() ||
+              tx.invoice_doc_url?.trim() ||
+              '';
+            const isPdf = docUrl.toLowerCase().includes('.pdf');
+            const changedFieldsObj = tx.changed_fields?.fields as
+              | Record<string, unknown>
+              | undefined;
+            const fileName =
+              typeof changedFieldsObj?.file_name === 'string'
+                ? changedFieldsObj.file_name
+                : '';
+            const refLabel =
+              tx.irsaliye_number ||
+              tx.invoice_number ||
+              fileName ||
+              tx.transaction_code;
+
+            return (
+              <div
+                key={`rcpt-${tx.transaction_id}`}
+                className="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {isPdf ? (
+                    <div className="w-10 h-10 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 flex items-center justify-center text-[10px] font-bold text-rose-700 dark:text-rose-300 shrink-0">
+                      PDF
+                    </div>
+                  ) : (
+                    <img
+                      src={docUrl}
+                      alt={refLabel}
+                      loading="lazy"
+                      className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                    />
+                  )}
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                      {refLabel}
+                    </div>
+                    <div className="text-[10px] font-light text-slate-400 truncate">
+                      {isPdf ? t.receiptTypePdf : t.receiptTypeImage} •{' '}
+                      {tx.actor_name || 'System'} •{' '}
+                      {tx.created_at
+                        ? new Date(tx.created_at).toLocaleDateString(
+                            lang === 'tr' ? 'tr-TR' : 'en-US'
+                          )
+                        : '—'}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <a
+                    href={docUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="h-8 px-2.5 rounded-lg text-[11px] font-bold bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/50 dark:hover:bg-blue-900/60 text-blue-700 dark:text-blue-300 inline-flex items-center"
+                  >
+                    {t.receiptViewDoc}
+                  </a>
+                  {canDeleteMedia && tx.receipt_document_url?.trim() && (
+                    <button
+                      type="button"
+                      disabled={mediaActionBusy}
+                      onClick={() =>
+                        setPendingReceiptDelete({
+                          transactionId: tx.transaction_id,
+                          url: docUrl,
+                          label: refLabel,
+                        })
+                      }
+                      title={t.receiptDeleteBtn}
+                      className="h-8 w-8 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/50 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-400 flex items-center justify-center cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {canUploadMedia && (
+        <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+          <input
+            type="text"
+            value={receiptRefInput}
+            onChange={(e) => setReceiptRefInput(e.target.value)}
+            placeholder={t.receiptRefPlaceholder}
+            className="flex-1 h-10 px-3.5 rounded-xl text-xs font-light border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+          />
+          <input
+            ref={receiptFileInputRef}
+            type="file"
+            accept="image/*,application/pdf"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void handleAttachReceiptFile(f);
+              e.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            disabled={receiptUploading}
+            onClick={() => receiptFileInputRef.current?.click()}
+            className="h-10 px-4 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-2xs transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+          >
+            {receiptUploading ? t.receiptUploading : `+ ${t.receiptFileLabel}`}
+          </button>
+        </div>
+      )}
+    </div>
+  );
 
   return (
     <div className="fixed inset-0 z-50 flex items-end md:items-center justify-center md:p-4 bg-slate-900/80 backdrop-blur-sm animate-fade-in font-sans select-none">
@@ -1338,7 +1636,10 @@ export default function ItemDetailsModal({
                 </div>
               </div>
 
-              {/* 3. Specification, Notes & Structured Attributes (Read-Only) */}
+              {/* 3. Uniform Inbound / Delivery Receipts & Documents Section */}
+              {renderReceiptsSection()}
+
+              {/* 4. Specification, Notes & Structured Attributes (Read-Only) */}
               <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400 border-b border-slate-100 dark:border-slate-800 pb-1.5">
                   {t.secSpecs}
@@ -1434,7 +1735,7 @@ export default function ItemDetailsModal({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
                     {t.lblProductDomain}
@@ -1468,35 +1769,19 @@ export default function ItemDetailsModal({
                     ))}
                   </select>
                 </div>
-                <div>
-                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                    {t.lblCategory}
-                  </label>
-                  <input
-                    type="text"
-                    list="catalog-categories-list"
-                    value={formCategory}
-                    onChange={(e) => setFormCategory(e.target.value)}
-                    className={CONTROL_CLASS}
-                  />
-                  <datalist id="catalog-categories-list">
-                    {availableCategories.map((c) => (
-                      <option key={c} value={c} />
-                    ))}
-                  </datalist>
-                </div>
-                <div>
-                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                    {t.lblSubcategory}
-                  </label>
-                  <input
-                    type="text"
-                    value={formSubcategory}
-                    onChange={(e) => setFormSubcategory(e.target.value)}
-                    className={CONTROL_CLASS}
-                  />
-                </div>
               </div>
+
+              <CategoryCombobox
+                category={formCategory}
+                subcategory={formSubcategory}
+                onCategoryChange={setFormCategory}
+                onSubcategoryChange={setFormSubcategory}
+                catalogItems={catalogItems}
+                availableCategories={availableCategories}
+                currentRole={currentRole}
+                lang={lang}
+                onCategoriesMutated={onCategoriesMutated}
+              />
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div>
@@ -1756,6 +2041,9 @@ export default function ItemDetailsModal({
                   </select>
                 </div>
               </div>
+
+              {/* Uniform Inbound / Delivery Receipts & Documents Section in Edit Mode */}
+              {renderReceiptsSection()}
 
               <div>
                 <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
@@ -2113,6 +2401,19 @@ export default function ItemDetailsModal({
         loading={mediaActionBusy}
         onConfirm={handleExecuteDeleteMedia}
         onCancel={() => setPendingMediaDelete(null)}
+      />
+
+      <ConfirmActionModal
+        isOpen={Boolean(pendingReceiptDelete)}
+        variant="danger"
+        title={t.receiptDeleteTitle}
+        description={t.receiptDeleteDesc}
+        contextBadge={pendingReceiptDelete?.label || itemDisplayTitle}
+        confirmLabel={mediaActionBusy ? tc.loading : t.receiptDeleteBtn}
+        cancelLabel={tc.cancel}
+        loading={mediaActionBusy}
+        onConfirm={handleExecuteDeleteReceipt}
+        onCancel={() => setPendingReceiptDelete(null)}
       />
 
       {/* Multi-Source Upload Modal / Bottom Sheet */}

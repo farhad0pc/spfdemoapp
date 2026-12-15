@@ -23,6 +23,7 @@ import { DICTIONARY } from '@/lib/i18n';
 import { generateQrMatrix, generateQrPathD } from '@/lib/qrSvg';
 import AttributesEditor from '@/components/AttributesEditor';
 import WebcamCaptureModal from '@/components/WebcamCaptureModal';
+import CategoryCombobox from '@/components/CategoryCombobox';
 import {
   compressImageToWebP,
   CompressedImageResult,
@@ -1472,13 +1473,8 @@ export default function MobileBarcodeScannerModal({
       let createdTx = (data.transaction as DepotTransaction) || null;
       const createdAsset = (data.asset as AssetRegisterItem) || null;
 
-      // Milestone v3.0.6: Upload optional Opening Stock Receipt (WebP photo or PDF)
-      if (
-        Math.max(0, Number(regInitialQty) || 0) > 0 &&
-        regReceiptFile &&
-        createdItem?.item_id &&
-        createdTx?.transaction_id
-      ) {
+      // Milestone v3.0.6 / v3.1.5: Upload optional Inbound / Opening Stock Receipt (WebP photo or PDF) for ANY item
+      if (regReceiptFile && createdItem?.item_id) {
         try {
           let fileToUpload: Blob = regReceiptFile;
           if (regReceiptFile.type.startsWith('image/')) {
@@ -1490,9 +1486,21 @@ export default function MobileBarcodeScannerModal({
             fileToUpload = compressed.file;
           }
           const receiptFormData = new FormData();
-          receiptFormData.append('purpose', 'OPENING_STOCK_RECEIPT');
+          receiptFormData.append(
+            'purpose',
+            createdTx?.transaction_id ? 'OPENING_STOCK_RECEIPT' : 'ITEM_RECEIPT'
+          );
           receiptFormData.append('catalog_item_id', createdItem.item_id);
-          receiptFormData.append('transaction_id', createdTx.transaction_id);
+          if (createdTx?.transaction_id) {
+            receiptFormData.append('transaction_id', createdTx.transaction_id);
+          }
+          receiptFormData.append(
+            'depot_id',
+            createdBalance?.depot_id || activeDepotId
+          );
+          if (regIrsaliye.trim()) {
+            receiptFormData.append('ref_number', regIrsaliye.trim());
+          }
           receiptFormData.append('actor_role', currentRole);
           receiptFormData.append(
             'file',
@@ -1507,8 +1515,11 @@ export default function MobileBarcodeScannerModal({
           if (receiptRes.ok) {
             const receiptData = (await receiptRes.json()) as {
               receipt_document_url?: string | null;
+              transaction?: DepotTransaction | null;
             };
-            if (receiptData.receipt_document_url) {
+            if (receiptData.transaction) {
+              createdTx = receiptData.transaction;
+            } else if (receiptData.receipt_document_url && createdTx) {
               createdTx = {
                 ...createdTx,
                 receipt_document_url: receiptData.receipt_document_url,
@@ -1518,7 +1529,7 @@ export default function MobileBarcodeScannerModal({
             }
           }
         } catch {
-          // Non-fatal: opening stock remains logged as DOCS PENDING
+          // Non-fatal: item remains flagged as missing receipt until attached
         }
       }
 
@@ -2607,58 +2618,58 @@ export default function MobileBarcodeScannerModal({
               </div>
 
               {/* Primary Classification Filters (Required) */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs bg-white/70 dark:bg-slate-800/50 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
-                <div>
-                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                    {d.lblProject}
-                  </label>
-                  <select
-                    value={regProjectId}
-                    onChange={(e) => setRegProjectId(e.target.value)}
-                    className={`${CONTROL_CLASS} cursor-pointer`}
-                  >
-                    {projectOptions.map((p) => (
-                      <option key={p.project_id} value={p.project_id}>
-                        {p.project_name} ({p.project_id})
+              <div className="space-y-3 text-xs bg-white/70 dark:bg-slate-800/50 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                      {d.lblProject}
+                    </label>
+                    <select
+                      value={regProjectId}
+                      onChange={(e) => setRegProjectId(e.target.value)}
+                      className={`${CONTROL_CLASS} cursor-pointer`}
+                    >
+                      {projectOptions.map((p) => (
+                        <option key={p.project_id} value={p.project_id}>
+                          {p.project_name} ({p.project_id})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                      {d.lblDepotDomain}
+                    </label>
+                    <select
+                      value={regProductDomain}
+                      onChange={(e) => setRegProductDomain(e.target.value)}
+                      className={`${CONTROL_CLASS} cursor-pointer`}
+                    >
+                      <option value="CONSTRUCTION_MATERIALS">
+                        {d.domainConstruction}
                       </option>
-                    ))}
-                  </select>
+                      <option value="FURNISHING_AND_EQUIPMENT">
+                        {d.domainFurnishing}
+                      </option>
+                    </select>
+                  </div>
                 </div>
 
-                <div>
-                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                    {d.lblDepotDomain}
-                  </label>
-                  <select
-                    value={regProductDomain}
-                    onChange={(e) => setRegProductDomain(e.target.value)}
-                    className={`${CONTROL_CLASS} cursor-pointer`}
-                  >
-                    <option value="CONSTRUCTION_MATERIALS">
-                      {d.domainConstruction}
-                    </option>
-                    <option value="FURNISHING_AND_EQUIPMENT">
-                      {d.domainFurnishing}
-                    </option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                    {d.lblCategory}
-                  </label>
-                  <select
-                    value={regCategory}
-                    onChange={(e) => setRegCategory(e.target.value)}
-                    className={`${CONTROL_CLASS} cursor-pointer`}
-                  >
-                    {dynamicCategories.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                <CategoryCombobox
+                  category={regCategory}
+                  subcategory={regSubcategory}
+                  onCategoryChange={setRegCategory}
+                  onSubcategoryChange={setRegSubcategory}
+                  catalogItems={catalogItems}
+                  availableCategories={dynamicCategories}
+                  currentRole={currentRole}
+                  lang={lang}
+                  onCategoriesMutated={onCatalogRefresh}
+                  categoryLabel={d.lblCategory}
+                  subcategoryLabel={d.lblSubcategory}
+                  subcategoryPlaceholder={d.placeholderSubcategory}
+                />
               </div>
 
               {/* Core & Extended Fields Grid */}
@@ -2748,19 +2759,6 @@ export default function MobileBarcodeScannerModal({
                       </option>
                     ))}
                   </select>
-                </div>
-
-                <div>
-                  <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                    {d.lblSubcategory}
-                  </label>
-                  <input
-                    type="text"
-                    value={regSubcategory}
-                    onChange={(e) => setRegSubcategory(e.target.value)}
-                    placeholder={d.placeholderSubcategory}
-                    className={CONTROL_CLASS}
-                  />
                 </div>
 
                 <div>
@@ -2973,57 +2971,55 @@ export default function MobileBarcodeScannerModal({
                   />
                 </div>
 
-                {Math.max(0, Number(regInitialQty) || 0) > 0 && (
-                  <div className="sm:col-span-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <span className="block text-[10px] font-bold uppercase text-slate-600 dark:text-slate-300">
-                          {d.lblOpeningReceipt}
-                        </span>
-                        <span className="block text-[11px] font-light text-slate-500 dark:text-slate-400">
-                          {d.openingReceiptHint}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <input
-                          ref={regReceiptInputRef}
-                          type="file"
-                          accept="image/*,application/pdf"
-                          className="hidden"
-                          onChange={(e) => {
-                            const f = e.target.files?.[0] || null;
-                            setRegReceiptFile(f);
-                            e.target.value = '';
-                          }}
-                        />
+                <div className="sm:col-span-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="block text-[10px] font-bold uppercase text-slate-600 dark:text-slate-300">
+                        {d.lblOpeningReceipt}
+                      </span>
+                      <span className="block text-[11px] font-light text-slate-500 dark:text-slate-400">
+                        {d.openingReceiptHint}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        ref={regReceiptInputRef}
+                        type="file"
+                        accept="image/*,application/pdf"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0] || null;
+                          setRegReceiptFile(f);
+                          e.target.value = '';
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => regReceiptInputRef.current?.click()}
+                        className="h-9 px-3 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-400 transition-colors cursor-pointer"
+                      >
+                        {regReceiptFile
+                          ? d.btnChangeOpeningReceipt
+                          : d.btnUploadOpeningReceipt}
+                      </button>
+                      {regReceiptFile && (
                         <button
                           type="button"
-                          onClick={() => regReceiptInputRef.current?.click()}
-                          className="h-9 px-3 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-400 transition-colors cursor-pointer"
+                          onClick={() => setRegReceiptFile(null)}
+                          className="h-9 px-2.5 rounded-xl text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
                         >
-                          {regReceiptFile
-                            ? d.btnChangeOpeningReceipt
-                            : d.btnUploadOpeningReceipt}
+                          ✕
                         </button>
-                        {regReceiptFile && (
-                          <button
-                            type="button"
-                            onClick={() => setRegReceiptFile(null)}
-                            className="h-9 px-2.5 rounded-xl text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-                          >
-                            ✕
-                          </button>
-                        )}
-                      </div>
+                      )}
                     </div>
-                    {regReceiptFile && (
-                      <div className="flex items-center gap-2 text-[11px] font-mono text-emerald-700 dark:text-emerald-300">
-                        <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
-                        <span className="truncate">{regReceiptFile.name}</span>
-                      </div>
-                    )}
                   </div>
-                )}
+                  {regReceiptFile && (
+                    <div className="flex items-center gap-2 text-[11px] font-mono text-emerald-700 dark:text-emerald-300">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                      <span className="truncate">{regReceiptFile.name}</span>
+                    </div>
+                  )}
+                </div>
 
                 <div className="sm:col-span-2">
                   <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">

@@ -668,3 +668,20 @@ Milestone v2.9.8 is completed and verified clean:
 
 
 
+
+
+---
+
+### Milestone v3.1.5 — Unified Item Card Receipts, All-Item Missing-Document Compliance & Custom Category/Subcategory Combobox (`2026-12-15`)
+
+#### Implemented Changes (Zero SQL Migration)
+- **Track 1 — Uniform "Inbound / Delivery Receipts & Documents" on Every Item Card (`app/api/depot/media/route.ts`, `components/ItemDetailsModal.tsx`, `components/MobileBarcodeScannerModal.tsx`)**:
+  - Extended `POST /api/depot/media` (`purpose: 'ITEM_RECEIPT'` alongside `'OPENING_STOCK_RECEIPT'`) to upload PDF/JPG/PNG/WebP receipts up to 5 MB into the `inventory-media` bucket (`receipts/<item_id>/<uuid>.<ext>`) and record `depot_transactions` entries (`receipt_document_url`, optional `irsaliye_number` / Ref #, `delivery_confirmed: true`) for any item regardless of `quantity_on_hand === 0` or `> 0` (Tiers 0–3).
+  - Extended `DELETE /api/depot/media` (`purpose: 'RECEIPT'`) strictly for Tiers 0–2 (`403` for Tiers 3–4) to purge receipt files from Storage, clear `receipt_document_url`, and log `RECEIPT_DELETED`.
+  - Rendered a uniform **Inbound / Delivery Receipts & Documents** section in both View and Edit modes of `ItemDetailsModal.tsx` (attach with optional Ref #, preview/download, and Tier 0–2 delete confirmation), and unlocked receipt attachment at initial registration in `MobileBarcodeScannerModal.tsx` even when `initial_qty === 0`.
+- **Track 2 — All-Item Missing-Document Compliance (`components/ItemDetailsModal.tsx`, `components/DepoManagementWorkspace.tsx`)**:
+  - Added `hasItemReceiptDocument()` and `'MISSING_RECEIPT'` to `getItemComplianceIssues()` so every item lacking an inbound/delivery receipt or handover confirmation—including `quantity_on_hand === 0` entries—is flagged in KPI 4, the `missingDocsOnly` filter, item badges, and `ItemDetailsModal.tsx`'s **Catalog Compliance Alert** banner, clearing automatically once a receipt is attached.
+- **Track 3 — Custom Searchable Category & Cascading Subcategory Combobox + Depot Category Manager (`components/CategoryCombobox.tsx`, `app/api/depot/catalog/route.ts`, `components/ItemDetailsModal.tsx`, `components/MobileBarcodeScannerModal.tsx`)**:
+  - Replaced the broken `<datalist>` in `ItemDetailsModal.tsx` and native `<select>` + plain subcategory `<input>` in `MobileBarcodeScannerModal.tsx` with `CategoryCombobox.tsx` featuring dual Light/Dark high-contrast popovers, live search, SKU counts, cascading subcategories, and a Tier 0–2 **Manage Categories** panel (Add, Rename via `PATCH /api/depot/catalog` `RENAME_CATEGORY`, and Reassign/Remove via `REASSIGN_CATEGORY`).
+- **Track 4 — Symmetric `EN`/`TR` Localization & Version Bump (`lib/i18n.ts`, `package.json`)**:
+  - Added symmetric `TR`/`EN` strings with clean UTF-8 Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`) and bumped version to `3.1.5` / `v3.1.5`.
