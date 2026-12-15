@@ -724,3 +724,15 @@ Milestone v2.9.8 is completed and verified clean:
   - Added the **Executive Interdepartmental Overview** strip for Tiers 0–1, the **Department Team View** banner for Tier 2, and `<DevDepartmentManagerCard />` inside `view === 'DEV_TOOLS'` for Tier 0 (`SYSTEM_ADMIN`).
 - **Track 5 — Symmetric `EN`/`TR` Localization & Version Bump (`lib/i18n.ts`, `package.json`)**:
   - Added symmetric `TR`/`EN` strings with clean UTF-8 Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`) and bumped version to `3.2.0` / `v3.2.0`.
+
+
+---
+
+### Milestone v3.2.1 — Eliminate Intertwined Desktop Scrollbars in Portfolio Explorer 3-Column Finder (`2026-12-15`)
+
+#### Implemented Changes
+- **Track 1 — Natural-Height Left & Middle Columns + Height-Matched Single-Scroll Right Column (`components/PortfolioWorkspace.tsx`)**:
+  - Removed desktop fixed-height and overflow scroll constraints (`lg:overflow-visible lg:max-h-none`) on Column 1 (`1. PROJECTS`), Column 2 (`2. TYPE & CATEGORY FILTERS`), and both the `BUILDING TYPES` and `CATEGORIES` accordion lists so all projects and filter facets render at full natural height with zero intertwined scrollbars on desktop.
+  - Wrapped Column 3 (`3. MATCHING BUILDINGS`) in an `lg:col-span-5 lg:relative min-w-0` grid cell with an inner `lg:absolute lg:inset-0 flex flex-col` card (`max-h-[460px] lg:max-h-none`), fixed `shrink-0` header, and `flex-1 min-h-0 overflow-y-auto` list so Column 3 matches the exact pixel height of Columns 1 & 2 and acts as the sole scrollable column on desktop.
+- **Track 2 — Version Sync (`package.json`, `lib/i18n.ts`)**:
+  - Bumped version to `3.2.1` / `v3.2.1` while preserving clean UTF-8 Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`).

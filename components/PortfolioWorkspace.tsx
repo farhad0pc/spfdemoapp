@@ -913,7 +913,7 @@ export default function PortfolioWorkspace({
             </span>
           </div>
 
-          <div className="p-2.5 space-y-1.5 overflow-y-auto max-h-[340px] lg:max-h-[430px]">
+          <div className="p-2.5 space-y-1.5 overflow-y-auto max-h-[340px] lg:overflow-visible lg:max-h-none">
             {sortedProjects.map((project) => {
               const isSelected = project.project_id === selectedProjectId;
               const assetCount =
@@ -976,7 +976,7 @@ export default function PortfolioWorkspace({
             )}
           </div>
 
-          <div className="p-3 space-y-3 overflow-y-auto max-h-[430px]">
+          <div className="p-3 space-y-3 overflow-y-auto max-h-[430px] lg:overflow-visible lg:max-h-none">
             {/* Accordion 1: Building Types */}
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 overflow-hidden">
               <div className="px-3 py-2.5 flex items-center justify-between gap-2">
@@ -1022,7 +1022,7 @@ export default function PortfolioWorkspace({
                     placeholder={tp.filterTypesPlaceholder}
                     className="w-full h-9 px-2.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-indigo-500"
                   />
-                  <div className="max-h-40 overflow-y-auto space-y-1 pr-1">
+                  <div className="max-h-40 overflow-y-auto lg:max-h-none lg:overflow-visible space-y-1 pr-1">
                     {visibleTypeFacets.length === 0 ? (
                       <p className="text-[11px] font-light text-slate-400 py-2 text-center">
                         {tp.noFacetMatch}
@@ -1105,7 +1105,7 @@ export default function PortfolioWorkspace({
                     placeholder={tp.filterCategoriesPlaceholder}
                     className="w-full h-9 px-2.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-indigo-500"
                   />
-                  <div className="max-h-40 overflow-y-auto space-y-1 pr-1">
+                  <div className="max-h-40 overflow-y-auto lg:max-h-none lg:overflow-visible space-y-1 pr-1">
                     {visibleCategoryFacets.length === 0 ? (
                       <p className="text-[11px] font-light text-slate-400 py-2 text-center">
                         {tp.noFacetMatch}
@@ -1149,24 +1149,22 @@ export default function PortfolioWorkspace({
           </div>
         </div>
 
-        {/* COLUMN 3: MATCHING BUILDINGS */}
-        <div
-          ref={col3Ref}
-          className="lg:col-span-5 bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-md flex flex-col overflow-hidden min-w-0"
-        >
-          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/60 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <Building2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white truncate">
-                {tp.col3Title}
-              </h2>
+        {/* COLUMN 3: MATCHING BUILDINGS (Sole Desktop Scrollbar Matched to Col 1 & 2 Height) */}
+        <div ref={col3Ref} className="lg:col-span-5 lg:relative min-w-0">
+          <div className="bg-white dark:bg-[#0f172a] rounded-2xl border border-slate-200 dark:border-slate-800 shadow-md flex flex-col overflow-hidden max-h-[460px] lg:max-h-none lg:absolute lg:inset-0">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/60 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <Building2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                <h2 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white truncate">
+                  {tp.col3Title}
+                </h2>
+              </div>
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 shrink-0">
+                {tp.col3Count(filteredBuildings.length, projectBuildings.length)}
+              </span>
             </div>
-            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 shrink-0">
-              {tp.col3Count(filteredBuildings.length, projectBuildings.length)}
-            </span>
-          </div>
 
-          <div className="p-2.5 space-y-1.5 overflow-y-auto max-h-[360px] lg:max-h-[430px]">
+            <div className="p-2.5 space-y-1.5 flex-1 min-h-0 overflow-y-auto">
             {filteredBuildings.length === 0 ? (
               <div className="py-12 px-4 text-center text-xs font-light text-slate-500 dark:text-slate-400">
                 {tp.col3Empty}
@@ -1224,7 +1222,8 @@ export default function PortfolioWorkspace({
                   </button>
                 );
               })
-            )}
+              )}
+            </div>
           </div>
         </div>
       </section>
