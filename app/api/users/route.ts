@@ -8,9 +8,12 @@ import {
   canEditUserDetails,
   canSuspendAccount,
   canViewProtectedRoot,
+  getAssignableTiersForCaller,
   getDefaultModulePermissions,
   getLegacyRoleForDepartmentAndTier,
   isProtectedRootUser,
+  normalizeCanonicalDepartments,
+  normalizeDepartmentCode,
   toLegacyDepartmentColumn,
   validateTier2PermissionGrant,
 } from '@/lib/rbac';
@@ -50,22 +53,13 @@ function apiError(en: string, tr: string, status: number) {
 
 function normalizeTeamRow(raw: Record<string, unknown>): TeamRecord {
   const deptRaw = String(raw.department || 'TECH_OFFICE').toUpperCase();
-  const validDepts: DepartmentCode[] = [
-    'SYSTEM',
-    'EXECUTIVE',
-    'TECH_OFFICE',
-    'PURCHASING',
-    'DEPOT',
-  ];
-  const department: DepartmentCode = validDepts.includes(
-    deptRaw as DepartmentCode
-  )
-    ? (deptRaw as DepartmentCode)
-    : 'TECH_OFFICE';
+  const department: DepartmentCode = normalizeDepartmentCode(deptRaw);
 
   return {
     id: String(raw.id || raw.team_id || ''),
-    name: String(raw.name || raw.team_name || 'Team'),
+    name: String(
+      raw.name || raw.name_en || raw.team_name || raw.code || 'Team'
+    ),
     code:
       raw.code != null
         ? String(raw.code)
@@ -76,6 +70,8 @@ function normalizeTeamRow(raw: Record<string, unknown>): TeamRecord {
     leader_user_id:
       raw.leader_user_id != null
         ? String(raw.leader_user_id)
+        : raw.lead_user_id != null
+        ? String(raw.lead_user_id)
         : raw.leader_id != null
         ? String(raw.leader_id)
         : raw.manager_id != null
@@ -228,7 +224,7 @@ export async function GET(request: NextRequest) {
       const { data: teamRows } = await supabaseAdmin
         .from('teams')
         .select('*')
-        .order('name', { ascending: true });
+        .order('name_en', { ascending: true });
       if (teamRows) {
         teams = (teamRows as Record<string, unknown>[]).map(normalizeTeamRow);
       }
@@ -242,6 +238,23 @@ export async function GET(request: NextRequest) {
     });
 
     const canSeeRoot = canViewProtectedRoot(effectiveRole);
+
+    const enrichedDepartments = normalizeCanonicalDepartments(
+      rawDepartments,
+      allUsersRaw,
+      canSeeRoot
+    );
+
+    const legacyDeptIdToCanonicalId = new Map<string, string>();
+    rawDepartments.forEach((rd) => {
+      const canonicalCode = normalizeDepartmentCode(rd.code);
+      const canonicalRec = enrichedDepartments.find(
+        (ed) => normalizeDepartmentCode(ed.code) === canonicalCode
+      );
+      if (canonicalRec) {
+        legacyDeptIdToCanonicalId.set(rd.id, canonicalRec.id);
+      }
+    });
 
     // Filter protected root + Tier 2 department/tier barrier
     const normalizedUsers = allUsersRaw
@@ -269,6 +282,16 @@ export async function GET(request: NextRequest) {
           : rawOpStatus && VALID_OPERATIONAL_STATUSES.has(rawOpStatus)
           ? rawOpStatus
           : 'ACTIVE';
+        const resolvedDeptId =
+          (u.department_id &&
+            legacyDeptIdToCanonicalId.get(u.department_id)) ||
+          u.department_id ||
+          enrichedDepartments.find(
+            (ed) =>
+              normalizeDepartmentCode(ed.code) ===
+              normalizeDepartmentCode(u.department)
+          )?.id ||
+          null;
 
         return {
           ...u,
@@ -276,7 +299,7 @@ export async function GET(request: NextRequest) {
           phone_number: u.phone_number ?? null,
           job_title: u.job_title ?? null,
           role_title: u.role_title ?? u.job_title ?? null,
-          department_id: u.department_id ?? null,
+          department_id: resolvedDeptId,
           department_role_id: u.department_role_id ?? null,
           module_permissions: u.module_permissions ?? null,
           team_id: u.team_id ?? null,
@@ -300,31 +323,6 @@ export async function GET(request: NextRequest) {
           );
         }
         return true;
-      }
-    );
-
-    const enrichedDepartments: DepartmentCatalogRecord[] = rawDepartments.map(
-      (dept) => {
-        const deptMembers = allUsersRaw.filter(
-          (u) =>
-            (canSeeRoot || !isProtectedRootUser(u)) &&
-            u.account_status !== 'SUSPENDED' &&
-            ((u.department_id && u.department_id === dept.id) ||
-              (!u.department_id &&
-                areDepartmentsEquivalent(u.department, dept.code)))
-        );
-        const explicitHead = dept.head_user_id
-          ? deptMembers.find((m) => m.id === dept.head_user_id)
-          : null;
-        const inferredHead =
-          explicitHead ||
-          deptMembers.find((m) => Number(m.authority_tier) <= 2) ||
-          null;
-        return {
-          ...dept,
-          member_count: deptMembers.length,
-          head_name: inferredHead?.full_name || null,
-        };
       }
     );
 
@@ -529,6 +527,35 @@ export async function PATCH(request: NextRequest) {
     };
     const auditChanges: Record<string, unknown> = {};
 
+    const isSelfTarget =
+      session.userId === targetUser.id ||
+      (Boolean(session.email && targetUser.email) &&
+        session.email.trim().toLowerCase() ===
+          targetUser.email.trim().toLowerCase());
+
+    if (
+      isSelfTarget &&
+      (resolvedNewStatus !== undefined ||
+        resolvedNewOpStatus !== undefined ||
+        (resolvedNewRole && resolvedNewRole !== targetUser.role) ||
+        (requestedTier !== undefined &&
+          Number(requestedTier) !== Number(targetUser.authority_tier)) ||
+        module_permissions !== undefined)
+    ) {
+      return NextResponse.json(
+        {
+          code: 'SELF_MODIFICATION_FORBIDDEN',
+          error:
+            'Forbidden (403): You cannot modify your own authority tier, module permissions, or account status.',
+          error_en:
+            'Forbidden (403): You cannot modify your own authority tier, module permissions, or account status.',
+          error_tr:
+            'Yetkisiz işlem (403): Kendi yetki kademenizi, modül izinlerinizi veya hesap durumunuzu değiştiremezsiniz.',
+        },
+        { status: 403 }
+      );
+    }
+
     // =========================================================================
     // 2. OPTION 1: ACCOUNT SUSPENSION (STRICTLY TIER 0 & TIER 1)
     // =========================================================================
@@ -609,16 +636,18 @@ export async function PATCH(request: NextRequest) {
       module_permissions !== undefined;
 
     if (has4DChanges) {
-      const isSelfEdit =
-        Boolean(session.email && targetUser.email) &&
-        session.email.trim().toLowerCase() ===
-          targetUser.email.trim().toLowerCase();
-
-      if (isSelfEdit && effectiveActorRole !== 'SYSTEM_ADMIN') {
-        return apiError(
-          'Forbidden (403): You cannot modify your own corporate role, authority tier, or permissions.',
-          'Yetkisiz işlem (403): Kendi kurumsal rolünüzü, yetki kademenizi veya izinlerinizi değiştiremezsiniz.',
-          403
+      if (isSelfTarget) {
+        return NextResponse.json(
+          {
+            code: 'SELF_MODIFICATION_FORBIDDEN',
+            error:
+              'Forbidden (403): You cannot modify your own corporate role, authority tier, or permissions.',
+            error_en:
+              'Forbidden (403): You cannot modify your own corporate role, authority tier, or permissions.',
+            error_tr:
+              'Yetkisiz işlem (403): Kendi kurumsal rolünüzü, yetki kademenizi veya izinlerinizi değiştiremezsiniz.',
+          },
+          { status: 403 }
         );
       }
 
@@ -632,6 +661,7 @@ export async function PATCH(request: NextRequest) {
         );
       }
 
+      const assignableTiers = getAssignableTiersForCaller(effectiveActorTier);
       const nextTier = (
         requestedTier !== undefined
           ? Math.min(Math.max(Number(requestedTier), 1), 4)
@@ -648,18 +678,20 @@ export async function PATCH(request: NextRequest) {
         );
       }
 
-      if (effectiveActorTier === 1 && nextTier < 2 && !isTargetRoot) {
+      if (!isTargetRoot && !assignableTiers.includes(nextTier)) {
         return apiError(
-          'Forbidden (403): Executives can only manage and assign Tiers 2–4.',
-          'Yetkisiz işlem (403): Yönetim Kurulu (Tier 1) yalnızca Kademe 2–4 düzenleyebilir.',
+          `Forbidden (403): Tier ${effectiveActorTier} callers may only assign tiers strictly below their own (${assignableTiers.join(', ') || 'none'}).`,
+          `Yetkisiz işlem (403): Kademe ${effectiveActorTier} kullanıcılar yalnızca kendi kademesinin altındaki seviyeleri atayabilir.`,
           403
         );
       }
 
-      if (effectiveActorTier === 2 && (nextTier < 3 || nextTier > 4)) {
+      const targetCurrentTier =
+        targetUser.authority_tier ?? ROLE_METADATA[targetUser.role]?.tier ?? 4;
+      if (effectiveActorTier > 0 && targetCurrentTier <= effectiveActorTier) {
         return apiError(
-          'Forbidden (403): Department managers can only assign Tiers 3–4 within their own department.',
-          'Yetkisiz işlem (403): Departman yöneticileri kendi birimlerinde yalnızca Kademe 3–4 atayabilir.',
+          'Forbidden (403): You cannot modify a user at or above your own authority tier.',
+          'Yetkisiz işlem (403): Kendi kademenizde veya üstündeki bir kullanıcıyı düzenleyemezsiniz.',
           403
         );
       }
@@ -693,9 +725,11 @@ export async function PATCH(request: NextRequest) {
 
       const nextDeptCode = matchedDept?.code || targetUser.department;
       const derivedLegacyRole =
-        resolvedNewRole && ROLE_METADATA[resolvedNewRole]
-          ? resolvedNewRole
-          : getLegacyRoleForDepartmentAndTier(nextDeptCode, nextTier);
+        requestedTier !== undefined
+          ? getLegacyRoleForDepartmentAndTier(nextDeptCode, nextTier)
+          : resolvedNewRole && ROLE_METADATA[resolvedNewRole]
+            ? resolvedNewRole
+            : getLegacyRoleForDepartmentAndTier(nextDeptCode, nextTier);
 
       if (module_permissions !== undefined && module_permissions !== null) {
         if (effectiveActorTier === 2) {
@@ -827,6 +861,40 @@ export async function PATCH(request: NextRequest) {
         `Kullanıcı güncellenemedi: ${updateErr.message}`,
         500
       );
+    }
+
+    // Keep public.user_team_memberships synchronized when department_id or team_id changes
+    const effectiveDeptId =
+      (updates.department_id as string | null | undefined) ??
+      targetUser.department_id ??
+      null;
+    const effectiveTeamId =
+      (updates.team_id as string | null | undefined) ??
+      targetUser.team_id ??
+      null;
+    if (
+      (department_id !== undefined || team_id !== undefined) &&
+      effectiveDeptId
+    ) {
+      try {
+        await supabaseAdmin
+          .from('user_team_memberships')
+          .delete()
+          .eq('user_id', targetUserId)
+          .eq('is_primary', true);
+
+        await supabaseAdmin.from('user_team_memberships').insert([
+          {
+            user_id: targetUserId,
+            department_id: effectiveDeptId,
+            team_id: effectiveTeamId,
+            is_primary: true,
+            assigned_by: actorProfile?.id || session.userId || null,
+          },
+        ]);
+      } catch {
+        // Non-fatal if membership table constraint varies
+      }
     }
 
     await recordGovernanceAuditLog({

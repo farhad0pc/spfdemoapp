@@ -51,7 +51,7 @@ export const DICTIONARY = {
     },
     sidebar: {
       brand: 'CAESAR CENTRAL HUB',
-      version: 'v3.2.1',
+      version: 'v3.2.2',
       subLedger: 'DAHİLİ OPERASYON PORTALI',
       activeSection: 'Operasyon Modülleri',
       roadmapSection: 'Yol Haritası & Yakında',
@@ -853,6 +853,13 @@ export const DICTIONARY = {
       devDefaultTier: 'Varsayılan Kademe',
       devArchive: 'Arşivle',
       devRestore: 'Aktifleştir',
+      selfEditLockedBadge: 'Mevcut Oturum (Kendi Hesabını Düzenleme Kilitli)',
+      step2DeptAndTeam: '2. Departman & Ekip / Alt Birim *',
+      lblTeamSubUnit: 'Ekip / Alt Birim (Opsiyonel)',
+      noTeamSubUnit: '— Genel Departman (Alt Ekip Seçilmedi) —',
+      addTeamBtn: '+ Ekip / Birim Ekle',
+      addTeamPlaceholder: 'Yeni ekip veya alt birim adı...',
+      applyTierDefaultsBtn: 'Kademe Varsayılanlarını Uygula',
     },
     requisitions: {
       title: 'Satın Alma Masası & Alt Defter',
@@ -900,7 +907,7 @@ export const DICTIONARY = {
       submitting: 'Talep Oluşturuluyor...',
     },
     portfolio: {
-      badge: 'PORTFÖY OMURGASI • v3.2.1',
+      badge: 'PORTFÖY OMURGASI • v3.2.2',
       title: 'CAESAR PORTFÖY GEZGİNİ',
       subtitle:
         '8 Kurumsal Proje • 440 Yapı ve Varlık Envanteri • Finder 3 Sütunlu Gezgin',
@@ -1041,7 +1048,7 @@ export const DICTIONARY = {
     },
     sidebar: {
       brand: 'CAESAR CENTRAL HUB',
-      version: 'v3.2.1',
+      version: 'v3.2.2',
       subLedger: 'INTERNAL OPERATIONS PORTAL',
       activeSection: 'Operational Modules',
       roadmapSection: 'Roadmap & Upcoming',
@@ -1842,6 +1849,13 @@ export const DICTIONARY = {
       devDefaultTier: 'Default Tier',
       devArchive: 'Archive',
       devRestore: 'Restore',
+      selfEditLockedBadge: 'Current Session (Self-Edit Locked)',
+      step2DeptAndTeam: '2. Department & Team / Sub-Unit *',
+      lblTeamSubUnit: 'Team / Sub-Unit (Optional)',
+      noTeamSubUnit: '— General Department (No Sub-Unit) —',
+      addTeamBtn: '+ Add Team / Unit',
+      addTeamPlaceholder: 'New team or sub-unit name...',
+      applyTierDefaultsBtn: 'Apply Tier Defaults',
     },
     requisitions: {
       title: 'Requisition Workspace & Sub-Ledger',
@@ -1889,7 +1903,7 @@ export const DICTIONARY = {
       submitting: 'Submitting Requisition...',
     },
     portfolio: {
-      badge: 'PORTFOLIO BACKBONE • v3.2.1',
+      badge: 'PORTFOLIO BACKBONE • v3.2.2',
       title: 'CAESAR PORTFOLIO EXPLORER',
       subtitle:
         '8 Active Projects • 440 Normalized Buildings & Assets • Finder 3-Column Navigator',

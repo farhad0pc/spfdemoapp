@@ -2,8 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { getSessionFromRequest, writeAuthAuditLog } from '@/lib/authSession';
 import {
-  areDepartmentsEquivalent,
   isProtectedRootUser,
+  normalizeCanonicalDepartments,
+  toLegacyDepartmentColumn,
 } from '@/lib/rbac';
 import {
   AuthorityTier,
@@ -87,43 +88,31 @@ export async function GET(request: NextRequest) {
         : (rolesRes.data || []);
 
     const canSeeRoot = isTier0Root(session);
-    const activeUsers = (
-      (usersRes.data || []) as Array<{
-        id: string;
-        email: string;
-        full_name: string;
-        department: string;
-        department_id?: string | null;
-        authority_tier: number;
-        account_status: string;
-        is_protected_root?: boolean | null;
-      }>
-    ).filter((u) => {
-      if (!canSeeRoot && isProtectedRootUser(u)) return false;
-      return u.account_status !== 'SUSPENDED';
-    });
+    const rawUsers = (usersRes.data || []) as Array<{
+      id: string;
+      email: string;
+      full_name: string;
+      department: string;
+      department_id?: string | null;
+      authority_tier: number;
+      account_status: string;
+      is_protected_root?: boolean | null;
+    }>;
 
     const rawDepts = (deptsRes.data || []) as DepartmentCatalogRecord[];
-    const enrichedDepts: DepartmentCatalogRecord[] = rawDepts.map((dept) => {
-      const deptMembers = activeUsers.filter(
-        (u) =>
-          (u.department_id && u.department_id === dept.id) ||
-          (!u.department_id && areDepartmentsEquivalent(u.department, dept.code))
-      );
-      const explicitHead = dept.head_user_id
-        ? activeUsers.find((u) => u.id === dept.head_user_id)
-        : null;
-      const inferredHead =
-        explicitHead ||
-        deptMembers.find((u) => Number(u.authority_tier) <= 2) ||
-        null;
-
-      return {
-        ...dept,
-        member_count: deptMembers.length,
-        head_name: inferredHead?.full_name || null,
-      };
-    });
+    const enrichedDepts = includeInactive
+      ? rawDepts.map((dept) => {
+          const activeUsers = rawUsers.filter(
+            (u) =>
+              (canSeeRoot || !isProtectedRootUser(u)) &&
+              u.account_status !== 'SUSPENDED'
+          );
+          const deptMembers = activeUsers.filter(
+            (u) => u.department_id === dept.id
+          );
+          return { ...dept, member_count: deptMembers.length };
+        })
+      : normalizeCanonicalDepartments(rawDepts, rawUsers, canSeeRoot);
 
     return NextResponse.json({
       departments: enrichedDepts,
@@ -150,6 +139,90 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const body = (await request.json()) as {
+      entity?: 'department' | 'department_role' | 'team';
+      code?: string;
+      name?: string;
+      name_en?: string;
+      name_tr?: string;
+      department?: string;
+      description?: string | null;
+      primary_module_key?: string | null;
+      sort_order?: number;
+      department_id?: string;
+      default_tier?: AuthorityTier;
+    };
+
+    if (body.entity === 'team') {
+      if (session.authorityTier > 1 && session.role !== 'SYSTEM_ADMIN') {
+        return apiError(
+          'Forbidden (403): Creating teams / sub-units is restricted to Tiers 0–1.',
+          'Yetkisiz işlem (403): Ekip / alt birim oluşturma yetkisi yalnızca Kademe 0–1 rollerine aittir.',
+          403
+        );
+      }
+
+      const teamName = (body.name || body.name_en || body.name_tr || '').trim();
+      const teamNameTr = (body.name_tr || teamName).trim();
+      const deptCode = toLegacyDepartmentColumn(body.department || 'TECH_OFFICE');
+      const teamCode = (
+        body.code ||
+        `${deptCode}_${teamName}`
+          .toUpperCase()
+          .replace(/[^A-Z0-9]+/g, '_')
+          .slice(0, 32)
+      ).trim();
+
+      if (!teamName) {
+        return apiError(
+          'Team name is required.',
+          'Ekip / alt birim adı zorunludur.',
+          400
+        );
+      }
+
+      const { data: insertedTeam, error: teamErr } = await supabaseAdmin
+        .from('teams')
+        .insert([
+          {
+            code: teamCode,
+            name_en: teamName,
+            name_tr: teamNameTr,
+            department: deptCode,
+            is_active: true,
+          },
+        ])
+        .select('*')
+        .single();
+
+      if (teamErr) {
+        return apiError(
+          `Failed to create team: ${teamErr.message}`,
+          `Ekip oluşturulamadı: ${teamErr.message}`,
+          500
+        );
+      }
+
+      return NextResponse.json({
+        success: true,
+        team: {
+          id: String(insertedTeam.team_id || insertedTeam.id || ''),
+          name: String(
+            insertedTeam.name_en ||
+              insertedTeam.name ||
+              insertedTeam.code ||
+              teamName
+          ),
+          code: insertedTeam.code ? String(insertedTeam.code) : teamCode,
+          department: deptCode,
+          leader_user_id: insertedTeam.lead_user_id
+            ? String(insertedTeam.lead_user_id)
+            : null,
+          description: null,
+        },
+      });
+    }
+
     if (!isTier0Root(session)) {
       return apiError(
         'Forbidden (403): Department and role catalog mutations are strictly restricted to Tier 0 (System Admin).',
@@ -157,17 +230,6 @@ export async function POST(request: NextRequest) {
         403
       );
     }
-
-    const body = (await request.json()) as {
-      entity?: 'department' | 'department_role';
-      code?: string;
-      name_en?: string;
-      name_tr?: string;
-      primary_module_key?: string | null;
-      sort_order?: number;
-      department_id?: string;
-      default_tier?: AuthorityTier;
-    };
 
     const entity = body.entity === 'department_role' ? 'department_role' : 'department';
 

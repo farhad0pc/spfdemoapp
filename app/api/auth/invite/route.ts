@@ -4,6 +4,7 @@ import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import {
   ROLE_METADATA,
   areDepartmentsEquivalent,
+  getAssignableTiersForCaller,
   getDefaultModulePermissions,
   getLegacyRoleForDepartmentAndTier,
   toLegacyDepartmentColumn,
@@ -116,6 +117,7 @@ async function upsertPendingCorporateProfile(params: {
   targetTier: AuthorityTier;
   departmentId: string | null;
   departmentRoleId: string | null;
+  teamId: string | null;
   roleTitle: string | null;
   modulePermissions: ModulePermissionsMap;
   authUserId: string | null;
@@ -129,6 +131,7 @@ async function upsertPendingCorporateProfile(params: {
     authority_tier: params.targetTier,
     department_id: params.departmentId,
     department_role_id: params.departmentRoleId,
+    team_id: params.teamId,
     role_title: params.roleTitle,
     job_title: params.roleTitle,
     module_permissions: params.modulePermissions,
@@ -180,6 +183,7 @@ export async function POST(request: NextRequest) {
       target_tier?: AuthorityTier;
       department_id?: string | null;
       department_role_id?: string | null;
+      team_id?: string | null;
       role_title?: string | null;
       module_permissions?: ModulePermissionsMap | null;
       actor_role?: RoleTier;
@@ -285,17 +289,13 @@ export async function POST(request: NextRequest) {
       );
     }
     const targetTier = Number(rawTargetTier) as AuthorityTier;
-
-    // Enforce Tier 2 tier-scoping: strictly Tiers 3 & 4 only
-    if (effectiveActorTier === 2 && targetTier < 3) {
+    const assignableTiers = getAssignableTiersForCaller(effectiveActorTier);
+    if (!assignableTiers.includes(targetTier)) {
       return NextResponse.json(
         {
-          error:
-            'Forbidden (403): Department managers (Tier 2) can only invite Tier 3 or Tier 4 team members. / Yetkisiz işlem (403): Departman yöneticileri (Kademe 2) yalnızca Kademe 3 veya 4 davet edebilir.',
-          error_en:
-            'Forbidden (403): Department managers (Tier 2) can only invite Tier 3 or Tier 4 team members.',
-          error_tr:
-            'Yetkisiz işlem (403): Departman yöneticileri (Kademe 2) yalnızca Kademe 3 veya 4 davet edebilir.',
+          error: `Forbidden (403): Tier ${effectiveActorTier} callers may only invite tiers strictly below their own (${assignableTiers.join(', ') || 'none'}).`,
+          error_en: `Forbidden (403): Tier ${effectiveActorTier} callers may only invite tiers strictly below their own (${assignableTiers.join(', ') || 'none'}).`,
+          error_tr: `Yetkisiz işlem (403): Kademe ${effectiveActorTier} kullanıcılar yalnızca kendi kademesinin altındaki seviyeleri davet edebilir.`,
         },
         { status: 403 }
       );
@@ -450,6 +450,7 @@ export async function POST(request: NextRequest) {
       targetTier,
       departmentId: targetDeptRecord?.id || null,
       departmentRoleId: selectedDeptRole?.id || null,
+      teamId: body.team_id?.trim() || null,
       roleTitle,
       modulePermissions: resolvedPermissions,
       authUserId: provisioned.authUserId,

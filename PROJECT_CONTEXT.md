@@ -736,3 +736,22 @@ Milestone v2.9.8 is completed and verified clean:
   - Wrapped Column 3 (`3. MATCHING BUILDINGS`) in an `lg:col-span-5 lg:relative min-w-0` grid cell with an inner `lg:absolute lg:inset-0 flex flex-col` card (`max-h-[460px] lg:max-h-none`), fixed `shrink-0` header, and `flex-1 min-h-0 overflow-y-auto` list so Column 3 matches the exact pixel height of Columns 1 & 2 and acts as the sole scrollable column on desktop.
 - **Track 2 — Version Sync (`package.json`, `lib/i18n.ts`)**:
   - Bumped version to `3.2.1` / `v3.2.1` while preserving clean UTF-8 Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`).
+
+
+---
+
+### Milestone v3.2.2 — Tier 1 Access Elevation Fix, Strict Below-Caller Tier Delegation & Self-Lock, Unified Department + Team/Sub-Unit Assignment & Canonical Department Deduplication (`2026-12-16`)
+
+#### Implemented Changes (Zero SQL Migration)
+- **Track 1 — Strict Below-Caller Tier Hierarchy & Self-Modification Lock (`lib/rbac.ts`, `app/api/users/route.ts`, `app/api/auth/invite/route.ts`)**:
+  - Added `getAssignableTiersForCaller(callerTier)` (`0 → [1,2,3,4]`, `1 → [2,3,4]`, `2 → [3,4]`, `3–4 → []`) and tightened `canInviteRole()` so non-Tier-0 callers can only invite or mutate tiers strictly below their own (`callerTier < targetTier`).
+  - Enforced server-side `SELF_MODIFICATION_FORBIDDEN` (`403`) across `PATCH /api/users` whenever a caller attempts to alter their own `authority_tier`, `role`, `module_permissions`, or `account_status`/`operational_status`.
+  - Fixed `PATCH /api/users` so explicit `authority_tier: 1` elevation persists cleanly via `getLegacyRoleForDepartmentAndTier()` without legacy role downgrading or wiping `module_permissions`, and synchronized `public.user_team_memberships` on `department_id` / `team_id` updates.
+- **Track 2 — Unified Step 2 Department + Team/Sub-Unit, Tier 1 Hydration & Canonical Department Deduplication (`app/api/system/departments/route.ts`, `components/UserDetailDrawer.tsx`, `components/UserManagementWorkspace.tsx`)**:
+  - Added `normalizeCanonicalDepartments()` in `lib/rbac.ts` (applied in `GET /api/system/departments`, `GET /api/users`, and `UserManagementWorkspace.tsx`) mapping legacy `DEPOT_STORAGE → DEPOT` and `TECH_OFFICE → TECHNICAL_OFFICE`, folding member/lead counts into canonical records, and excluding `DEPOT_STORAGE`, `TECH_OFFICE`, and `SYSTEM` from Executive Interdepartmental Overview cards and active department KPI counts.
+  - Added `entity: 'team'` support in `POST /api/system/departments` for Tiers 0–1, removed the legacy `ASSIGNED TEAM / UNIT` (`— Unassigned (General) —`) dropdown from `UserDetailDrawer.tsx`, unified Department + department-filtered Team/Sub-Unit (+ inline `+ Add Team / Unit` creator) in Step 2 across both `UserDetailDrawer.tsx` and the Invitation Modal, fixed `1. ACCESS TIER *` to show `Tier 1` for Tier 0, added an explicit `Apply Tier Defaults` button to preserve custom permissions on department change, and locked/badged the logged-in user's own row/drawer (`Current Session (Self-Edit Locked)`).
+- **Track 3 — Symmetric `EN`/`TR` Localization & Version Bump (`lib/i18n.ts`, `package.json`)**:
+  - Added symmetric `TR`/`EN` strings with clean UTF-8 Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`) and bumped version to `3.2.2` / `v3.2.2`.
+- **Pre-Push Headless RBAC Verification & `public.teams` Schema Alignment (`scripts/verify-rbac-v322.ts`, `app/api/system/departments/route.ts`, `app/api/users/route.ts`)**:
+  - Added strictly typed, reusable headless regression suite (`scripts/verify-rbac-v322.ts`) covering Suites 1–6 (94 live assertions across Tier 0 elevation, strict below-caller hierarchy, self-modification lockout, Tier 2 department/module barriers, invite activation hydration & `user_team_memberships`, operational Read/Write enforcement, `anon` RLS leak checks across 7 tables, and 25-request concurrent burst testing) with zero-SMTP isolation and unconditional FK-safe teardown (`residualTotal: 0`).
+  - Resolved live `public.teams` schema mismatch uncovered by Suite 1: updated `POST /api/system/departments` (`entity: 'team'`) to insert canonical columns (`code`, `name_en`, `name_tr`, `department`, `is_active`) and map `team_id` / `name_en` / `lead_user_id`, and updated `GET /api/users` (`normalizeTeamRow` and `.order('name_en')`) to hydrate teams cleanly without failing on absent `name` / `description` columns.

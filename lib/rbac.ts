@@ -3,6 +3,7 @@ import {
   DepartmentCode,
   AuthorityTier,
   CorporateUserProfile,
+  DepartmentCatalogRecord,
   PermissionLevel,
   PermissionModuleKey,
   ModulePermissionsMap,
@@ -318,10 +319,29 @@ export function canEditUserDetails(
 }
 
 /**
+ * Returns strictly assignable authority tiers for a caller:
+ * - Tier 0: [1, 2, 3, 4]
+ * - Tier 1: [2, 3, 4] (strictly below self)
+ * - Tier 2: [3, 4] (strictly below self, own department only)
+ * - Tiers 3-4: []
+ */
+export function getAssignableTiersForCaller(
+  callerTier: number
+): AuthorityTier[] {
+  if (callerTier === 0) return [1, 2, 3, 4];
+  if (callerTier === 1) return [2, 3, 4];
+  if (callerTier === 2) return [3, 4];
+  return [];
+}
+
+/**
  * Checks if the caller role is authorized to invite/delegate the target role.
  * Strictly forbids inviting or creating additional Tier 0 (SYSTEM_ADMIN) accounts.
- * Tiers 0 & 1 can invite Tiers 1–4 across all departments; Tier 2 can invite Tiers 3–4 within own department.
- * Tiers 3–4 are completely blocked from inviting.
+ * Enforces strict below-caller hierarchy (callerTier < targetTier):
+ * - Tier 0 can invite Tiers 1-4
+ * - Tier 1 can invite Tiers 2-4 across all departments
+ * - Tier 2 can invite Tiers 3-4 within own department
+ * - Tiers 3-4 are completely blocked from inviting.
  */
 export function canInviteRole(actorRole: RoleTier, targetRole: RoleTier): boolean {
   if (targetRole === 'SYSTEM_ADMIN') {
@@ -336,9 +356,9 @@ export function canInviteRole(actorRole: RoleTier, targetRole: RoleTier): boolea
   const target = ROLE_METADATA[targetRole];
   if (!actor || !target) return false;
 
-  // Executive Tier 1 can invite across all departments for Tiers 1-4 (including new Tier 1)
+  // Executive Tier 1 can invite across all departments strictly below self (Tiers 2-4)
   if (actor.tier === 1) {
-    return target.tier >= 1;
+    return target.tier >= 2;
   }
 
   // Division Managers Tier 2 can invite only within their own department at Tiers 3 & 4
@@ -500,6 +520,100 @@ export function canEditDepotStock(role: RoleTier): boolean {
 // =============================================================================
 // MILESTONE v3.2.0: DECOUPLED 4-DIMENSION RBAC & GRANULAR SUB-MODULE ENGINE
 // =============================================================================
+
+export const EXCLUDED_LEGACY_DEPARTMENT_CODES = new Set([
+  'DEPOT_STORAGE',
+  'TECH_OFFICE',
+  'SYSTEM',
+]);
+
+/**
+ * Deduplicates and normalizes raw `public.departments` rows:
+ * - Maps legacy `DEPOT_STORAGE` -> `DEPOT` and `TECH_OFFICE` -> `TECHNICAL_OFFICE`
+ * - Excludes `DEPOT_STORAGE`, `TECH_OFFICE`, and `SYSTEM` from canonical output
+ * - Folds all active member counts & lead names (including users whose `department_id`
+ *   still pointed at a legacy alias row) into the canonical department records.
+ */
+export function normalizeCanonicalDepartments(
+  rawDepts: DepartmentCatalogRecord[],
+  users: Array<{
+    id: string;
+    email: string;
+    full_name: string;
+    department: string;
+    department_id?: string | null;
+    authority_tier: number;
+    account_status?: string | null;
+    is_protected_root?: boolean | null;
+  }>,
+  canSeeRoot: boolean
+): DepartmentCatalogRecord[] {
+  const activeUsers = users.filter((u) => {
+    if (!canSeeRoot && isProtectedRootUser(u)) return false;
+    return (u.account_status || 'ACTIVE').toUpperCase() !== 'SUSPENDED';
+  });
+
+  // Build map from any department UUID (including legacy DEPOT_STORAGE / TECH_OFFICE) -> canonical code
+  const deptIdToCanonicalCode = new Map<string, string>();
+  rawDepts.forEach((d) => {
+    const upper = (d.code || '').trim().toUpperCase();
+    const canonical =
+      upper === 'DEPOT_STORAGE'
+        ? 'DEPOT'
+        : upper === 'TECH_OFFICE'
+          ? 'TECHNICAL_OFFICE'
+          : upper;
+    deptIdToCanonicalCode.set(d.id, canonical);
+  });
+
+  // Filter out excluded legacy codes & deduplicate by canonical code
+  const canonicalDeptsMap = new Map<string, DepartmentCatalogRecord>();
+  const legacyAliasHeads = new Map<string, string>();
+
+  rawDepts.forEach((d) => {
+    const upper = (d.code || '').trim().toUpperCase();
+    if (upper === 'DEPOT_STORAGE' && d.head_user_id) {
+      legacyAliasHeads.set('DEPOT', d.head_user_id);
+    }
+    if (upper === 'TECH_OFFICE' && d.head_user_id) {
+      legacyAliasHeads.set('TECHNICAL_OFFICE', d.head_user_id);
+    }
+    if (EXCLUDED_LEGACY_DEPARTMENT_CODES.has(upper)) {
+      return;
+    }
+    if (!canonicalDeptsMap.has(upper)) {
+      canonicalDeptsMap.set(upper, d);
+    }
+  });
+
+  return Array.from(canonicalDeptsMap.values()).map((dept) => {
+    const deptUpper = (dept.code || '').trim().toUpperCase();
+    const deptMembers = activeUsers.filter((u) => {
+      if (u.department_id && deptIdToCanonicalCode.has(u.department_id)) {
+        return deptIdToCanonicalCode.get(u.department_id) === deptUpper;
+      }
+      if (u.department_id && u.department_id === dept.id) {
+        return true;
+      }
+      return normalizeDepartmentCode(u.department) === deptUpper;
+    });
+
+    const headUserId = dept.head_user_id || legacyAliasHeads.get(deptUpper);
+    const explicitHead = headUserId
+      ? activeUsers.find((m) => m.id === headUserId)
+      : null;
+    const inferredHead =
+      explicitHead ||
+      deptMembers.find((m) => Number(m.authority_tier) <= 2) ||
+      null;
+
+    return {
+      ...dept,
+      member_count: deptMembers.length,
+      head_name: inferredHead?.full_name || null,
+    };
+  });
+}
 
 export function normalizeDepartmentCode(raw?: string | null): DepartmentCode {
   const upper = (raw || '').trim().toUpperCase();

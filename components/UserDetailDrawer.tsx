@@ -20,6 +20,7 @@ import {
   canChangeUserRole,
   canEditUserDetails,
   canSuspendAccount,
+  getAssignableTiersForCaller,
   getDefaultModulePermissions,
   getLegacyRoleForDepartmentAndTier,
   isProtectedRootUser,
@@ -36,12 +37,14 @@ interface UserDetailDrawerProps {
   departmentRoles?: DepartmentRoleRecord[];
   callerDepartmentId?: string | null;
   currentRole: RoleTier;
+  currentUserEmail?: string;
   callerTeamId?: string | null;
   isDevElevated?: boolean;
   lang: 'tr' | 'en';
   onClose: () => void;
   onRequireDevVault?: () => void;
   onUpdated: () => void;
+  onTeamCreated?: (team: TeamRecord) => void;
   onOpenAvatarModal?: (user: CorporateUserProfile) => void;
 }
 
@@ -70,12 +73,14 @@ function UserDetailDrawerContent({
   departmentRoles = [],
   callerDepartmentId = null,
   currentRole,
+  currentUserEmail,
   callerTeamId,
   isDevElevated = false,
   lang,
   onClose,
   onRequireDevVault,
   onUpdated,
+  onTeamCreated,
   onOpenAvatarModal,
 }: Omit<UserDetailDrawerProps, 'isOpen' | 'user'> & {
   user: CorporateUserProfile;
@@ -98,6 +103,9 @@ function UserDetailDrawerContent({
     user.role_title || user.job_title || ''
   );
   const [teamId, setTeamId] = useState<string>(user.team_id || '');
+  const [addingTeamMode, setAddingTeamMode] = useState<boolean>(false);
+  const [newTeamName, setNewTeamName] = useState<string>('');
+  const [creatingTeam, setCreatingTeam] = useState<boolean>(false);
   const [selectedTier, setSelectedTier] = useState<AuthorityTier>(initialTier);
   const [selectedDeptId, setSelectedDeptId] = useState<string>(
     matchedInitialDept?.id || user.department_id || ''
@@ -144,24 +152,34 @@ function UserDetailDrawerContent({
   const tConfirm = DICTIONARY[lang].confirm;
 
   const isRootTarget = isProtectedRootUser(user);
+  const isSelfTarget = Boolean(
+    currentUserEmail &&
+      user.email &&
+      currentUserEmail.trim().toLowerCase() === user.email.trim().toLowerCase()
+  );
   const meta = ROLE_METADATA[user.role];
-  const allowSuspend = canSuspendAccount(currentRole, user);
-  const allowOpStatus = canChangeOperationalStatus(
-    currentRole,
-    user,
-    callerTeamId,
-    callerDepartmentId
-  );
-  const allowRoleChange = canChangeUserRole(
-    currentRole,
-    user,
-    callerDepartmentId
-  );
+  const allowSuspend = !isSelfTarget && canSuspendAccount(currentRole, user);
+  const allowOpStatus =
+    !isSelfTarget &&
+    canChangeOperationalStatus(
+      currentRole,
+      user,
+      callerTeamId,
+      callerDepartmentId
+    );
+  const allowRoleChange =
+    !isSelfTarget && canChangeUserRole(currentRole, user, callerDepartmentId);
   const allowDetailsEdit = canEditUserDetails(
     currentRole,
     user,
     callerTeamId,
     callerDepartmentId
+  );
+  const assignableTiers = getAssignableTiersForCaller(actorTier);
+  const activeDeptCodeForTeams =
+    departments.find((d) => d.id === selectedDeptId)?.code || user.department;
+  const departmentTeams = teams.filter((tm) =>
+    areDepartmentsEquivalent(tm.department, activeDeptCodeForTeams)
   );
   const isAccountSuspended = user.account_status === 'SUSPENDED';
   const isPendingInvite =
@@ -193,6 +211,50 @@ function UserDetailDrawerContent({
       (!selectedDeptId || r.department_id === selectedDeptId) &&
       r.default_tier === selectedTier
   );
+
+  const handleCreateInlineTeam = async () => {
+    const cleanName = newTeamName.trim();
+    if (!cleanName || creatingTeam || actorTier > 1) return;
+    setCreatingTeam(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/system/departments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          entity: 'team',
+          name: cleanName,
+          department: activeDeptCodeForTeams,
+        }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        team?: TeamRecord;
+      };
+      if (!res.ok || !data.team) {
+        setFeedback({
+          type: 'error',
+          text:
+            data.error ||
+            (lang === 'tr'
+              ? 'Ekip oluşturulamadı.'
+              : 'Failed to create team.'),
+        });
+        return;
+      }
+      onTeamCreated?.(data.team);
+      setTeamId(data.team.id);
+      setNewTeamName('');
+      setAddingTeamMode(false);
+    } catch {
+      setFeedback({
+        type: 'error',
+        text: lang === 'tr' ? 'Sunucu hatası.' : 'Network error.',
+      });
+    } finally {
+      setCreatingTeam(false);
+    }
+  };
 
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
@@ -670,6 +732,11 @@ function UserDetailDrawerContent({
                     {lang === 'tr' ? 'Korumalı Root' : 'Protected Root'}
                   </span>
                 )}
+                {isSelfTarget && (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded text-[9px] font-bold uppercase bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
+                    {tdPers.selfEditLockedBadge}
+                  </span>
+                )}
               </div>
               <span className="text-xs font-mono text-slate-500 dark:text-slate-400 block truncate">
                 {user.email}
@@ -855,29 +922,6 @@ function UserDetailDrawerContent({
               </div>
             </div>
 
-            <div>
-              <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
-                {lang === 'tr' ? 'Atanan Ekip / Birim' : 'Assigned Team / Unit'}
-              </label>
-              <select
-                disabled={!allowDetailsEdit}
-                value={teamId}
-                onChange={(e) => setTeamId(e.target.value)}
-                className="w-full min-h-[44px] bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs font-bold text-slate-900 dark:text-white disabled:opacity-60"
-              >
-                <option value="">
-                  {lang === 'tr'
-                    ? '— Ekip Atanmamış (Genel) —'
-                    : '— Unassigned (General) —'}
-                </option>
-                {teams.map((tm) => (
-                  <option key={tm.id} value={tm.id}>
-                    {tm.name} ({tm.department})
-                  </option>
-                ))}
-              </select>
-            </div>
-
             {allowRoleChange && !isRootTarget && (
               <div className="p-3.5 rounded-2xl bg-slate-50/80 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-3">
                 {/* Step 1: Access Tier */}
@@ -915,7 +959,7 @@ function UserDetailDrawerContent({
                     }}
                     className="w-full min-h-[40px] h-10 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 text-xs font-bold text-slate-900 dark:text-white cursor-pointer"
                   >
-                    {(actorTier <= 1 ? [2, 3, 4] : [3, 4]).map((tVal) => (
+                    {assignableTiers.map((tVal) => (
                       <option key={`tier-opt-${tVal}`} value={tVal}>
                         Tier {tVal}
                       </option>
@@ -923,52 +967,93 @@ function UserDetailDrawerContent({
                   </select>
                 </div>
 
-                {/* Step 2: Department / Unit */}
+                {/* Step 2: Department & Team / Sub-Unit */}
                 {departments.length > 0 && (
-                  <div>
-                    <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
-                      {tdPers.step2Department}
-                    </label>
-                    <select
-                      disabled={actorTier === 2}
-                      value={selectedDeptId}
-                      onChange={(e) => {
-                        const nextDId = e.target.value;
-                        setSelectedDeptId(nextDId);
-                        const deptObj = departments.find(
-                          (d) => d.id === nextDId
-                        );
-                        const matchingRole = departmentRoles.find(
-                          (r) =>
-                            r.department_id === nextDId &&
-                            r.default_tier === selectedTier
-                        );
-                        setSelectedDeptRoleId(matchingRole?.id || '');
-                        if (matchingRole && !useCustomRoleTitle) {
-                          setJobTitle(
-                            lang === 'tr'
-                              ? matchingRole.name_tr
-                              : matchingRole.name_en
+                  <div className="space-y-2.5">
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1">
+                        {tdPers.step2DeptAndTeam}
+                      </label>
+                      <select
+                        disabled={actorTier === 2}
+                        value={selectedDeptId}
+                        onChange={(e) => {
+                          const nextDId = e.target.value;
+                          setSelectedDeptId(nextDId);
+                          setTeamId('');
+                          const matchingRole = departmentRoles.find(
+                            (r) =>
+                              r.department_id === nextDId &&
+                              r.default_tier === selectedTier
                           );
-                        }
-                        if (deptObj) {
-                          setModulePermissions(
-                            getDefaultModulePermissions(
-                              selectedTier,
-                              deptObj.code,
-                              deptObj.primary_module_key
-                            )
-                          );
-                        }
-                      }}
-                      className="w-full min-h-[40px] h-10 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 text-xs font-bold text-slate-900 dark:text-white disabled:opacity-60 cursor-pointer"
-                    >
-                      {departments.map((dept) => (
-                        <option key={dept.id} value={dept.id}>
-                          {lang === 'tr' ? dept.name_tr : dept.name_en}
-                        </option>
-                      ))}
-                    </select>
+                          setSelectedDeptRoleId(matchingRole?.id || '');
+                          if (matchingRole && !useCustomRoleTitle) {
+                            setJobTitle(
+                              lang === 'tr'
+                                ? matchingRole.name_tr
+                                : matchingRole.name_en
+                            );
+                          }
+                        }}
+                        className="w-full min-h-[40px] h-10 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 text-xs font-bold text-slate-900 dark:text-white disabled:opacity-60 cursor-pointer"
+                      >
+                        {departments.map((dept) => (
+                          <option key={dept.id} value={dept.id}>
+                            {lang === 'tr' ? dept.name_tr : dept.name_en}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
+                          {tdPers.lblTeamSubUnit}
+                        </label>
+                        {actorTier <= 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setAddingTeamMode((p) => !p)}
+                            className="text-[10px] font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                          >
+                            {tdPers.addTeamBtn}
+                          </button>
+                        )}
+                      </div>
+                      <select
+                        disabled={!allowDetailsEdit}
+                        value={teamId}
+                        onChange={(e) => setTeamId(e.target.value)}
+                        className="w-full min-h-[40px] h-10 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 text-xs font-light text-slate-900 dark:text-white disabled:opacity-60 cursor-pointer"
+                      >
+                        <option value="">{tdPers.noTeamSubUnit}</option>
+                        {departmentTeams.map((tm) => (
+                          <option key={tm.id} value={tm.id}>
+                            {tm.name}
+                          </option>
+                        ))}
+                      </select>
+
+                      {addingTeamMode && actorTier <= 1 && (
+                        <div className="mt-2 flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={newTeamName}
+                            onChange={(e) => setNewTeamName(e.target.value)}
+                            placeholder={tdPers.addTeamPlaceholder}
+                            className="flex-1 h-9 px-3 rounded-lg text-xs font-light bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white"
+                          />
+                          <button
+                            type="button"
+                            disabled={!newTeamName.trim() || creatingTeam}
+                            onClick={() => void handleCreateInlineTeam()}
+                            className="h-9 px-3 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 cursor-pointer shrink-0"
+                          >
+                            {tc.save}
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -1024,9 +1109,26 @@ function UserDetailDrawerContent({
 
                 {/* Step 4: Granular Module & Sub-Module Permissions */}
                 <div>
-                  <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mb-1.5">
-                    {tdPers.step4Permissions}
-                  </label>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <label className="block text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
+                      {tdPers.step4Permissions}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setModulePermissions(
+                          getDefaultModulePermissions(
+                            selectedTier,
+                            selectedDeptRecord?.code || user.department,
+                            selectedDeptRecord?.primary_module_key
+                          )
+                        )
+                      }
+                      className="text-[10px] font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                    >
+                      {tdPers.applyTierDefaultsBtn}
+                    </button>
+                  </div>
                   <ModulePermissionsMatrix
                     value={modulePermissions}
                     onChange={setModulePermissions}
