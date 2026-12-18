@@ -770,3 +770,22 @@ Milestone v2.9.8 is completed and verified clean:
 - **Track 3 — Version Sync (`package.json`, `lib/i18n.ts`)**:
   - Bumped version to `3.2.3` / `v3.2.3` while preserving clean UTF-8 Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`).
 
+
+---
+
+### Milestone v3.2.4 — Enhanced Multi-Tier Barcode Engine (IKEA `tr/tr` → `gb/en`, GS1 Turkey `868`/`869` + Stilevs, Zero-SQL Secondary Barcodes & Link-to-Item UX) (`2026-12-18`)
+
+#### Implemented Changes (Zero SQL Migration)
+- **Track 1 — IKEA Decoder & GS1 Turkey Brand Registry (`lib/gs1TurkeyBrands.ts`)**:
+  - Added pure barcode normalization, GS1 Mod-10 check digit validation, GTIN-14 → EAN-13 unwrapping, and IKEA barcode decoding (`8`-digit, dotted `XXX.XXX.XX`, `14`-digit carton, and `18`-digit carton extracting `articleRaw`, `articleFormatted`, `supplierId`, and `YYWW` production week).
+  - Added strictly verified GS1 Turkey (`868`/`869`) prefix mappings and expanded `TURKISH_BRAND_QUICK_DIRECTORY` featuring **Stilevs**, **Stiller**, Arçelik, Beko, Grundig, Altus, Vestel, Regal, Bosch, Siemens, Profilo, Kumtel, Arzum, Fakir, Karaca, Korkmaz, İstikbal, Bellona, Doğtaş, Yataş / Enza Home, Mondi, Silverline, Ferre, Simfer, Uğur, Bürosit, Viko, Kale, VitrA, Eczacıbaşı, and Faber-Castell.
+- **Track 2 — 5-Layer Accuracy-First Barcode Lookup Waterfall (`app/api/depot/barcode-lookup/route.ts`)**:
+  - Upgraded `GET /api/depot/barcode-lookup` with in-handler `getSessionFromRequest(request)` across 5 layers: Normalize & Classify → Inventory-First (`barcode_ean`, `legacy_code`, `manufacturer_article`, plus JSONB `attributes->alternate_barcodes`) → IKEA public enrichment (`tr/tr` primary → `gb/en` fallback with `3.0s` timeout and deterministic offline fallback) → GS1 Turkey (`868`/`869`) prefix intelligence → bounded `3.0s` free public provider waterfall.
+- **Track 3 — Zero-SQL Secondary Barcode Linking (`app/api/depot/catalog/route.ts`)**:
+  - Added `action: 'LINK_BARCODE'` to `PATCH /api/depot/catalog` gated strictly to Tiers 0–3 (`403` for Tier 4), populating `barcode_ean` if empty or merging deduplicated codes into `attributes.alternate_barcodes: string[]`.
+- **Track 4 — Scanner Symbology Badges & Staging Tray Linking UX (`components/MobileBarcodeScannerModal.tsx`)**:
+  - Added classification badges (`IKEA Article`, `IKEA Carton`, `GS1 TR (868/869)`, `GTIN-14 → EAN-13`), compact IKEA metadata preview card, expanded Turkish brand quick-fill chips (**Stilevs**), and staging tray **`+ Add New Item (Pre-Filled)`** + **`Link to Existing Catalog Item`** inline searchable picker.
+- **Track 5 & Track 6 — Symmetric Localization, Version Sync & Headless Regression Suite (`lib/i18n.ts`, `package.json`, `scripts/verify-barcode-v324.ts`)**:
+  - Added symmetric TR/EN scanner labels with clean UTF-8 Turkish diacritics, bumped version to `3.2.4` / `v3.2.4`, and added strictly typed `scripts/verify-barcode-v324.ts` verifying all 5 barcode regression suites with unconditional `finally` cleanup.
+
+

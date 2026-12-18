@@ -14,6 +14,11 @@ import {
   FALLBACK_RATES_FROM_GBP,
 } from '@/lib/fxRates';
 import { computeNextIkeaSku } from '@/lib/catalogTags';
+import {
+  isUrlOrNonBarcodeNoise,
+  normalizeBarcode,
+  unwrapGtin14ToEan13,
+} from '@/lib/gs1TurkeyBrands';
 
 const TIER_0_TO_2_CATALOG_EDIT_ROLES: RoleTier[] = [
   'SYSTEM_ADMIN',
@@ -559,6 +564,163 @@ export async function PATCH(request: NextRequest) {
       session.role,
       body.actor_role as RoleTier | undefined
     );
+
+    const requestedAction =
+      typeof body.action === 'string' ? body.action.trim() : '';
+
+    // Milestone v3.2.4: Zero-SQL secondary/carton barcode linking (Tiers 0-3 allowed, Tier 4 strictly 403)
+    if (requestedAction === 'LINK_BARCODE') {
+      const canWriteDepot =
+        canEditDepotStock(effectiveRole) ||
+        TIER_0_TO_2_CATALOG_EDIT_ROLES.includes(effectiveRole);
+
+      if (!canWriteDepot) {
+        return NextResponse.json(
+          {
+            error:
+              'Yetkisiz işlem (403): Barkod eşleştirme yetkisi yalnızca Kademe 0–3 depo düzenleme rollerine aittir. / Forbidden (403): Linking barcodes is restricted to Tiers 0–3.',
+            error_tr:
+              'Yetkisiz işlem (403): Barkod eşleştirme yetkisi yalnızca Kademe 0–3 depo düzenleme rollerine aittir.',
+            error_en:
+              'Forbidden (403): Linking barcodes is restricted to Tiers 0–3.',
+          },
+          { status: 403 }
+        );
+      }
+
+      const targetItemId = String(body.item_id || '').trim();
+      const rawBarcode = String(body.barcode || '').trim();
+      if (!targetItemId || !rawBarcode || isUrlOrNonBarcodeNoise(rawBarcode)) {
+        return NextResponse.json(
+          {
+            error:
+              'Geçerli bir item_id ve barkod değeri zorunludur. / A valid item_id and barcode are required.',
+            error_tr: 'Geçerli bir item_id ve barkod değeri zorunludur.',
+            error_en: 'A valid item_id and barcode are required.',
+          },
+          { status: 400 }
+        );
+      }
+
+      const normalized = normalizeBarcode(rawBarcode);
+      if (!normalized) {
+        return NextResponse.json(
+          {
+            error:
+              'Geçersiz barkod formatı (URL veya metin desteklenmez). / Invalid barcode format.',
+            error_tr: 'Geçersiz barkod formatı (URL veya metin desteklenmez).',
+            error_en: 'Invalid barcode format.',
+          },
+          { status: 400 }
+        );
+      }
+
+      const canonicalBarcode = unwrapGtin14ToEan13(normalized) || normalized;
+
+      const { data: existingItem, error: fetchItemErr } = await supabaseAdmin
+        .from('inventory_catalog')
+        .select('*')
+        .eq('item_id', targetItemId)
+        .maybeSingle();
+
+      if (fetchItemErr) {
+        return NextResponse.json(
+          { error: 'Katalog kaydı okunamadı: ' + fetchItemErr.message },
+          { status: 500 }
+        );
+      }
+      if (!existingItem) {
+        return NextResponse.json(
+          { error: 'Katalog kalemi bulunamadı. / Catalog item not found.' },
+          { status: 404 }
+        );
+      }
+
+      const existingBarcodeEan = existingItem.barcode_ean
+        ? String(existingItem.barcode_ean).trim()
+        : '';
+
+      if (existingBarcodeEan === canonicalBarcode) {
+        return NextResponse.json({
+          success: true,
+          action: 'LINK_BARCODE',
+          alreadyLinked: true,
+          linkTarget: 'barcode_ean',
+          linkedBarcode: canonicalBarcode,
+          item: existingItem,
+        });
+      }
+
+      let linkTarget: 'barcode_ean' | 'alternate_barcodes' = 'barcode_ean';
+      const updatePayload: Record<string, unknown> = {
+        updated_at: new Date().toISOString(),
+      };
+
+      if (!existingBarcodeEan) {
+        updatePayload.barcode_ean = canonicalBarcode;
+        linkTarget = 'barcode_ean';
+      } else {
+        const existingAttrs =
+          existingItem.attributes &&
+          typeof existingItem.attributes === 'object' &&
+          !Array.isArray(existingItem.attributes)
+            ? ({ ...existingItem.attributes } as Record<string, unknown>)
+            : {};
+        const prevAlternates = Array.isArray(existingAttrs.alternate_barcodes)
+          ? existingAttrs.alternate_barcodes
+              .map((v) => String(v || '').trim())
+              .filter(Boolean)
+          : [];
+        const dedupedAlternates = Array.from(
+          new Set([...prevAlternates, canonicalBarcode])
+        );
+        existingAttrs.alternate_barcodes = dedupedAlternates;
+        updatePayload.attributes = existingAttrs;
+        linkTarget = 'alternate_barcodes';
+      }
+
+      const { data: updatedItem, error: updateLinkErr } = await supabaseAdmin
+        .from('inventory_catalog')
+        .update(updatePayload)
+        .eq('item_id', targetItemId)
+        .select('*')
+        .single();
+
+      if (updateLinkErr) {
+        return NextResponse.json(
+          { error: 'Barkod eşleştirilemedi: ' + updateLinkErr.message },
+          { status: 500 }
+        );
+      }
+
+      try {
+        await supabaseAdmin.from('user_audit_logs').insert([
+          {
+            actor_user_id: session.userId,
+            target_user_id: session.userId,
+            action_type: 'CATALOG_BARCODE_LINKED',
+            changes_payload: {
+              actor_email: session.email,
+              actor_role: effectiveRole,
+              item_id: targetItemId,
+              link_target: linkTarget,
+              linked_barcode: canonicalBarcode,
+            },
+          },
+        ]);
+      } catch {
+        // Non-fatal audit log
+      }
+
+      return NextResponse.json({
+        success: true,
+        action: 'LINK_BARCODE',
+        alreadyLinked: false,
+        linkTarget,
+        linkedBarcode: canonicalBarcode,
+        item: updatedItem,
+      });
+    }
 
     // Strictly enforce Tier 0, 1, or 2 authority (SYSTEM_ADMIN, EXECUTIVE, TECH_OFFICE_MANAGER, DEPOT_MANAGER)
     if (!TIER_0_TO_2_CATALOG_EDIT_ROLES.includes(effectiveRole)) {

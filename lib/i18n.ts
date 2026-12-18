@@ -51,7 +51,7 @@ export const DICTIONARY = {
     },
     sidebar: {
       brand: 'CAESAR CENTRAL HUB',
-      version: 'v3.2.3',
+      version: 'v3.2.4',
       subLedger: 'DAHİLİ OPERASYON PORTALI',
       activeSection: 'Operasyon Modülleri',
       roadmapSection: 'Yol Haritası & Yakında',
@@ -502,6 +502,21 @@ export const DICTIONARY = {
         'Bu ambalaj mevcut bir envanter ürünüyle eşleşiyor. Tekrar kayıt oluşturmadan önce mevcut ürünü görüntüleyin.',
       btnViewItem: 'Ürünü Görüntüle',
       btnAddNewItem: 'Yeni Ürün Ekle',
+      btnAddNewItemPrefilled: 'Yeni Ürün Ekle (Ön Doldurmalı)',
+      btnLinkToExisting: 'Mevcut Katalog Kalemine Bağla',
+      linkSearchPlaceholder: 'Katalog kalemi ara (isim, SKU, kategori)...',
+      linkConfirmBtn: 'Barkodu Bağla',
+      linkingBarcode: 'Barkod Bağlanıyor...',
+      linkSuccessTitle: 'Barkod Katalog Kalemine Bağlandı',
+      linkNoMatches: 'Eşleşen katalog kalemi bulunamadı.',
+      ikeaBadgeArticle: 'IKEA Ürün Kodu',
+      ikeaBadgeCarton: 'IKEA Koli Barkodu',
+      ikeaPreviewSeries: 'Seri / Ürün',
+      ikeaPreviewSupplier: 'Tedarikçi',
+      ikeaPreviewWeek: 'Üretim Haftası (YYHH)',
+      classificationBadgeEan13: 'EAN-13',
+      classificationBadgeGtin14: 'GTIN-14 → EAN-13',
+      classificationBadgeCode128: 'CODE-128 / ITF-14',
       trayMaxReached:
         'Oturum tepsisi dolu (5/5) — yeni barkod taramak için listeyi temizleyin',
       trayEmptyHint:
@@ -907,7 +922,7 @@ export const DICTIONARY = {
       submitting: 'Talep Oluşturuluyor...',
     },
     portfolio: {
-      badge: 'PORTFÖY OMURGASI • v3.2.3',
+      badge: 'PORTFÖY OMURGASI • v3.2.4',
       title: 'CAESAR PORTFÖY GEZGİNİ',
       subtitle:
         '8 Kurumsal Proje • 440 Yapı ve Varlık Envanteri • Finder 3 Sütunlu Gezgin',
@@ -1048,7 +1063,7 @@ export const DICTIONARY = {
     },
     sidebar: {
       brand: 'CAESAR CENTRAL HUB',
-      version: 'v3.2.3',
+      version: 'v3.2.4',
       subLedger: 'INTERNAL OPERATIONS PORTAL',
       activeSection: 'Operational Modules',
       roadmapSection: 'Roadmap & Upcoming',
@@ -1498,6 +1513,21 @@ export const DICTIONARY = {
         'This packaging already matches an existing inventory item. View the existing item before creating a duplicate.',
       btnViewItem: 'View Item',
       btnAddNewItem: 'Add New Item',
+      btnAddNewItemPrefilled: 'Add New Item (Pre-Filled)',
+      btnLinkToExisting: 'Link to Existing Catalog Item',
+      linkSearchPlaceholder: 'Search catalog item (name, SKU, category)...',
+      linkConfirmBtn: 'Link Barcode',
+      linkingBarcode: 'Linking Barcode...',
+      linkSuccessTitle: 'Barcode Linked to Catalog Item',
+      linkNoMatches: 'No matching catalog items found.',
+      ikeaBadgeArticle: 'IKEA Article',
+      ikeaBadgeCarton: 'IKEA Carton',
+      ikeaPreviewSeries: 'Series / Product',
+      ikeaPreviewSupplier: 'Supplier ID',
+      ikeaPreviewWeek: 'Prod Week (YYWW)',
+      classificationBadgeEan13: 'EAN-13',
+      classificationBadgeGtin14: 'GTIN-14 → EAN-13',
+      classificationBadgeCode128: 'CODE-128 / ITF-14',
       trayMaxReached:
         'Session tray full (5/5) — clear tray to scan additional barcodes',
       trayEmptyHint:
@@ -1903,7 +1933,7 @@ export const DICTIONARY = {
       submitting: 'Submitting Requisition...',
     },
     portfolio: {
-      badge: 'PORTFOLIO BACKBONE • v3.2.3',
+      badge: 'PORTFOLIO BACKBONE • v3.2.4',
       title: 'CAESAR PORTFOLIO EXPLORER',
       subtitle:
         '8 Active Projects • 440 Normalized Buildings & Assets • Finder 3-Column Navigator',

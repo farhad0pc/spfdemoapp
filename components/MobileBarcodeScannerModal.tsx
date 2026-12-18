@@ -37,6 +37,17 @@ import {
   normalizeDisplayCurrency,
 } from '@/lib/fxRates';
 import { computeNextIkeaSku } from '@/lib/catalogTags';
+import {
+  BarcodeClassification,
+  TURKISH_BRAND_QUICK_DIRECTORY,
+  classifyBarcodeCode,
+  isEligibleBarcodeForLookup,
+  normalizeBarcode,
+  parseIkeaBarcode,
+  resolveGs1TurkeyPrefix,
+  unwrapGtin14ToEan13,
+} from '@/lib/gs1TurkeyBrands';
+import { canEditDepotStock } from '@/lib/rbac';
 
 const CONTROL_CLASS =
   'w-full min-h-[44px] h-11 sm:h-10 px-3.5 py-2 rounded-xl text-xs font-light border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500';
@@ -45,25 +56,8 @@ const MAX_STAGED_BARCODES = 5;
 const PREFERRED_CAMERA_STORAGE_KEY = 'caesar_preferred_camera_id';
 const REMOTE_SCAN_COOLDOWN_MS = 2500;
 
-const TURKISH_BRAND_QUICK_CHIPS = [
-  { label: 'Stiller', value: 'STILLER', featured: true },
-  { label: 'Bürosit', value: 'BÜROSİT', featured: false },
-  { label: 'Faber-Castell', value: 'FABER-CASTELL', featured: false },
-  { label: 'Viko', value: 'VİKO', featured: false },
-  { label: 'Kale', value: 'KALE', featured: false },
-  { label: 'Eczacıbaşı', value: 'ECZACIBAŞI', featured: false },
-  { label: 'Vitra', value: 'VİTRA', featured: false },
-  { label: 'Arçelik', value: 'ARÇELİK', featured: false },
-] as const;
-
 function isTurkishGs1Barcode(rawCode: string): boolean {
-  const digits = rawCode.trim().replace(/[\s-]+/g, '');
-  if (!/^\d+$/.test(digits)) return false;
-  const ean13 = digits.length === 14 ? digits.slice(1) : digits;
-  return (
-    ean13.length === 13 &&
-    (ean13.startsWith('868') || ean13.startsWith('869'))
-  );
+  return resolveGs1TurkeyPrefix(rawCode).isTurkishGs1;
 }
 
 export interface RemoteScanBridgeSession {
@@ -86,10 +80,26 @@ export type StagedBarcodeStatus =
   | 'PUBLIC_MATCH'
   | 'UNLISTED';
 
+export interface IkeaPreviewMetadata {
+  articleNumber: string;
+  rawArticle: string;
+  seriesName?: string;
+  typeName?: string;
+  measurements?: string;
+  colorVariant?: string;
+  supplierId?: string;
+  productionWeek?: string;
+  isCarton: boolean;
+  localeSource?: string;
+  productUrl?: string;
+  imageUrl?: string;
+}
+
 export interface StagedBarcodeEntry {
   code: string;
   format: string;
   status: StagedBarcodeStatus;
+  classification?: BarcodeClassification;
   inventoryItem?: InventoryCatalogItem;
   inventoryAsset?: AssetRegisterItem;
   publicSuggestion?: {
@@ -100,6 +110,8 @@ export interface StagedBarcodeEntry {
     categoryHint?: string;
     imageUrl?: string;
   };
+  ikeaMetadata?: IkeaPreviewMetadata | null;
+  suggestedDomain?: 'CONSTRUCTION_MATERIALS' | 'FURNISHING_AND_EQUIPMENT';
   gs1CountryCode?: string | null;
   isTurkishGs1?: boolean;
   skippedExternalReason?: 'URL_OR_NON_GTIN';
@@ -107,36 +119,10 @@ export interface StagedBarcodeEntry {
 }
 
 /**
- * Client-side mirror of the URL / Non-GTIN guard to skip wasted external requests.
+ * Client-side mirror of the URL / Non-GTIN guard (allows IKEA 8/14/18-digit & XXX.XXX.XX).
  */
 function isEligibleForExternalLookup(rawCode: string): boolean {
-  const code = rawCode.trim();
-  if (!code || code.length < 6 || code.length > 32) return false;
-
-  const lower = code.toLowerCase();
-  if (
-    lower.startsWith('http://') ||
-    lower.startsWith('https://') ||
-    lower.startsWith('www.') ||
-    lower.includes('://') ||
-    /\s/.test(code)
-  ) {
-    return false;
-  }
-
-  if (/^\d{8,14}$/.test(code)) {
-    return true;
-  }
-
-  if (/\.[a-z]{2,}(\/|$)/i.test(code)) {
-    return false;
-  }
-
-  if (/^[A-Za-z0-9][A-Za-z0-9._-]{5,31}$/.test(code) && /\d/.test(code)) {
-    return true;
-  }
-
-  return false;
+  return isEligibleBarcodeForLookup(rawCode);
 }
 
 /**
@@ -275,7 +261,7 @@ export default function MobileBarcodeScannerModal({
     format: string;
   } | null>(null);
 
-  // Milestone v2.9.1: Multi-Barcode Session Staging Tray & Single-Barcode Guardrail
+  // Milestone v2.9.1 / v3.2.4: Multi-Barcode Session Staging Tray, Single-Barcode Guardrail & Inline Link-to-Item
   const [manualInput, setManualInput] = useState<string>('');
   const [scanFlash, setScanFlash] = useState<boolean>(false);
   const [detectedBarcodes, setDetectedBarcodes] = useState<
@@ -284,6 +270,10 @@ export default function MobileBarcodeScannerModal({
   const [selectedNewBarcode, setSelectedNewBarcode] = useState<string | null>(
     null
   );
+  const [linkPickerOpen, setLinkPickerOpen] = useState<boolean>(false);
+  const [linkSearchQuery, setLinkSearchQuery] = useState<string>('');
+  const [linkingBarcode, setLinkingBarcode] = useState<boolean>(false);
+  const [linkError, setLinkError] = useState<string | null>(null);
 
   // External Lookup Badge in Manual Add form
   const [externalLookingUp, setExternalLookingUp] = useState<boolean>(false);
@@ -477,10 +467,21 @@ export default function MobileBarcodeScannerModal({
       setScanFlash(true);
       setTimeout(() => setScanFlash(false), 220);
 
+      const normalizedScanned = normalizeBarcode(clean);
+      const unwrappedScanned = normalizedScanned
+        ? unwrapGtin14ToEan13(normalizedScanned)
+        : null;
+      const parsedIkea = parseIkeaBarcode(clean);
+      const initialClassification = classifyBarcodeCode(clean, format);
+      const initialGs1 = resolveGs1TurkeyPrefix(unwrappedScanned || clean);
+
       const initialEntry: StagedBarcodeEntry = {
         code: clean,
         format: format || 'MANUAL',
         status: 'CHECKING',
+        classification: initialClassification,
+        gs1CountryCode: initialGs1.gs1CountryCode,
+        isTurkishGs1: initialGs1.isTurkishGs1,
         detectedAt: Date.now(),
       };
 
@@ -504,24 +505,48 @@ export default function MobileBarcodeScannerModal({
         );
       };
 
+      const candidateKeys = new Set<string>([dedupeKey]);
+      if (normalizedScanned) candidateKeys.add(normalizedScanned.toLowerCase());
+      if (unwrappedScanned) candidateKeys.add(unwrappedScanned.toLowerCase());
+      if (parsedIkea?.isIkea) {
+        candidateKeys.add(parsedIkea.articleRaw.toLowerCase());
+        candidateKeys.add(parsedIkea.articleFormatted.toLowerCase());
+      }
+
       // =========================================================
       // PRIORITY 1: EXISTING SUPABASE INVENTORY (ALWAYS WINS)
       // =========================================================
       let foundAsset = assetRegister.find(
         (a) =>
-          a.serial_number.toLowerCase() === dedupeKey ||
-          a.asset_tag.toLowerCase() === dedupeKey ||
-          (a.barcode_ean && a.barcode_ean.toLowerCase() === dedupeKey)
+          candidateKeys.has(a.serial_number.toLowerCase()) ||
+          candidateKeys.has(a.asset_tag.toLowerCase()) ||
+          Boolean(
+            a.barcode_ean && candidateKeys.has(a.barcode_ean.toLowerCase())
+          )
       );
 
-      let foundCatalog = catalogItems.find(
-        (c) =>
-          (c.barcode_ean && c.barcode_ean.toLowerCase() === dedupeKey) ||
-          (c.legacy_code && c.legacy_code.toLowerCase() === dedupeKey) ||
-          (c.manufacturer_article &&
-            c.manufacturer_article.toLowerCase() === dedupeKey) ||
-          c.item_id === clean
-      );
+      let foundCatalog = catalogItems.find((c) => {
+        if (c.barcode_ean && candidateKeys.has(c.barcode_ean.toLowerCase())) {
+          return true;
+        }
+        if (c.legacy_code && candidateKeys.has(c.legacy_code.toLowerCase())) {
+          return true;
+        }
+        if (
+          c.manufacturer_article &&
+          candidateKeys.has(c.manufacturer_article.toLowerCase())
+        ) {
+          return true;
+        }
+        if (c.item_id === clean) return true;
+        const rawAlternates = c.attributes?.alternate_barcodes;
+        if (Array.isArray(rawAlternates)) {
+          return rawAlternates.some((alt) =>
+            candidateKeys.has(String(alt || '').trim().toLowerCase())
+          );
+        }
+        return false;
+      });
 
       // Query live Supabase tables if not in local cache
       if (!foundCatalog && !foundAsset) {
@@ -602,37 +627,57 @@ export default function MobileBarcodeScannerModal({
 
       try {
         const res = await fetch(
-          `/api/depot/barcode-lookup?code=${encodeURIComponent(clean)}`
+          `/api/depot/barcode-lookup?code=${encodeURIComponent(clean)}&format=${encodeURIComponent(format || 'MANUAL')}`
         );
         if (res.ok) {
           const data = (await res.json()) as {
             foundInCatalog?: boolean;
             catalogItem?: InventoryCatalogItem | null;
             found?: boolean;
+            classification?: BarcodeClassification;
             name?: string;
             brand?: string;
             specification?: string;
             source?: string;
+            suggestedDomain?:
+              | 'CONSTRUCTION_MATERIALS'
+              | 'FURNISHING_AND_EQUIPMENT';
+            suggestedCategory?: string | null;
+            ikeaMetadata?: IkeaPreviewMetadata | null;
             gs1CountryCode?: string | null;
             isTurkishGs1?: boolean;
             skippedReason?: 'URL_OR_NON_GTIN';
             publicMatch?: {
               found?: boolean;
               source?: string;
+              classification?: BarcodeClassification;
               title?: string;
               brand?: string;
               categoryHint?: string;
+              suggestedDomain?:
+                | 'CONSTRUCTION_MATERIALS'
+                | 'FURNISHING_AND_EQUIPMENT';
               specification?: string;
               imageUrl?: string;
               gs1CountryCode?: string | null;
               isTurkishGs1?: boolean;
+              ikeaMetadata?: IkeaPreviewMetadata | null;
             };
           };
+
+          const resolvedClassification =
+            data.publicMatch?.classification ||
+            data.classification ||
+            initialClassification;
+          const resolvedIkeaMeta =
+            data.publicMatch?.ikeaMetadata ?? data.ikeaMetadata ?? null;
 
           if (data.foundInCatalog && data.catalogItem) {
             updateEntry({
               status: 'INVENTORY_MATCH',
+              classification: 'INVENTORY_MATCH',
               inventoryItem: data.catalogItem,
+              ikeaMetadata: resolvedIkeaMeta,
               gs1CountryCode: data.gs1CountryCode ?? null,
               isTurkishGs1: Boolean(data.isTurkishGs1),
             });
@@ -650,16 +695,21 @@ export default function MobileBarcodeScannerModal({
           if (isPublicHit) {
             updateEntry({
               status: 'PUBLIC_MATCH',
+              classification: resolvedClassification,
               gs1CountryCode: resolvedGs1Country,
               isTurkishGs1: resolvedTurkishGs1,
+              ikeaMetadata: resolvedIkeaMeta,
+              suggestedDomain:
+                pm?.suggestedDomain || data.suggestedDomain || undefined,
               publicSuggestion: {
                 name: pm?.title || data.name,
                 brand: pm?.brand || data.brand,
                 specification:
                   pm?.specification || data.specification || pm?.categoryHint,
                 source: pm?.source || data.source || 'Public Directory',
-                categoryHint: pm?.categoryHint,
-                imageUrl: pm?.imageUrl,
+                categoryHint:
+                  pm?.categoryHint || data.suggestedCategory || undefined,
+                imageUrl: pm?.imageUrl || resolvedIkeaMeta?.imageUrl,
               },
             });
             return;
@@ -667,8 +717,10 @@ export default function MobileBarcodeScannerModal({
 
           updateEntry({
             status: 'UNLISTED',
+            classification: resolvedClassification,
             gs1CountryCode: resolvedGs1Country,
             isTurkishGs1: resolvedTurkishGs1,
+            ikeaMetadata: resolvedIkeaMeta,
             skippedExternalReason: data.skippedReason,
           });
           return;
@@ -1034,6 +1086,9 @@ export default function MobileBarcodeScannerModal({
         remoteLastSentMapRef.current.clear();
         setDetectedBarcodes([]);
         setSelectedNewBarcode(null);
+        setLinkPickerOpen(false);
+        setLinkSearchQuery('');
+        setLinkError(null);
         setCameraPaused(false);
         setIsRegistering(false);
         setIsRefWebcamOpen(false);
@@ -1379,7 +1434,7 @@ export default function MobileBarcodeScannerModal({
     [newBarcodeEntries, effectiveSelectedNewBarcode]
   );
 
-  // Explicit "Add New Item" transition using strictly the ONE selected barcode
+  // Explicit "Add New Item (Pre-Filled)" transition using strictly the ONE selected barcode
   const handleProceedToAddNewItem = (
     targetEntry?: StagedBarcodeEntry | null
   ) => {
@@ -1388,19 +1443,72 @@ export default function MobileBarcodeScannerModal({
 
     stopDesktopPhoneBridge();
     setCameraPaused(true);
-    setRegBarcode(entry.code);
-    setRegLegacyCode('');
-    setRegIsIkea(false);
-    setAutoGeneratedIkeaSku(null);
+    setLinkPickerOpen(false);
+    setLinkError(null);
+
+    const parsedIkea = entry.ikeaMetadata
+      ? null
+      : parseIkeaBarcode(entry.code);
+    const isIkeaDetected = Boolean(
+      entry.ikeaMetadata ||
+        parsedIkea?.isIkea ||
+        entry.classification === 'IKEA_ARTICLE' ||
+        entry.classification === 'IKEA_CARTON'
+    );
+
+    const nextBarcode =
+      entry.ikeaMetadata?.rawArticle ||
+      parsedIkea?.articleRaw ||
+      unwrapGtin14ToEan13(entry.code) ||
+      entry.code;
+    setRegBarcode(nextBarcode);
+
+    if (isIkeaDetected) {
+      const nextIkeaSku = computeNextIkeaSku(catalogItems);
+      setRegIsIkea(true);
+      setAutoGeneratedIkeaSku(nextIkeaSku);
+      setRegLegacyCode(nextIkeaSku);
+      setRegProductDomain('FURNISHING_AND_EQUIPMENT');
+      setRegAttributes({
+        ikea_article_no:
+          entry.ikeaMetadata?.articleNumber ||
+          parsedIkea?.articleFormatted ||
+          nextBarcode,
+        ...(entry.ikeaMetadata?.supplierId || parsedIkea?.supplierId
+          ? {
+              ikea_supplier_id:
+                entry.ikeaMetadata?.supplierId || parsedIkea?.supplierId,
+            }
+          : {}),
+        ...(entry.ikeaMetadata?.productionWeek || parsedIkea?.productionWeek
+          ? {
+              ikea_prod_week:
+                entry.ikeaMetadata?.productionWeek ||
+                parsedIkea?.productionWeek,
+            }
+          : {}),
+      });
+    } else {
+      setRegIsIkea(false);
+      setAutoGeneratedIkeaSku(null);
+      setRegLegacyCode('');
+      setRegAttributes({});
+      if (entry.suggestedDomain) {
+        setRegProductDomain(entry.suggestedDomain);
+      }
+    }
+
     setRegNameTr(entry.publicSuggestion?.name || '');
     setRegNameEn(entry.publicSuggestion?.name || '');
-    setRegBrandModel(entry.publicSuggestion?.brand || '');
+    setRegBrandModel(
+      entry.publicSuggestion?.brand || (isIkeaDetected ? 'IKEA' : '')
+    );
     setRegSpec(entry.publicSuggestion?.specification || '');
+    setRegProductUrl(entry.ikeaMetadata?.productUrl || '');
     setExternalSuggestionSource(entry.publicSuggestion?.source || null);
     setExternalLookupMissed(
       entry.status === 'UNLISTED' && !entry.publicSuggestion?.source
     );
-    setRegAttributes({});
     setRegRefPhoto(null);
     setRegError(null);
     setRegSuccessMessage(null);
@@ -1410,6 +1518,86 @@ export default function MobileBarcodeScannerModal({
 
     if (entry.status === 'CHECKING' && isEligibleForExternalLookup(entry.code)) {
       void triggerManualExternalLookup(entry.code);
+    }
+  };
+
+  const canModifyDepotCatalog =
+    canEditDepotStock(currentRole) || currentRole === 'TECH_OFFICE_MANAGER';
+
+  const linkableCatalogResults = useMemo(() => {
+    const q = linkSearchQuery.trim().toLowerCase();
+    const list = q
+      ? catalogItems.filter(
+          (c) =>
+            c.item_name_tr.toLowerCase().includes(q) ||
+            (c.item_name_en && c.item_name_en.toLowerCase().includes(q)) ||
+            (c.legacy_code && c.legacy_code.toLowerCase().includes(q)) ||
+            (c.category && c.category.toLowerCase().includes(q)) ||
+            (c.brand_model && c.brand_model.toLowerCase().includes(q))
+        )
+      : catalogItems;
+    return list.slice(0, 12);
+  }, [catalogItems, linkSearchQuery]);
+
+  const handleLinkBarcodeToItem = async (
+    targetItem: InventoryCatalogItem,
+    barcodeToLink: string
+  ) => {
+    if (!canModifyDepotCatalog || linkingBarcode) return;
+    setLinkingBarcode(true);
+    setLinkError(null);
+    try {
+      const res = await fetch('/api/depot/catalog', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'LINK_BARCODE',
+          item_id: targetItem.item_id,
+          barcode: barcodeToLink,
+          actor_role: currentRole,
+        }),
+      });
+      const data = (await res.json()) as {
+        success?: boolean;
+        item?: InventoryCatalogItem;
+        error?: string;
+      };
+      if (!res.ok || !data.item) {
+        setLinkError(
+          data.error ||
+            (lang === 'tr'
+              ? 'Barkod eşleştirilemedi.'
+              : 'Failed to link barcode.')
+        );
+        return;
+      }
+
+      const updatedItem = data.item;
+      const matchKey = barcodeToLink.trim().toLowerCase();
+      setDetectedBarcodes((prev) =>
+        prev.map((e) =>
+          e.code.toLowerCase() === matchKey
+            ? {
+                ...e,
+                status: 'INVENTORY_MATCH',
+                classification: 'INVENTORY_MATCH',
+                inventoryItem: updatedItem,
+              }
+            : e
+        )
+      );
+      setLinkPickerOpen(false);
+      setLinkSearchQuery('');
+      await onCatalogRefresh?.();
+      playBeep();
+      onShowToast?.(
+        d.linkSuccessTitle,
+        `${updatedItem.legacy_code} • ${lang === 'tr' ? updatedItem.item_name_tr : updatedItem.item_name_en || updatedItem.item_name_tr}`
+      );
+    } catch (err: unknown) {
+      setLinkError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLinkingBarcode(false);
     }
   };
 
@@ -2465,6 +2653,30 @@ export default function MobileBarcodeScannerModal({
                                       {formatBarcodeTypeLabel(entry.format)}
                                     </span>
 
+                                    {entry.classification === 'IKEA_ARTICLE' && (
+                                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-900 dark:bg-sky-950/70 dark:text-sky-300 border border-sky-300 dark:border-sky-800">
+                                        {d.ikeaBadgeArticle}
+                                      </span>
+                                    )}
+
+                                    {entry.classification === 'IKEA_CARTON' && (
+                                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-900 dark:bg-sky-950/70 dark:text-sky-300 border border-sky-300 dark:border-sky-800">
+                                        {d.ikeaBadgeCarton}
+                                      </span>
+                                    )}
+
+                                    {entry.isTurkishGs1 && (
+                                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300 border border-rose-300 dark:border-rose-800">
+                                        TR • {d.gs1TurkeyBadge}
+                                      </span>
+                                    )}
+
+                                    {entry.classification === 'GTIN_14' && (
+                                      <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-950/70 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                                        {d.classificationBadgeGtin14}
+                                      </span>
+                                    )}
+
                                     {isSelected && newBarcodeEntries.length > 1 && (
                                       <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400">
                                         • {d.selectedForNewItem}
@@ -2475,6 +2687,43 @@ export default function MobileBarcodeScannerModal({
                                   <div className="text-xs font-mono font-bold text-slate-900 dark:text-white break-all">
                                     {entry.code}
                                   </div>
+
+                                  {entry.ikeaMetadata && (
+                                    <div className="mt-1.5 rounded-lg border border-sky-200 dark:border-sky-800/70 bg-sky-50/70 dark:bg-sky-950/30 p-2 flex items-center gap-2.5">
+                                      {entry.ikeaMetadata.imageUrl && (
+                                        <img
+                                          src={entry.ikeaMetadata.imageUrl}
+                                          alt={entry.ikeaMetadata.seriesName || entry.ikeaMetadata.articleNumber}
+                                          className="w-10 h-10 rounded-md object-cover bg-white border border-sky-200 dark:border-sky-800 shrink-0"
+                                        />
+                                      )}
+                                      <div className="min-w-0 flex-1 text-[11px] space-y-0.5">
+                                        <div className="font-bold text-sky-950 dark:text-sky-100 truncate">
+                                          {entry.ikeaMetadata.seriesName
+                                            ? `IKEA ${entry.ikeaMetadata.seriesName}${entry.ikeaMetadata.typeName ? ` • ${entry.ikeaMetadata.typeName}` : ''}`
+                                            : `${d.ikeaPreviewSeries}: ${entry.ikeaMetadata.articleNumber}`}
+                                        </div>
+                                        <div className="text-[10px] font-light text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-x-2">
+                                          <span className="font-mono font-bold">
+                                            {entry.ikeaMetadata.articleNumber}
+                                          </span>
+                                          {entry.ikeaMetadata.measurements && (
+                                            <span>{entry.ikeaMetadata.measurements}</span>
+                                          )}
+                                          {entry.ikeaMetadata.supplierId && (
+                                            <span>
+                                              {d.ikeaPreviewSupplier}: #{entry.ikeaMetadata.supplierId}
+                                            </span>
+                                          )}
+                                          {entry.ikeaMetadata.productionWeek && (
+                                            <span>
+                                              {d.ikeaPreviewWeek}: {entry.ikeaMetadata.productionWeek}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
+                                    </div>
+                                  )}
 
                                   {isPublicMatch && entry.publicSuggestion && (
                                     <div className="text-xs space-y-0.5">
@@ -2515,25 +2764,109 @@ export default function MobileBarcodeScannerModal({
                       </div>
                     )}
 
-                    {/* Explicit "Add New Item" Action Button for the Single Selected New Barcode */}
+                    {/* Minimal Staging Tray Actions: "+ Add New Item (Pre-Filled)" + "Link to Existing Catalog Item" */}
                     {selectedNewEntry && (
-                      <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                        <div className="text-[11px] font-light text-slate-500 dark:text-slate-400 truncate">
-                          {lang === 'tr' ? 'Atanacak ID:' : 'Assigned ID:'}{' '}
-                          <span className="font-mono font-bold text-slate-900 dark:text-white">
-                            {selectedNewEntry.code}
-                          </span>
+                      <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="text-[11px] font-light text-slate-500 dark:text-slate-400 truncate">
+                            {lang === 'tr' ? 'Atanacak ID:' : 'Assigned ID:'}{' '}
+                            <span className="font-mono font-bold text-slate-900 dark:text-white">
+                              {selectedNewEntry.code}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            {canModifyDepotCatalog && (
+                              <button
+                                type="button"
+                                disabled={selectedNewEntry.status === 'CHECKING'}
+                                onClick={() => {
+                                  setLinkError(null);
+                                  setLinkPickerOpen((prev) => !prev);
+                                }}
+                                className={`min-h-[44px] h-11 sm:h-10 px-4 rounded-xl text-xs font-bold border transition-colors cursor-pointer shrink-0 disabled:opacity-50 ${
+                                  linkPickerOpen
+                                    ? 'bg-slate-200 dark:bg-slate-800 text-slate-900 dark:text-white border-slate-400 dark:border-slate-600'
+                                    : 'bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-700'
+                                }`}
+                              >
+                                {d.btnLinkToExisting}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={selectedNewEntry.status === 'CHECKING'}
+                              onClick={() =>
+                                handleProceedToAddNewItem(selectedNewEntry)
+                              }
+                              className="min-h-[44px] h-11 sm:h-10 px-5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer shrink-0"
+                            >
+                              + {d.btnAddNewItemPrefilled}
+                            </button>
+                          </div>
                         </div>
-                        <button
-                          type="button"
-                          disabled={selectedNewEntry.status === 'CHECKING'}
-                          onClick={() =>
-                            handleProceedToAddNewItem(selectedNewEntry)
-                          }
-                          className="min-h-[44px] h-11 sm:h-10 px-5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer shrink-0"
-                        >
-                          + {d.btnAddNewItem}
-                        </button>
+
+                        {linkPickerOpen && canModifyDepotCatalog && (
+                          <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/90 p-3 space-y-2">
+                            <input
+                              type="text"
+                              value={linkSearchQuery}
+                              onChange={(e) =>
+                                setLinkSearchQuery(e.target.value)
+                              }
+                              placeholder={d.linkSearchPlaceholder}
+                              className={CONTROL_CLASS}
+                            />
+                            {linkError && (
+                              <div className="text-[11px] font-bold text-rose-600 dark:text-rose-400">
+                                {linkError}
+                              </div>
+                            )}
+                            <div className="max-h-44 overflow-y-auto space-y-1.5">
+                              {linkableCatalogResults.length === 0 ? (
+                                <p className="text-[11px] font-light text-slate-500 dark:text-slate-400 py-2 text-center">
+                                  {d.linkNoMatches}
+                                </p>
+                              ) : (
+                                linkableCatalogResults.map((cat) => (
+                                  <div
+                                    key={cat.item_id}
+                                    className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-white dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800"
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                        {lang === 'tr'
+                                          ? cat.item_name_tr
+                                          : cat.item_name_en ||
+                                            cat.item_name_tr}
+                                      </div>
+                                      <div className="text-[10px] font-light text-slate-500 dark:text-slate-400 truncate">
+                                        {cat.legacy_code} • {cat.category}
+                                        {cat.barcode_ean
+                                          ? ` • ${cat.barcode_ean}`
+                                          : ''}
+                                      </div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      disabled={linkingBarcode}
+                                      onClick={() =>
+                                        void handleLinkBarcodeToItem(
+                                          cat,
+                                          selectedNewEntry.code
+                                        )
+                                      }
+                                      className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-[11px] font-bold shrink-0 cursor-pointer transition-colors"
+                                    >
+                                      {linkingBarcode
+                                        ? d.linkingBarcode
+                                        : d.linkConfirmBtn}
+                                    </button>
+                                  </div>
+                                ))
+                              )}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -2617,7 +2950,7 @@ export default function MobileBarcodeScannerModal({
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {TURKISH_BRAND_QUICK_CHIPS.map((chip) => {
+                    {TURKISH_BRAND_QUICK_DIRECTORY.map((chip) => {
                       const isSelected =
                         regBrandModel.trim().toUpperCase() === chip.value;
                       return (
@@ -2626,6 +2959,7 @@ export default function MobileBarcodeScannerModal({
                           type="button"
                           onClick={() => {
                             setRegBrandModel(chip.value);
+                            setRegProductDomain(chip.domain);
                             if (!regNameTr.trim()) {
                               setRegNameTr(`${chip.label} `);
                             }
