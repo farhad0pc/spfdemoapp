@@ -50,7 +50,7 @@ export default function TechnicalIntakeModule({
   const [selectedBuildingType, setSelectedBuildingType] = useState<string>('');
   const [selectedBuildingId, setSelectedBuildingId] = useState<string>('');
   const [selectedItemId, setSelectedItemId] = useState<string>('');
-  const [targetVolume, setTargetVolume] = useState<number>(100);
+  const [targetVolumeInput, setTargetVolumeInput] = useState<string>('');
   const [brandPreference, setBrandPreference] = useState<string>('');
   const [specialNotes, setSpecialNotes] = useState<string>('');
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -97,11 +97,18 @@ export default function TechnicalIntakeModule({
   );
   const selectedItem = catalogItems.find((i) => i.item_id === selectedItemId);
 
+  const parsedTargetVolume = useMemo(() => {
+    const normalized = targetVolumeInput.replace(',', '.').trim();
+    if (!normalized) return 0;
+    const parsed = Number(normalized);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }, [targetVolumeInput]);
+
   const { rates, formatMoneyFromGbp } = useCurrency();
   const consumptionRate = selectedItem?.consumption_rate
     ? Number(selectedItem.consumption_rate)
     : 1;
-  const calculatedQty = Number((targetVolume * consumptionRate).toFixed(2));
+  const calculatedQty = Number((parsedTargetVolume * consumptionRate).toFixed(2));
   const baseCostGbp = selectedItem
     ? resolveItemUnitCostGbp(selectedItem, rates)
     : 0;
@@ -118,12 +125,20 @@ export default function TechnicalIntakeModule({
       );
       return;
     }
+    if (parsedTargetVolume <= 0) {
+      alert(
+        lang === 'tr'
+          ? 'Lütfen 0’dan büyük geçerli bir hedef metraj / alan değeri giriniz.'
+          : 'Please enter a valid target execution volume / area greater than 0.'
+      );
+      return;
+    }
     setSubmitting(true);
     try {
       await onSubmitTicket({
         location_block_id: selectedBuildingId,
         catalog_item_id: selectedItemId,
-        target_volume: targetVolume,
+        target_volume: parsedTargetVolume,
         calculated_qty: calculatedQty,
         tech_approved_budget_eur: calculatedBudget,
         custom_technical_specs: {
@@ -356,10 +371,16 @@ export default function TechnicalIntakeModule({
                   {d.lblVolume}
                 </label>
                 <input
-                  type="number"
-                  min="1"
-                  value={targetVolume}
-                  onChange={(e) => setTargetVolume(Number(e.target.value))}
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="0"
+                  value={targetVolumeInput}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    if (nextVal === '' || /^\d*([.,]\d*)?$/.test(nextVal)) {
+                      setTargetVolumeInput(nextVal);
+                    }
+                  }}
                   className="w-full min-h-[44px] h-11 sm:h-10 text-xs font-light px-3.5 py-2 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500"
                 />
                 <span className="text-[10px] text-slate-400 font-light mt-1 block">
@@ -504,7 +525,12 @@ export default function TechnicalIntakeModule({
             <button
               type="button"
               onClick={handleGenerateTicket}
-              disabled={submitting || !selectedItemId || !selectedBuildingId}
+              disabled={
+                submitting ||
+                !selectedItemId ||
+                !selectedBuildingId ||
+                parsedTargetVolume <= 0
+              }
               className="w-full min-h-[44px] h-11 sm:h-10 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 dark:disabled:bg-slate-800 text-white font-bold text-xs rounded-xl transition-colors shadow-xs cursor-pointer disabled:cursor-not-allowed"
             >
               {submitting ? d.submitting : d.submitBtn}

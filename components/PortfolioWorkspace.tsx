@@ -305,6 +305,37 @@ export default function PortfolioWorkspace({
     });
   }, [projectBuildings, selectedTypes, selectedCategories]);
 
+  // Column 3 conditional grouping when >1 Type or >1 Category filter is active
+  const groupedBuildings = useMemo(() => {
+    if (selectedTypes.length > 1) {
+      const groups = new Map<string, PortfolioBuilding[]>();
+      filteredBuildings.forEach((b) => {
+        const key = (b.building_type || '').trim() || PENDING_VALIDATION_TYPE;
+        const list = groups.get(key) || [];
+        list.push(b);
+        groups.set(key, list);
+      });
+      return Array.from(groups.entries())
+        .sort(([a], [b]) => a.localeCompare(b, 'en'))
+        .map(([label, items]) => ({ label, items }));
+    }
+
+    if (selectedCategories.length > 1) {
+      const groups = new Map<string, PortfolioBuilding[]>();
+      filteredBuildings.forEach((b) => {
+        const key = normalizeCategoryLabel(b.category_name);
+        const list = groups.get(key) || [];
+        list.push(b);
+        groups.set(key, list);
+      });
+      return Array.from(groups.entries())
+        .sort(([a], [b]) => a.localeCompare(b, 'en'))
+        .map(([label, items]) => ({ label, items }));
+    }
+
+    return null;
+  }, [filteredBuildings, selectedTypes.length, selectedCategories.length]);
+
   // Ensure selectedBuildingId stays valid when filters or project change
   const effectiveSelectedBuilding = useMemo(() => {
     if (selectedBuildingId) {
@@ -1165,63 +1196,84 @@ export default function PortfolioWorkspace({
             </div>
 
             <div className="p-2.5 space-y-1.5 flex-1 min-h-0 overflow-y-auto">
-            {filteredBuildings.length === 0 ? (
-              <div className="py-12 px-4 text-center text-xs font-light text-slate-500 dark:text-slate-400">
-                {tp.col3Empty}
-              </div>
-            ) : (
-              filteredBuildings.map((b) => {
-                const isSelected =
-                  effectiveSelectedBuilding?.building_id === b.building_id;
-                const pending = isPendingValidationRecord(b);
-                return (
-                  <button
-                    key={b.building_id}
-                    type="button"
-                    onClick={() => handleSelectBuilding(b.building_id)}
-                    className={`w-full px-3.5 py-2.5 rounded-xl border text-left transition-all flex items-center justify-between gap-3 cursor-pointer ${
-                      isSelected
-                        ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-600 text-indigo-950 dark:text-white shadow-xs'
-                        : 'bg-slate-50/50 dark:bg-slate-900/40 border-slate-200/80 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/70'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span
-                        className={`w-2.5 h-2.5 rounded-full shrink-0 ${getCompletionDotClass(
-                          b.overall_completion_pct
-                        )}`}
-                      />
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-xs sm:text-sm font-bold uppercase tracking-wide truncate">
-                            {b.building_name}
-                          </span>
-                          {pending && (
-                            <AlertTriangle
-                              className="w-3.5 h-3.5 text-amber-500 shrink-0"
-                              aria-label={tp.pendingValidationBadge}
-                            />
-                          )}
+              {filteredBuildings.length === 0 ? (
+                <div className="py-12 px-4 text-center text-xs font-light text-slate-500 dark:text-slate-400">
+                  {tp.col3Empty}
+                </div>
+              ) : (
+                (() => {
+                  const renderBuildingRow = (b: PortfolioBuilding) => {
+                    const isSelected =
+                      effectiveSelectedBuilding?.building_id === b.building_id;
+                    const pending = isPendingValidationRecord(b);
+                    return (
+                      <button
+                        key={b.building_id}
+                        type="button"
+                        onClick={() => handleSelectBuilding(b.building_id)}
+                        className={`w-full px-3.5 py-2.5 rounded-xl border text-left transition-all flex items-center justify-between gap-3 cursor-pointer ${
+                          isSelected
+                            ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-400 dark:border-indigo-600 text-indigo-950 dark:text-white shadow-xs'
+                            : 'bg-slate-50/50 dark:bg-slate-900/40 border-slate-200/80 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className={`w-2.5 h-2.5 rounded-full shrink-0 ${getCompletionDotClass(
+                              b.overall_completion_pct
+                            )}`}
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-xs sm:text-sm font-bold uppercase tracking-wide truncate">
+                                {b.building_name}
+                              </span>
+                              {pending && (
+                                <AlertTriangle
+                                  className="w-3.5 h-3.5 text-amber-500 shrink-0"
+                                  aria-label={tp.pendingValidationBadge}
+                                />
+                              )}
+                            </div>
+                            <span className="text-[10px] font-light text-slate-500 dark:text-slate-400 block truncate">
+                              {b.building_id} •{' '}
+                              {normalizeCategoryLabel(b.category_name)} •{' '}
+                              {b.building_type}
+                            </span>
+                          </div>
                         </div>
-                        <span className="text-[10px] font-light text-slate-500 dark:text-slate-400 block truncate">
-                          {b.building_id} • {normalizeCategoryLabel(b.category_name)} •{' '}
-                          {b.building_type}
+
+                        <span
+                          className={`px-2 py-0.5 rounded-lg text-[11px] font-bold shrink-0 ${
+                            isSelected
+                              ? 'bg-indigo-600 text-white'
+                              : 'bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          {formatCompletionLabel(b.overall_completion_pct)}
+                        </span>
+                      </button>
+                    );
+                  };
+
+                  if (!groupedBuildings) {
+                    return filteredBuildings.map(renderBuildingRow);
+                  }
+
+                  return groupedBuildings.map((group) => (
+                    <div key={group.label} className="space-y-1.5">
+                      <div className="sticky top-0 z-10 -mx-2.5 px-4 py-1.5 bg-slate-100/95 dark:bg-slate-900/95 backdrop-blur-xs border-y border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 truncate">
+                          {group.label}
+                        </span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 shrink-0">
+                          {group.items.length}
                         </span>
                       </div>
+                      {group.items.map(renderBuildingRow)}
                     </div>
-
-                    <span
-                      className={`px-2 py-0.5 rounded-lg text-[11px] font-bold shrink-0 ${
-                        isSelected
-                          ? 'bg-indigo-600 text-white'
-                          : 'bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      {formatCompletionLabel(b.overall_completion_pct)}
-                    </span>
-                  </button>
-                );
-              })
+                  ));
+                })()
               )}
             </div>
           </div>

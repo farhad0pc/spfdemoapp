@@ -51,7 +51,7 @@ export const DICTIONARY = {
     },
     sidebar: {
       brand: 'CAESAR CENTRAL HUB',
-      version: 'v3.2.2',
+      version: 'v3.2.3',
       subLedger: 'DAHİLİ OPERASYON PORTALI',
       activeSection: 'Operasyon Modülleri',
       roadmapSection: 'Yol Haritası & Yakında',
@@ -907,7 +907,7 @@ export const DICTIONARY = {
       submitting: 'Talep Oluşturuluyor...',
     },
     portfolio: {
-      badge: 'PORTFÖY OMURGASI • v3.2.2',
+      badge: 'PORTFÖY OMURGASI • v3.2.3',
       title: 'CAESAR PORTFÖY GEZGİNİ',
       subtitle:
         '8 Kurumsal Proje • 440 Yapı ve Varlık Envanteri • Finder 3 Sütunlu Gezgin',
@@ -1048,7 +1048,7 @@ export const DICTIONARY = {
     },
     sidebar: {
       brand: 'CAESAR CENTRAL HUB',
-      version: 'v3.2.2',
+      version: 'v3.2.3',
       subLedger: 'INTERNAL OPERATIONS PORTAL',
       activeSection: 'Operational Modules',
       roadmapSection: 'Roadmap & Upcoming',
@@ -1903,7 +1903,7 @@ export const DICTIONARY = {
       submitting: 'Submitting Requisition...',
     },
     portfolio: {
-      badge: 'PORTFOLIO BACKBONE • v3.2.2',
+      badge: 'PORTFOLIO BACKBONE • v3.2.3',
       title: 'CAESAR PORTFOLIO EXPLORER',
       subtitle:
         '8 Active Projects • 440 Normalized Buildings & Assets • Finder 3-Column Navigator',

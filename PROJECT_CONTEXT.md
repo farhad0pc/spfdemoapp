@@ -755,3 +755,18 @@ Milestone v2.9.8 is completed and verified clean:
 - **Pre-Push Headless RBAC Verification & `public.teams` Schema Alignment (`scripts/verify-rbac-v322.ts`, `app/api/system/departments/route.ts`, `app/api/users/route.ts`)**:
   - Added strictly typed, reusable headless regression suite (`scripts/verify-rbac-v322.ts`) covering Suites 1–6 (94 live assertions across Tier 0 elevation, strict below-caller hierarchy, self-modification lockout, Tier 2 department/module barriers, invite activation hydration & `user_team_memberships`, operational Read/Write enforcement, `anon` RLS leak checks across 7 tables, and 25-request concurrent burst testing) with zero-SMTP isolation and unconditional FK-safe teardown (`residualTotal: 0`).
   - Resolved live `public.teams` schema mismatch uncovered by Suite 1: updated `POST /api/system/departments` (`entity: 'team'`) to insert canonical columns (`code`, `name_en`, `name_tr`, `department`, `is_active`) and map `team_id` / `name_en` / `lead_user_id`, and updated `GET /api/users` (`normalizeTeamRow` and `.order('name_en')`) to hydrate teams cleanly without failing on absent `name` / `description` columns.
+
+
+---
+
+### Milestone v3.2.3 — Intake Engine Volume Input Fix & Portfolio Explorer Column 3 Conditional Group Dividers (`2026-12-18`)
+
+#### Implemented Changes (Zero SQL Migration)
+- **Track 1 — String-Backed Volume Input (`components/TechnicalIntakeModule.tsx`)**:
+  - Replaced numeric `0`-coerced controlled state (`useState<number>(100)`) on `Target Execution Volume / Area *` with string-backed state (`targetVolumeInput = ''`, `placeholder="0"`, `type="text"`, `inputMode="decimal"`) accepting `''` or `/^\d*([.,]\d*)?$/` so `Backspace` clears cleanly without snapping back to `0`.
+  - Added `parsedTargetVolume` derivation for calculations and enforced `parsedTargetVolume > 0` validation on ticket submission.
+- **Track 2 — Conditional Sticky Group Dividers in Column 3 (`components/PortfolioWorkspace.tsx`)**:
+  - Preserved the flat `3. MATCHING BUILDINGS` list when 0 or 1 filter is selected, and added `groupedBuildings` to render sticky group dividers (`sticky top-0 z-10`, Oswald uppercase, Light/Dark surface + asset count badge) grouped alphabetically by `building_type` when `selectedTypes.length > 1` or by `category` when `selectedCategories.length > 1`, keeping the v3.2.1 desktop single-scroll layout intact.
+- **Track 3 — Version Sync (`package.json`, `lib/i18n.ts`)**:
+  - Bumped version to `3.2.3` / `v3.2.3` while preserving clean UTF-8 Turkish diacritics (`Ş`, `Ğ`, `Ü`, `Ö`, `Ç`, `İ`, `ı`).
+
