@@ -3,10 +3,13 @@
 /* eslint-disable @next/next/no-img-element */
 
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import {
-  BarcodeDetector as ZXingBarcodeDetector,
-  prepareZXingModule,
-} from 'barcode-detector/ponyfill';
+import type {
+  BarcodeWorkerDecodeRequest,
+  BarcodeWorkerDecodeResponse,
+  DecodedBarcodeSymbol,
+  WorkerPassMode,
+} from '@/workers/barcodeDecoder.worker';
+import { computeCenterRoi } from '@/lib/barcodePreprocess';
 import {
   InventoryCatalogItem,
   DepotStockBalance,
@@ -243,6 +246,12 @@ export default function MobileBarcodeScannerModal({
   const [engineStatus, setEngineStatus] = useState<
     'INITIALIZING' | 'READY' | 'ERROR'
   >('INITIALIZING');
+  const [boostMode, setBoostMode] = useState<boolean>(false);
+  const [showDesktopHint, setShowDesktopHint] = useState<boolean>(false);
+  const [stillPhotoBusy, setStillPhotoBusy] = useState<boolean>(false);
+  const [stillPhotoFeedback, setStillPhotoFeedback] = useState<string | null>(
+    null
+  );
 
   // Desktop "Use Phone Camera" Bridge State
   const [phoneBridgeActive, setPhoneBridgeActive] = useState<boolean>(false);
@@ -338,12 +347,22 @@ export default function MobileBarcodeScannerModal({
     useState<boolean>(false);
   const [isRefWebcamOpen, setIsRefWebcamOpen] = useState<boolean>(false);
 
-  // Refs for camera, WASM detector, Realtime bridge, and synchronous deduplication
+  // Refs for camera, Web Worker decoder, Realtime bridge, and synchronous deduplication
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasOverlayRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const scanLoopRef = useRef<number | null>(null);
-  const detectorRef = useRef<ZXingBarcodeDetector | null>(null);
+  const workerRef = useRef<Worker | null>(null);
+  const workerBusyRef = useRef<boolean>(false);
+  const workerReqIdRef = useRef<number>(0);
+  const minLiveRequestIdRef = useRef<number>(0);
+  const scanLoopActiveRef = useRef<boolean>(false);
+  const emptyFrameCountRef = useRef<number>(0);
+  const boostModeRef = useRef<boolean>(false);
+  const stillPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const stillPhotoResolversRef = useRef<
+    Map<number, (symbols: DecodedBarcodeSymbol[]) => void>
+  >(new Map());
   const seenCodesRef = useRef<Set<string>>(new Set());
   const regDevicePhotoInputRef = useRef<HTMLInputElement | null>(null);
   const regReceiptInputRef = useRef<HTMLInputElement | null>(null);
@@ -865,15 +884,29 @@ export default function MobileBarcodeScannerModal({
 
         streamRef.current = stream;
 
+        // Optional continuous autofocus hint for webcams that support it; gracefully ignored on fixed-focus webcams
+        const activeVideoTrack = stream.getVideoTracks()[0];
+        if (activeVideoTrack?.applyConstraints) {
+          try {
+            await activeVideoTrack.applyConstraints({
+              advanced: [
+                {
+                  focusMode: 'continuous',
+                } as unknown as MediaTrackConstraintSet,
+              ],
+            });
+          } catch {
+            // Fixed-focus laptop webcams ignore unsupported focusMode cleanly
+          }
+        }
+
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           await videoRef.current.play();
           setCameraActive(true);
         }
 
-        const activeTrackDeviceId = stream
-          .getVideoTracks()[0]
-          ?.getSettings().deviceId;
+        const activeTrackDeviceId = activeVideoTrack?.getSettings().deviceId;
         await refreshCameras(activeTrackDeviceId);
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -1122,63 +1155,228 @@ export default function MobileBarcodeScannerModal({
     stopDesktopPhoneBridge,
   ]);
 
-  // Initialize ZXing-WASM Ponyfill Detector with Local Next.js 16 WASM Serving
+  // Keep boostModeRef & latest decode callbacks synchronized for the Web Worker handler
   useEffect(() => {
+    boostModeRef.current = boostMode;
+  }, [boostMode]);
+
+  const decodeHandlersRef = useRef({
+    isRemoteCompanionMode,
+    broadcastRemoteBarcode,
+    stageAndResolveBarcode,
+  });
+  useEffect(() => {
+    decodeHandlersRef.current = {
+      isRemoteCompanionMode,
+      broadcastRemoteBarcode,
+      stageAndResolveBarcode,
+    };
+  }, [isRemoteCompanionMode, broadcastRemoteBarcode, stageAndResolveBarcode]);
+
+  // Draw decoded bounding polygon & symbology badge onto overlay canvas
+  const drawOverlaySymbols = useCallback(
+    (symbols: DecodedBarcodeSymbol[], frameW: number, frameH: number) => {
+      const overlayCanvas = canvasOverlayRef.current;
+      const overlayCtx = overlayCanvas?.getContext('2d');
+      if (!overlayCanvas || !overlayCtx) return;
+
+      overlayCanvas.width = frameW;
+      overlayCanvas.height = frameH;
+      overlayCtx.clearRect(0, 0, frameW, frameH);
+
+      for (const sym of symbols) {
+        const pts = sym.cornerPoints;
+        if (!pts || pts.length < 4) continue;
+
+        overlayCtx.beginPath();
+        overlayCtx.moveTo(pts[0].x, pts[0].y);
+        overlayCtx.lineTo(pts[1].x, pts[1].y);
+        overlayCtx.lineTo(pts[2].x, pts[2].y);
+        overlayCtx.lineTo(pts[3].x, pts[3].y);
+        overlayCtx.closePath();
+        overlayCtx.lineWidth = 4;
+        overlayCtx.strokeStyle = sym.isMirroredMatch
+          ? '#06b6d4'
+          : sym.passUsed === 'BOOST'
+            ? '#f59e0b'
+            : '#10b981';
+        overlayCtx.stroke();
+
+        const labelX = Math.min(pts[0].x, pts[1].x, pts[2].x, pts[3].x);
+        const labelY = Math.min(pts[0].y, pts[1].y, pts[2].y, pts[3].y);
+        const tagText = `${formatBarcodeTypeLabel(sym.format)}${
+          sym.isMirroredMatch
+            ? ' (MIRRORED)'
+            : sym.passUsed === 'BOOST'
+              ? ' (BOOST)'
+              : ''
+        }`;
+
+        overlayCtx.fillStyle = sym.isMirroredMatch
+          ? '#0891b2'
+          : sym.passUsed === 'BOOST'
+            ? '#d97706'
+            : '#059669';
+        overlayCtx.fillRect(
+          labelX,
+          Math.max(0, labelY - 24),
+          tagText.length * 8 + 12,
+          22
+        );
+        overlayCtx.fillStyle = '#ffffff';
+        overlayCtx.font = 'bold 11px Oswald, sans-serif';
+        overlayCtx.fillText(tagText, labelX + 6, Math.max(14, labelY - 8));
+      }
+    },
+    []
+  );
+
+  // Dedicated Self-Hosted ZXing-WASM Web Worker Lifecycle (Clean Termination on Close/Unmount)
+  useEffect(() => {
+    if (!isOpen) {
+      if (workerRef.current) {
+        workerRef.current.terminate();
+        workerRef.current = null;
+      }
+      workerBusyRef.current = false;
+      stillPhotoResolversRef.current.clear();
+      return;
+    }
+
     let isMounted = true;
-
-    const initEngine = async () => {
-      try {
+    const initTimer = setTimeout(() => {
+      if (isMounted) {
         setEngineStatus('INITIALIZING');
+      }
+    }, 0);
 
-        await prepareZXingModule({
-          overrides: {
-            locateFile: (path: string) => {
-              if (path.endsWith('.wasm')) {
-                return '/wasm/zxing_reader.wasm';
-              }
-              return path;
-            },
-          },
-          fireImmediately: true,
-        });
+    try {
+      const worker = new Worker(
+        new URL('../workers/barcodeDecoder.worker.ts', import.meta.url),
+        { type: 'module' }
+      );
+      workerRef.current = worker;
 
-        const detector = new ZXingBarcodeDetector({
-          formats: [
-            'ean_13',
-            'ean_8',
-            'upc_a',
-            'upc_e',
-            'code_128',
-            'code_39',
-            'itf',
-            'qr_code',
-            'data_matrix',
-          ],
-        });
+      worker.onmessage = (event: MessageEvent<BarcodeWorkerDecodeResponse>) => {
+        if (!isMounted) return;
+        const msg = event.data;
+        if (!msg) return;
 
-        if (isMounted) {
-          detectorRef.current = detector;
+        if (msg.type === 'READY') {
           setEngineStatus('READY');
+          return;
         }
-      } catch (err) {
+
+        const reqId = msg.requestId;
+        if (
+          typeof reqId === 'number' &&
+          stillPhotoResolversRef.current.has(reqId)
+        ) {
+          const resolveFn = stillPhotoResolversRef.current.get(reqId);
+          stillPhotoResolversRef.current.delete(reqId);
+          resolveFn?.(msg.symbols || []);
+          return;
+        }
+
+        workerBusyRef.current = false;
+
+        if (msg.type === 'ERROR') {
+          if (reqId === undefined) {
+            setEngineStatus('ERROR');
+          }
+          return;
+        }
+
+        if (msg.type !== 'DECODE_RESULT') return;
+
+        // Discard stale responses arriving after pause, close, or mode switch
+        if (
+          !scanLoopActiveRef.current ||
+          (typeof reqId === 'number' && reqId < minLiveRequestIdRef.current)
+        ) {
+          return;
+        }
+
+        const symbols = msg.symbols || [];
+        const video = videoRef.current;
+        if (video && video.videoWidth > 0 && video.videoHeight > 0) {
+          drawOverlaySymbols(symbols, video.videoWidth, video.videoHeight);
+        }
+
+        if (symbols.length > 0) {
+          emptyFrameCountRef.current = 0;
+          const handlers = decodeHandlersRef.current;
+          for (const sym of symbols) {
+            if (handlers.isRemoteCompanionMode) {
+              handlers.broadcastRemoteBarcode(sym.text, sym.format);
+            } else {
+              void handlers.stageAndResolveBarcode(sym.text, sym.format);
+            }
+          }
+        } else {
+          emptyFrameCountRef.current += 1;
+        }
+      };
+
+      worker.onerror = () => {
         if (isMounted) {
-          console.error(
-            'Failed to initialize ZXing WebAssembly detector:',
-            err
-          );
+          workerBusyRef.current = false;
           setEngineStatus('ERROR');
         }
-      }
-    };
+      };
+    } catch (err) {
+      console.error('Failed to spawn ZXing Web Worker:', err);
+      setTimeout(() => {
+        if (isMounted) setEngineStatus('ERROR');
+      }, 0);
+    }
 
-    void initEngine();
-
+    const resolversMap = stillPhotoResolversRef.current;
     return () => {
       isMounted = false;
+      clearTimeout(initTimer);
+      scanLoopActiveRef.current = false;
+      workerBusyRef.current = false;
+      resolversMap.clear();
+      if (workerRef.current) {
+        workerRef.current.terminate();
+        workerRef.current = null;
+      }
     };
-  }, []);
+  }, [isOpen, drawOverlaySymbols]);
 
-  // Multi-Symbol Frame Detection Loop (Dual-Pass: Raw + Horizontal Un-Mirror)
+  // Desktop-only positioning hint after ~3.5 seconds without a barcode match
+  useEffect(() => {
+    const activeForHint =
+      isOpen &&
+      activeMode === 'SCAN_LOOKUP' &&
+      !isRegistering &&
+      !cameraPaused &&
+      !phoneBridgeActive &&
+      cameraActive &&
+      detectedBarcodes.length === 0;
+
+    if (!activeForHint) {
+      const clearTimer = setTimeout(() => setShowDesktopHint(false), 0);
+      return () => clearTimeout(clearTimer);
+    }
+
+    const timer = setTimeout(() => {
+      setShowDesktopHint(true);
+    }, 3500);
+
+    return () => clearTimeout(timer);
+  }, [
+    isOpen,
+    activeMode,
+    isRegistering,
+    cameraPaused,
+    phoneBridgeActive,
+    cameraActive,
+    detectedBarcodes.length,
+  ]);
+
+  // Center-ROI Frame Dispatch Loop -> Web Worker (Zero-Copy ArrayBuffer Transfer)
   useEffect(() => {
     if (
       !isOpen ||
@@ -1189,164 +1387,104 @@ export default function MobileBarcodeScannerModal({
       !cameraActive ||
       !videoRef.current
     ) {
+      scanLoopActiveRef.current = false;
+      workerBusyRef.current = false;
+      minLiveRequestIdRef.current = workerReqIdRef.current + 1;
       return;
     }
 
-    let isScanning = true;
+    scanLoopActiveRef.current = true;
+    emptyFrameCountRef.current = 0;
+    let lastDispatchedLiveReqId = 0;
     const offscreenCanvas = document.createElement('canvas');
     const offscreenCtx = offscreenCanvas.getContext('2d', {
       willReadFrequently: true,
     });
 
-    const checkFrame = async () => {
+    const checkFrame = () => {
       if (
-        !isScanning ||
+        !scanLoopActiveRef.current ||
         !videoRef.current ||
         videoRef.current.readyState < 2
       ) {
-        scanLoopRef.current = requestAnimationFrame(checkFrame);
+        if (scanLoopActiveRef.current) {
+          scanLoopRef.current = requestAnimationFrame(checkFrame);
+        }
         return;
       }
 
       const video = videoRef.current;
-      const overlayCanvas = canvasOverlayRef.current;
-      const overlayCtx = overlayCanvas?.getContext('2d');
+      const worker = workerRef.current;
 
       if (
-        detectorRef.current &&
+        worker &&
+        offscreenCtx &&
+        !workerBusyRef.current &&
         video.videoWidth > 0 &&
         video.videoHeight > 0
       ) {
         try {
           const vw = video.videoWidth;
           const vh = video.videoHeight;
+          const roi = computeCenterRoi(vw, vh, 0.8, 0.6);
 
-          // Pass 1: Raw capture
-          offscreenCanvas.width = vw;
-          offscreenCanvas.height = vh;
-          offscreenCtx?.drawImage(video, 0, 0, vw, vh);
-
-          let barcodes = await detectorRef.current.detect(offscreenCanvas);
-          let isFlippedMatch = false;
-
-          // Pass 2: Horizontally flipped frame for mirrored front webcams
-          if ((!barcodes || barcodes.length === 0) && offscreenCtx) {
-            offscreenCtx.save();
-            offscreenCtx.translate(vw, 0);
-            offscreenCtx.scale(-1, 1);
-            offscreenCtx.drawImage(video, 0, 0, vw, vh);
-            offscreenCtx.restore();
-
-            const flippedBarcodes =
-              await detectorRef.current.detect(offscreenCanvas);
-            if (flippedBarcodes && flippedBarcodes.length > 0) {
-              barcodes = flippedBarcodes;
-              isFlippedMatch = true;
-            }
+          if (
+            offscreenCanvas.width !== roi.width ||
+            offscreenCanvas.height !== roi.height
+          ) {
+            offscreenCanvas.width = roi.width;
+            offscreenCanvas.height = roi.height;
           }
 
-          if (overlayCanvas && overlayCtx) {
-            overlayCanvas.width = vw;
-            overlayCanvas.height = vh;
-            overlayCtx.clearRect(
-              0,
-              0,
-              overlayCanvas.width,
-              overlayCanvas.height
-            );
-          }
+          // Crop to centered viewfinder ROI before extracting ImageData
+          offscreenCtx.drawImage(
+            video,
+            roi.x,
+            roi.y,
+            roi.width,
+            roi.height,
+            0,
+            0,
+            roi.width,
+            roi.height
+          );
+          const imgData = offscreenCtx.getImageData(
+            0,
+            0,
+            roi.width,
+            roi.height
+          );
 
-          if (barcodes && barcodes.length > 0) {
-            const mapX = (x: number) => (isFlippedMatch ? vw - x : x);
+          const passMode: WorkerPassMode =
+            boostModeRef.current ||
+            (emptyFrameCountRef.current > 0 &&
+              emptyFrameCountRef.current % 4 === 0)
+              ? 'BOOST'
+              : 'FAST';
 
-            barcodes.forEach((b) => {
-              const raw = b.rawValue?.trim();
-              if (!raw) return;
+          const reqId = ++workerReqIdRef.current;
+          lastDispatchedLiveReqId = reqId;
+          workerBusyRef.current = true;
 
-              const mappedCornerPoints = b.cornerPoints?.map((p) => ({
-                x: mapX(p.x),
-                y: p.y,
-              }));
+          const reqPayload: BarcodeWorkerDecodeRequest = {
+            type: 'DECODE',
+            requestId: reqId,
+            buffer: imgData.data.buffer,
+            width: roi.width,
+            height: roi.height,
+            roiOffsetX: roi.x,
+            roiOffsetY: roi.y,
+            passMode,
+            allowMirrorFallback: true,
+          };
 
-              if (
-                overlayCtx &&
-                mappedCornerPoints &&
-                mappedCornerPoints.length >= 4
-              ) {
-                overlayCtx.beginPath();
-                overlayCtx.moveTo(
-                  mappedCornerPoints[0].x,
-                  mappedCornerPoints[0].y
-                );
-                overlayCtx.lineTo(
-                  mappedCornerPoints[1].x,
-                  mappedCornerPoints[1].y
-                );
-                overlayCtx.lineTo(
-                  mappedCornerPoints[2].x,
-                  mappedCornerPoints[2].y
-                );
-                overlayCtx.lineTo(
-                  mappedCornerPoints[3].x,
-                  mappedCornerPoints[3].y
-                );
-                overlayCtx.closePath();
-                overlayCtx.lineWidth = 4;
-                overlayCtx.strokeStyle = isFlippedMatch ? '#06b6d4' : '#10b981';
-                overlayCtx.stroke();
-
-                const labelX = Math.min(
-                  mappedCornerPoints[0].x,
-                  mappedCornerPoints[1].x,
-                  mappedCornerPoints[2].x,
-                  mappedCornerPoints[3].x
-                );
-                const labelY = Math.min(
-                  mappedCornerPoints[0].y,
-                  mappedCornerPoints[1].y,
-                  mappedCornerPoints[2].y,
-                  mappedCornerPoints[3].y
-                );
-                const tagText = `${formatBarcodeTypeLabel(b.format)}${
-                  isFlippedMatch ? ' (MIRRORED)' : ''
-                }`;
-
-                overlayCtx.fillStyle = isFlippedMatch ? '#0891b2' : '#059669';
-                overlayCtx.fillRect(
-                  labelX,
-                  Math.max(0, labelY - 24),
-                  tagText.length * 8 + 12,
-                  22
-                );
-                overlayCtx.fillStyle = '#ffffff';
-                overlayCtx.font = 'bold 11px Oswald, sans-serif';
-                overlayCtx.fillText(
-                  tagText,
-                  labelX + 6,
-                  Math.max(14, labelY - 8)
-                );
-              }
-
-              if (isRemoteCompanionMode) {
-                broadcastRemoteBarcode(raw, b.format || 'BARCODE');
-              } else {
-                void stageAndResolveBarcode(raw, b.format || 'BARCODE');
-              }
-            });
-          } else if (overlayCtx && overlayCanvas) {
-            overlayCtx.clearRect(
-              0,
-              0,
-              overlayCanvas.width,
-              overlayCanvas.height
-            );
-          }
+          worker.postMessage(reqPayload, [imgData.data.buffer]);
         } catch {
-          // Frame decode error ignored
+          workerBusyRef.current = false;
         }
       }
 
-      if (isScanning) {
+      if (scanLoopActiveRef.current) {
         scanLoopRef.current = requestAnimationFrame(checkFrame);
       }
     };
@@ -1354,7 +1492,14 @@ export default function MobileBarcodeScannerModal({
     scanLoopRef.current = requestAnimationFrame(checkFrame);
 
     return () => {
-      isScanning = false;
+      scanLoopActiveRef.current = false;
+      workerBusyRef.current = false;
+      if (lastDispatchedLiveReqId > 0) {
+        minLiveRequestIdRef.current = Math.max(
+          minLiveRequestIdRef.current,
+          lastDispatchedLiveReqId + 1
+        );
+      }
       if (scanLoopRef.current) {
         cancelAnimationFrame(scanLoopRef.current);
         scanLoopRef.current = null;
@@ -1367,10 +1512,87 @@ export default function MobileBarcodeScannerModal({
     cameraPaused,
     phoneBridgeActive,
     cameraActive,
-    isRemoteCompanionMode,
-    broadcastRemoteBarcode,
-    stageAndResolveBarcode,
   ]);
+
+  // "Scan Still Photo" Fallback: Draws uploaded photo onto canvas -> Worker Pass 2 (BOOST)
+  const handleScanStillPhoto = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file || !workerRef.current) return;
+
+      setStillPhotoBusy(true);
+      setStillPhotoFeedback(null);
+      try {
+        const bitmap = await createImageBitmap(file);
+        const maxDim = 1600;
+        const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+        const targetW = Math.max(1, Math.round(bitmap.width * scale));
+        const targetH = Math.max(1, Math.round(bitmap.height * scale));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) {
+          bitmap.close();
+          throw new Error('Canvas 2D context unavailable');
+        }
+        ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+        bitmap.close();
+
+        const imgData = ctx.getImageData(0, 0, targetW, targetH);
+        const reqId = ++workerReqIdRef.current;
+
+        const symbols = await new Promise<DecodedBarcodeSymbol[]>((resolve) => {
+          const timeoutId = setTimeout(() => {
+            stillPhotoResolversRef.current.delete(reqId);
+            resolve([]);
+          }, 8000);
+
+          stillPhotoResolversRef.current.set(reqId, (resSymbols) => {
+            clearTimeout(timeoutId);
+            resolve(resSymbols);
+          });
+
+          const reqPayload: BarcodeWorkerDecodeRequest = {
+            type: 'DECODE',
+            requestId: reqId,
+            buffer: imgData.data.buffer,
+            width: targetW,
+            height: targetH,
+            roiOffsetX: 0,
+            roiOffsetY: 0,
+            passMode: 'BOOST',
+            allowMirrorFallback: false,
+          };
+          workerRef.current?.postMessage(reqPayload, [imgData.data.buffer]);
+        });
+
+        if (symbols.length === 0) {
+          setStillPhotoFeedback(d.stillPhotoNoMatch);
+        } else {
+          for (const sym of symbols) {
+            if (isRemoteCompanionMode) {
+              broadcastRemoteBarcode(sym.text, sym.format);
+            } else {
+              void stageAndResolveBarcode(sym.text, sym.format);
+            }
+          }
+        }
+      } catch {
+        setStillPhotoFeedback(d.stillPhotoNoMatch);
+      } finally {
+        setStillPhotoBusy(false);
+      }
+    },
+    [
+      broadcastRemoteBarcode,
+      d.stillPhotoNoMatch,
+      isRemoteCompanionMode,
+      stageAndResolveBarcode,
+    ]
+  );
 
   // Derived QR SVG geometry for Desktop Phone Bridge
   const bridgePairUrl = bridgeSession?.pairUrl;
@@ -2140,6 +2362,45 @@ export default function MobileBarcodeScannerModal({
                 )}
 
                 <div className="flex flex-wrap items-center gap-2">
+                  {/* Damaged / Boost Two-Pass Recovery Toggle */}
+                  {!phoneBridgeActive && (
+                    <button
+                      type="button"
+                      onClick={() => setBoostMode((prev) => !prev)}
+                      title={d.btnBoostModeTooltip}
+                      className={`min-h-[40px] h-10 px-3 rounded-xl text-xs font-bold border transition-colors cursor-pointer flex items-center gap-1.5 ${
+                        boostMode
+                          ? 'bg-amber-500 hover:bg-amber-600 text-slate-950 border-amber-500 shadow-xs'
+                          : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      <span>⚡</span>
+                      <span>{d.btnBoostMode}</span>
+                    </button>
+                  )}
+
+                  {/* Scan Still Photo Fallback (Direct Pass 2 Decode) */}
+                  <input
+                    ref={stillPhotoInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => void handleScanStillPhoto(e)}
+                  />
+                  <button
+                    type="button"
+                    disabled={stillPhotoBusy || engineStatus !== 'READY'}
+                    onClick={() => stillPhotoInputRef.current?.click()}
+                    className="min-h-[40px] h-10 px-3 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer flex items-center gap-1.5"
+                  >
+                    <span>🖼️</span>
+                    <span>
+                      {stillPhotoBusy
+                        ? d.stillPhotoDecoding
+                        : d.btnScanStillPhoto}
+                    </span>
+                  </button>
+
                   {/* Desktop-Only "Use Phone Camera" Pairing Toggle */}
                   {!isRemoteCompanionMode && (
                     <button
@@ -2331,6 +2592,30 @@ export default function MobileBarcodeScannerModal({
                       </p>
                     </div>
                   )}
+
+                  {showDesktopHint &&
+                    !cameraPaused &&
+                    !cameraError &&
+                    detectedBarcodes.length === 0 && (
+                      <div className="hidden md:flex absolute bottom-2.5 inset-x-4 justify-center pointer-events-none">
+                        <span className="px-3 py-1 rounded-full bg-slate-950/85 backdrop-blur-xs border border-amber-400/40 text-[11px] font-light text-amber-200 shadow-sm">
+                          {d.desktopWebcamHint}
+                        </span>
+                      </div>
+                    )}
+                </div>
+              )}
+
+              {stillPhotoFeedback && (
+                <div className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] font-bold text-amber-800 dark:text-amber-300 flex items-center justify-between gap-2">
+                  <span>{stillPhotoFeedback}</span>
+                  <button
+                    type="button"
+                    onClick={() => setStillPhotoFeedback(null)}
+                    className="text-xs font-bold px-1.5 cursor-pointer"
+                  >
+                    ✕
+                  </button>
                 </div>
               )}
 

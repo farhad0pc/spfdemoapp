@@ -812,3 +812,21 @@ Milestone v2.9.8 is completed and verified clean:
   - Wired all Purchasing mutations through `/api/requisition` (`POST`/`PATCH`) and aligned `/api/approve` to live `live_status` & `requisition_approvals` columns with `409 Conflict` one-way rejection immutability and `Resubmit as New Request` cloning.
 - **Track 6 — Localization, Version Bump & Verification Harness (`lib/i18n.ts`, `package.json`, `scripts/verify-purchasing-v330.ts`)**:
   - Added symmetric EN/TR labels with clean UTF-8 Turkish diacritics (`Ş, Ğ, Ü, Ö, Ç, İ, ı`), bumped version to `3.3.0` / `v3.3.0`, and authored `scripts/verify-purchasing-v330.ts` (`residualTotal: 0` cleanup).
+
+
+---
+
+### Milestone v3.3.1 — Barcode Detector Engine Upgrade (`zxing-wasm` Self-Hosted Web Worker, Center ROI Cropping & Two-Pass Damaged-Code Recovery) (`2026-12-29`)
+
+#### Implemented Changes (Zero SQL Migration)
+- **Self-Hosted `zxing-wasm` (`^3.1.7`) & Asset Sync (`package.json`, `public/wasm/zxing_reader.wasm`)**:
+  - Declared `zxing-wasm` (`^3.1.7`) directly in `package.json`, added `sync:wasm` script, and synchronized `public/wasm/zxing_reader.wasm` from `node_modules/zxing-wasm/dist/reader/` (preserving strict CSP `'wasm-unsafe-eval'` + `worker-src 'self' blob:` compatibility in `next.config.ts` with zero external CDN requests).
+- **Center ROI Cropping & Damaged-Code Preprocessing (`lib/barcodePreprocess.ts`)**:
+  - Added `computeCenterRoi()` matching the centered `w-4/5 h-3/5` reticle, `enhanceRoiImageData()` (Rec. 709 grayscale + 2%–98% percentile contrast stretch on cropped ROI only), `flipRgbaHorizontally()` for mirrored webcams, and `normalizeZxingFormat()` preserving existing staging-tray symbology keys.
+- **Dedicated Web Worker Two-Pass Decoder (`workers/barcodeDecoder.worker.ts`)**:
+  - Offloaded `readBarcodes()` completely off the React main thread using zero-copy `ArrayBuffer` transfer and `prepareZXingModule` pointing to `/wasm/zxing_reader.wasm`.
+  - **Pass 1 (`FAST`)**: `AllLinear` with `tryHarder: false` for fast laptop CPU frame decoding.
+  - **Pass 2 (`BOOST`)**: Runs automatically every 4th empty frame or continuously via `"Damaged / Boost"` toggle (`AllLinear`, `QRCode`, `DataMatrix`, `tryHarder`, `tryRotate`, `tryDownscale`, `tryInvert`, `tryDenoise`, `returnErrors: false`, strict `isValid` filtering, ROI contrast stretch retry, and horizontal un-mirror fallback).
+- **Laptop Camera UX & Still-Photo Fallback (`components/MobileBarcodeScannerModal.tsx`, `lib/i18n.ts`)**:
+  - Added `workerBusyRef` backpressure guard, stale `requestId` response rejection on pause/close, clean worker termination + `track.stop()` teardown, optional continuous `focusMode` constraint attempt, `~3.5s` desktop positioning hint, **`"Damaged / Boost"`** toggle, and **`"Scan Still Photo"`** button routing sharp still images through Pass 2 (`BOOST`).
+  - Added symmetric EN/TR labels with clean UTF-8 Turkish diacritics (`Ş, Ğ, Ü, Ö, Ç, İ, ı`) while leaving `barcode-lookup`, `gs1TurkeyBrands`, `LINK_BARCODE`, and database schema completely untouched.

@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "sync:wasm": "node -e \"const fs=require('fs');fs.mkdirSync('public/wasm',{recursive:true});fs.copyFileSync('node_modules/zxing-wasm/dist/reader/zxing_reader.wasm','public/wasm/zxing_reader.wasm');\""
   },
   "dependencies": {
     "@google-cloud/documentai": "^10.2.0",
@@ -24,7 +25,8 @@
     "nodemailer": "^10.3.1",
     "qrcode": "^1.5.4",
     "react": "19.3.0",
-    "react-dom": "19.3.0"
+    "react-dom": "19.3.0",
+    "zxing-wasm": "^3.1.7"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "^4",
