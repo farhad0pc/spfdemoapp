@@ -789,3 +789,26 @@ Milestone v2.9.8 is completed and verified clean:
   - Added symmetric TR/EN scanner labels with clean UTF-8 Turkish diacritics, bumped version to `3.2.4` / `v3.2.4`, and added strictly typed `scripts/verify-barcode-v324.ts` verifying all 5 barcode regression suites with unconditional `finally` cleanup.
 
 
+
+
+---
+
+### Milestone v3.3.0 — Unified Purchasing Workspace, Central Catalog Duplicate Guard, Item Lifecycle History & One-Way Approval Governance (`2026-12-29`)
+
+#### Implemented Changes
+- **Track 1 — Strictly Additive SQL Migration (`supabase/migrations/20261229_purchasing_v330_lifecycle_and_governance.sql`)**:
+  - Dynamically inspected `public.inventory_catalog(item_id)` via `pg_attribute`, verified `purchase_requisitions.catalog_item_id` FK (`ON DELETE SET NULL`), and added nullable Purchasing & lineage columns (`supplier_name`, `supplier_quote_currency`, `lead_time_days`, `urgency_level`, `requester_department`, `cloned_from_ticket_id`, `rejection_reason`) on `public.purchase_requisitions` plus nullable `origin_requisition_id` on `public.depot_transactions` (zero impact on Depot/Catalog columns, `has_missing_docs`, or RLS policies).
+  - Created non-blocking relational & timeline indexes aligned to live column names (`live_status`, `catalog_item_id`) and added `BEFORE UPDATE` trigger `trg_prevent_rejected_requisition_reopen` (`ONE_WAY_REJECTION_LOCK`, `ERRCODE 23514`) blocking reopening of `REJECTED` requisitions.
+- **Track 2 — Central Catalog Duplicate Detection & Smart Upsert Gate (`app/api/depot/catalog/route.ts`, `components/TechnicalIntakeModule.tsx`)**:
+  - Added `GET /api/depot/catalog?action=check_duplicate` matching normalized `barcode_ean`, `attributes->alternate_barcodes`, `manufacturer_article`, `legacy_code`, and `item_name` + `brand`.
+  - Added non-destructive `PATCH /api/depot/catalog` (`action: 'UPDATE_SUPPLIER_PARAMS'`) and inline 2-path duplicate alert in `TechnicalIntakeModule.tsx` allowing Purchasing to update existing supplier/commercial parameters without altering `item_id`, Depot balances, barcodes, or media, or register a net-new item.
+- **Track 3 — Modernized Purchasing Form, Multi-Filter Ledger & Executive CSV (`components/TechnicalIntakeModule.tsx`, `components/RequisitionWorkspace.tsx`, `lib/csvExport.ts`)**:
+  - Extended `TechnicalIntakeModule.tsx` with supplier name, quote currency, lead time days, urgency level, requester department, and pre-filled resubmission mode (`resubmitFrom` / `cloned_from_ticket_id`) while preserving the `v3.2.3` string-backed volume input.
+  - Upgraded `RequisitionWorkspace.tsx` to an executive multi-filter Purchasing ledger (Search, Project, Domain/Category, Supplier, Status, Initiator/Approver, Date Range) with `Cloned from` lineage badges, `> €15,000 Internal Review` advisory badge, and RFC-4180 filter-aware `exportRequisitionsCsv()` (UTF-8 BOM, formula-injection guard, Tier 0–2 financial masking).
+- **Track 4 — Unified Item Lifecycle History (`app/api/depot/item-history/route.ts`, `components/ItemDetailsModal.tsx`, `components/RequisitionWorkspace.tsx`)**:
+  - Built read-only `GET /api/depot/item-history?item_id=...` aggregating Catalog, Purchasing Requisitions, Approvals, and Depot movements/receipts chronologically by `item_id`, surfaced inside both the Purchasing Ledger drawer and a non-intrusive timeline inside `ItemDetailsModal.tsx` (`HISTORY` tab).
+- **Track 5 — RBAC-Aligned Approvals & Strict One-Way Rejection (`lib/rbac.ts`, `app/api/requisition/route.ts`, `app/api/approve/route.ts`, `app/page.tsx`)**:
+  - Added `canApprovePurchaseRequisition()` authorizing **Purchasing Manager** (`PURCHASING_MANAGER` / Tier 2 `PURCHASING`) + **Tier 1 (`EXECUTIVE`)** + **Tier 0 (`SYSTEM_ADMIN`)** to approve all requisition amounts (including `> €15,000` with internal review advisory) while blocking unauthorized tiers with `403`.
+  - Wired all Purchasing mutations through `/api/requisition` (`POST`/`PATCH`) and aligned `/api/approve` to live `live_status` & `requisition_approvals` columns with `409 Conflict` one-way rejection immutability and `Resubmit as New Request` cloning.
+- **Track 6 — Localization, Version Bump & Verification Harness (`lib/i18n.ts`, `package.json`, `scripts/verify-purchasing-v330.ts`)**:
+  - Added symmetric EN/TR labels with clean UTF-8 Turkish diacritics (`Ş, Ğ, Ü, Ö, Ç, İ, ı`), bumped version to `3.3.0` / `v3.3.0`, and authored `scripts/verify-purchasing-v330.ts` (`residualTotal: 0` cleanup).

@@ -6,6 +6,7 @@ import {
   InventoryCatalogItem,
   PortfolioBuilding,
   PortfolioProject,
+  PurchaseRequisition,
 } from '@/types/requisition';
 import {
   getItemComplianceIssues,
@@ -731,6 +732,174 @@ export function exportPortfolioBuildingsCsv(
   const mm = String(now.getMonth() + 1).padStart(2, '0');
   const dd = String(now.getDate()).padStart(2, '0');
   const filename = `caesar-portfolio-buildings-${cleanScope}-${yyyy}-${mm}-${dd}.csv`;
+
+  const csv = serializeCsvMatrix(headers, matrix);
+  triggerCsvDownload(csv, filename);
+}
+
+export interface RequisitionCsvExportOptions {
+  lang: 'tr' | 'en';
+  canViewFinancials: boolean;
+  projects?: PortfolioProject[];
+  buildings?: PortfolioBuilding[];
+  scopeSlug?: string;
+}
+
+/**
+ * Exports active filtered Purchase Requisitions with RFC-4180 escaping,
+ * UTF-8 BOM, Excel formula-injection protection, lineage metadata, and
+ * Tier 0-2 financial masking.
+ */
+export function exportRequisitionsCsv(
+  rows: PurchaseRequisition[],
+  options: RequisitionCsvExportOptions
+): void {
+  const {
+    lang,
+    canViewFinancials,
+    projects = [],
+    buildings = [],
+    scopeSlug = 'all',
+  } = options;
+
+  const projectMap = new Map<string, PortfolioProject>();
+  projects.forEach((p) => projectMap.set(p.project_id, p));
+  const buildingMap = new Map<string, PortfolioBuilding>();
+  buildings.forEach((b) => buildingMap.set(b.building_id, b));
+
+  const headers: string[] = [
+    'ticket_id',
+    'live_status',
+    'cloned_from_ticket_id',
+    'project_id',
+    'project_name',
+    'location_block_id',
+    'building_name',
+    'catalog_item_id',
+    'legacy_code',
+    'barcode_ean',
+    'item_name',
+    'product_domain',
+    'category',
+    'calculated_qty',
+    'unit_of_measure',
+    'supplier_name',
+    'supplier_quote_currency',
+    'lead_time_days',
+    'urgency_level',
+    'requester_department',
+    'initiator',
+    'approver',
+  ];
+
+  if (canViewFinancials) {
+    headers.push(
+      'tech_approved_budget_eur',
+      'purchasing_actual_quota_eur',
+      'overrun_eur',
+      'advisory_over_15k'
+    );
+  }
+
+  headers.push('rejection_reason', 'created_at', 'updated_at');
+
+  const matrix: unknown[][] = rows.map((req) => {
+    const bld = buildingMap.get(req.location_block_id);
+    const prj = bld ? projectMap.get(bld.project_id) : undefined;
+    const item = req.catalog_item;
+    const specs = (req.custom_technical_specs || {}) as Record<
+      string,
+      unknown
+    >;
+    const itemName =
+      lang === 'tr'
+        ? item?.item_name_tr || ''
+        : item?.item_name_en || item?.item_name_tr || '';
+    const supplier =
+      req.supplier_name ||
+      (typeof specs.supplier_name === 'string' ? specs.supplier_name : '') ||
+      item?.supplier_name ||
+      '';
+    const qty =
+      specs.calculated_qty ?? specs.target_volume ?? req.requested_quantity ?? '';
+    const initiator =
+      (typeof specs.initiator_name === 'string' && specs.initiator_name) ||
+      (typeof specs.initiator_email === 'string' && specs.initiator_email) ||
+      req.handover_recipient_role ||
+      '';
+    const approver =
+      (typeof specs.approver_name === 'string' && specs.approver_name) ||
+      (typeof specs.approver_email === 'string' && specs.approver_email) ||
+      '';
+
+    const budgetEur = Number(req.tech_approved_budget_eur || 0);
+    const quotaEur =
+      req.purchasing_actual_quota_eur !== null &&
+      req.purchasing_actual_quota_eur !== undefined
+        ? Number(req.purchasing_actual_quota_eur)
+        : null;
+    const effectiveEur = quotaEur ?? budgetEur;
+    const overrunEur =
+      quotaEur !== null ? Number((quotaEur - budgetEur).toFixed(2)) : 0;
+
+    const cells: unknown[] = [
+      req.ticket_id,
+      req.live_status,
+      req.cloned_from_ticket_id ??
+        (typeof specs.cloned_from_ticket_id === 'string'
+          ? specs.cloned_from_ticket_id
+          : ''),
+      bld?.project_id ?? (typeof specs.project_id === 'string' ? specs.project_id : ''),
+      prj?.project_name ?? (typeof specs.project_name === 'string' ? specs.project_name : ''),
+      req.location_block_id,
+      bld?.building_name ?? (typeof specs.building_name === 'string' ? specs.building_name : ''),
+      req.catalog_item_id,
+      item?.legacy_code ?? '',
+      item?.barcode_ean ?? '',
+      itemName,
+      item?.product_domain ?? '',
+      item?.category ?? '',
+      qty,
+      item?.unit_of_measure ??
+        (typeof specs.unit_of_measure === 'string' ? specs.unit_of_measure : ''),
+      supplier,
+      req.supplier_quote_currency ?? item?.source_currency ?? 'EUR',
+      req.lead_time_days ?? '',
+      req.urgency_level ?? 'STANDARD',
+      req.requester_department ?? '',
+      initiator,
+      approver,
+    ];
+
+    if (canViewFinancials) {
+      cells.push(
+        budgetEur,
+        quotaEur ?? '',
+        overrunEur,
+        effectiveEur > 15000 ? 'YES (>15K)' : 'NO'
+      );
+    }
+
+    cells.push(
+      req.rejection_reason ?? '',
+      req.created_at ?? '',
+      req.updated_at ?? ''
+    );
+
+    return cells;
+  });
+
+  const cleanScope =
+    scopeSlug
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'all';
+  const now = new Date();
+  const yyyy = now.getFullYear();
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  const filename = `caesar-purchasing-requisitions-${cleanScope}-${yyyy}-${mm}-${dd}.csv`;
 
   const csv = serializeCsvMatrix(headers, matrix);
   triggerCsvDownload(csv, filename);

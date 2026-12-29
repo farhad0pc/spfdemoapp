@@ -98,6 +98,8 @@ export default function PurchasingPortalPage() {
   const [remoteBridgeSession, setRemoteBridgeSession] =
     useState<RemoteScanBridgeSession | null>(null);
   const [requisitions, setRequisitions] = useState<PurchaseRequisition[]>([]);
+  const [resubmitSourceTicket, setResubmitSourceTicket] =
+    useState<PurchaseRequisition | null>(null);
   const [portfolioProjects, setPortfolioProjects] = useState<
     PortfolioProject[]
   >([]);
@@ -589,53 +591,28 @@ export default function PurchasingPortalPage() {
     target_volume: number;
     calculated_qty: number;
     tech_approved_budget_eur: number;
+    supplier_name?: string;
+    supplier_quote_currency?: string;
+    lead_time_days?: number | null;
+    urgency_level?: string;
+    requester_department?: string;
+    cloned_from_ticket_id?: string | null;
     custom_technical_specs: Record<string, unknown>;
   }) => {
-    const { data: users } = await supabase
-      .from('corporate_users')
-      .select('id')
-      .eq('role', currentRole)
-      .limit(1);
+    const res = await fetch('/api/requisition', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(newTicket),
+    });
+    const payload = (await res.json()) as {
+      success?: boolean;
+      error?: string;
+      data?: PurchaseRequisition;
+    };
 
-    const userUuid =
-      users?.[0]?.id || '00000000-0000-0000-0000-000000000000';
-    const hex = Math.random().toString(16).substring(2, 6).toUpperCase();
-    const dateStr = new Date().toISOString().slice(0, 7).replace('-', '');
-    const ticketId = `REQ-${dateStr}-${hex}`;
-
-    const { data, error } = await supabase
-      .from('purchase_requisitions')
-      .insert([
-        {
-          ticket_id: ticketId,
-          location_block_id: newTicket.location_block_id,
-          requesting_party_uuid: userUuid,
-          handover_recipient_role: 'TECH_OFFICE_USER',
-          catalog_item_id: newTicket.catalog_item_id,
-          custom_technical_specs: newTicket.custom_technical_specs,
-          tech_approved_budget_eur: newTicket.tech_approved_budget_eur,
-          live_status: 'TECH_REVIEW',
-        },
-      ])
-      .select();
-
-    if (error) {
-      alert('Error creating ticket: ' + error.message);
-      return;
-    }
-
-    if (data && data[0]) {
-      await supabase.from('requisition_approvals').insert([
-        {
-          requisition_id: data[0].id,
-          actor_uuid: userUuid,
-          action: 'TICKET_CREATED_TECH_OFFICE',
-          new_payload: {
-            status: 'TECH_REVIEW',
-            budget: newTicket.tech_approved_budget_eur,
-          },
-        },
-      ]);
+    if (!res.ok || !payload.success) {
+      throw new Error(payload.error || 'Error creating ticket');
     }
 
     await fetchData();
@@ -645,37 +622,17 @@ export default function PurchasingPortalPage() {
   };
 
   const handleApproveByTechManager = async (id: string) => {
-    const { data: users } = await supabase
-      .from('corporate_users')
-      .select('id')
-      .eq('role', currentRole)
-      .limit(1);
-
-    const mgrUuid =
-      users?.[0]?.id || '00000000-0000-0000-0000-000000000000';
-
-    const { error } = await supabase
-      .from('purchase_requisitions')
-      .update({
-        live_status: 'PURCHASING_SOURCING',
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', id);
-
-    if (error) {
-      alert('Error: ' + error.message);
+    const res = await fetch('/api/requisition', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ id, action: 'TECH_APPROVE' }),
+    });
+    const payload = (await res.json()) as { error?: string };
+    if (!res.ok) {
+      alert(payload.error || 'Error approving technical budget');
       return;
     }
-
-    await supabase.from('requisition_approvals').insert([
-      {
-        requisition_id: id,
-        actor_uuid: mgrUuid,
-        action: 'TECH_OFFICE_MANAGER_APPROVED',
-        new_payload: { status: 'PURCHASING_SOURCING' },
-      },
-    ]);
-
     await fetchData();
   };
 
@@ -686,95 +643,47 @@ export default function PurchasingPortalPage() {
     purchasingNotes: string,
     escalateToExec?: boolean
   ) => {
-    const { data: users } = await supabase
-      .from('corporate_users')
-      .select('id')
-      .eq('role', currentRole)
-      .limit(1);
-
-    const agentUuid =
-      users?.[0]?.id || '00000000-0000-0000-0000-000000000000';
-    const currentReq = requisitions.find((r) => r.id === id);
-    const existingSpecs = currentReq?.custom_technical_specs || {};
-    const nextStatus =
-      escalateToExec || quotaEur > 15000
-        ? 'EXECUTIVE_RATIFICATION'
-        : 'APPROVED';
-
-    const { error } = await supabase
-      .from('purchase_requisitions')
-      .update({
+    const res = await fetch('/api/requisition', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({
+        id,
+        action: 'UPDATE_QUOTA',
         purchasing_actual_quota_eur: quotaEur,
-        live_status: nextStatus,
-        custom_technical_specs: {
-          ...existingSpecs,
-          supplier_name: supplierName,
-          purchasing_notes: purchasingNotes,
-          quota_overrun:
-            quotaEur > (currentReq?.tech_approved_budget_eur || 0),
-        },
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', id);
-
-    if (error) {
-      alert('Error: ' + error.message);
+        supplier_name: supplierName,
+        purchasing_notes: purchasingNotes,
+        escalate_to_exec: escalateToExec,
+      }),
+    });
+    const payload = (await res.json()) as { error?: string };
+    if (!res.ok) {
+      alert(payload.error || 'Error updating supplier quota');
       return;
     }
-
-    await supabase.from('requisition_approvals').insert([
-      {
-        requisition_id: id,
-        actor_uuid: agentUuid,
-        action: escalateToExec
-          ? 'ESCALATED_TO_EXECUTIVE'
-          : 'SUPPLIER_QUOTA_FINALIZED',
-        new_payload: {
-          quota_eur: quotaEur,
-          supplier: supplierName,
-          status: nextStatus,
-        },
-      },
-    ]);
-
     await fetchData();
   };
 
   const handleExecutiveAction = async (
     id: string,
-    action: 'APPROVED' | 'REJECTED'
+    action: 'APPROVED' | 'REJECTED',
+    rejectionReason?: string
   ) => {
-    const { data: users } = await supabase
-      .from('corporate_users')
-      .select('id')
-      .eq('role', currentRole)
-      .limit(1);
-
-    const execUuid =
-      users?.[0]?.id || '00000000-0000-0000-0000-000000000000';
-
-    const { error } = await supabase
-      .from('purchase_requisitions')
-      .update({
-        live_status: action,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', id);
-
-    if (error) {
-      alert('Error: ' + error.message);
+    const res = await fetch('/api/requisition', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({
+        id,
+        action: action === 'APPROVED' ? 'APPROVE' : 'REJECT',
+        rejection_reason: rejectionReason,
+      }),
+    });
+    const payload = (await res.json()) as { error?: string };
+    if (!res.ok) {
+      alert(payload.error || 'Error updating requisition status');
       return;
     }
-
-    await supabase.from('requisition_approvals').insert([
-      {
-        requisition_id: id,
-        actor_uuid: execUuid,
-        action: `EXECUTIVE_${action}`,
-        new_payload: { status: action },
-      },
-    ]);
-
     await fetchData();
   };
 
@@ -782,36 +691,20 @@ export default function PurchasingPortalPage() {
     ids: string[],
     action: 'APPROVED' | 'REJECTED'
   ) => {
-    const { data: users } = await supabase
-      .from('corporate_users')
-      .select('id')
-      .eq('role', currentRole)
-      .limit(1);
-
-    const actorUuid =
-      users?.[0]?.id || '00000000-0000-0000-0000-000000000000';
-
-    const { error } = await supabase
-      .from('purchase_requisitions')
-      .update({
-        live_status: action,
-        updated_at: new Date().toISOString(),
-      })
-      .in('id', ids);
-
-    if (error) {
-      alert('Error: ' + error.message);
+    const res = await fetch('/api/requisition', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({
+        ids,
+        action: action === 'APPROVED' ? 'BATCH_APPROVE' : 'BATCH_REJECT',
+      }),
+    });
+    const payload = (await res.json()) as { error?: string };
+    if (!res.ok) {
+      alert(payload.error || 'Error applying batch action');
       return;
     }
-
-    const auditInserts = ids.map((reqId) => ({
-      requisition_id: reqId,
-      actor_uuid: actorUuid,
-      action: `BATCH_${action}`,
-      new_payload: { status: action, batch: true },
-    }));
-
-    await supabase.from('requisition_approvals').insert(auditInserts);
     await fetchData();
   };
 
@@ -1005,9 +898,25 @@ export default function PurchasingPortalPage() {
             />
           ) : view === 'TECHNICAL_INTAKE' ? (
             <TechnicalIntakeModule
+              key={resubmitSourceTicket?.id || 'new-intake'}
               onBack={() => handleSelectSidebarView('WORKSPACE')}
               onOpenDepot={() => handleSelectSidebarView('DEPOT_WORKSPACE')}
               onSubmitTicket={handleSubmitTicket}
+              onCatalogItemUpserted={(upserted) => {
+                setCatalogItems((prev) => {
+                  const idx = prev.findIndex(
+                    (c) => c.item_id === upserted.item_id
+                  );
+                  if (idx >= 0) {
+                    const next = [...prev];
+                    next[idx] = upserted;
+                    return next;
+                  }
+                  return [upserted, ...prev];
+                });
+              }}
+              resubmitFrom={resubmitSourceTicket}
+              onClearResubmit={() => setResubmitSourceTicket(null)}
               catalogItems={catalogItems}
               portfolioProjects={portfolioProjects}
               portfolioBuildings={portfolioBuildings}
@@ -1243,7 +1152,14 @@ export default function PurchasingPortalPage() {
               portfolioBuildings={portfolioBuildings}
               currentRole={currentRole}
               lang={lang}
-              onOpenIntakeEngine={() => setView('TECHNICAL_INTAKE')}
+              onOpenIntakeEngine={() => {
+                setResubmitSourceTicket(null);
+                setView('TECHNICAL_INTAKE');
+              }}
+              onResubmitRequisition={(ticket) => {
+                setResubmitSourceTicket(ticket);
+                setView('TECHNICAL_INTAKE');
+              }}
               onUpdateQuota={handleUpdateQuota}
               onApproveByTechManager={handleApproveByTechManager}
               onExecutiveAction={handleExecutiveAction}

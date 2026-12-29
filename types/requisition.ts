@@ -120,6 +120,14 @@ export interface PurchaseRequisition {
   created_at: string;
   updated_at: string;
   catalog_item?: InventoryCatalogItem;
+  // Milestone v3.3.0 Purchasing & Lineage columns (nullable)
+  supplier_name?: string | null;
+  supplier_quote_currency?: string | null;
+  lead_time_days?: number | null;
+  urgency_level?: string | null;
+  requester_department?: string | null;
+  cloned_from_ticket_id?: string | null;
+  rejection_reason?: string | null;
 
   requisition_number?: string;
   block?: { block_name: string };
@@ -142,6 +150,56 @@ export interface PurchaseRequisition {
   justification?: string;
   architectural_volume?: number;
   unit?: string;
+}
+
+export type ItemLifecycleEventKind =
+  | 'CATALOG_INTRODUCED'
+  | 'CATALOG_SUPPLIER_UPDATED'
+  | 'REQUISITION_CREATED'
+  | 'REQUISITION_APPROVAL'
+  | 'DEPOT_INBOUND'
+  | 'DEPOT_OUTBOUND'
+  | 'DEPOT_ADJUSTMENT';
+
+export interface ItemLifecycleEvent {
+  event_id: string;
+  event_type: ItemLifecycleEventKind;
+  category_group: 'CATALOG' | 'REQUISITION' | 'APPROVAL' | 'DEPOT';
+  timestamp: string;
+  title: string;
+  subtitle: string;
+  actor_label: string;
+  status_badge?: string | null;
+  reference_code?: string | null;
+  location_label?: string | null;
+  supplier_name?: string | null;
+  quantity?: number | null;
+  unit_of_measure?: string | null;
+  amount_eur?: number | null;
+  currency?: string | null;
+  document_url?: string | null;
+  document_ref?: string | null;
+  notes?: string | null;
+  cloned_from_ticket_id?: string | null;
+}
+
+export interface ItemLifecycleHistoryResponse {
+  success: boolean;
+  item: InventoryCatalogItem;
+  canViewFinancials: boolean;
+  counts: {
+    total: number;
+    catalog: number;
+    requisitions: number;
+    approvals: number;
+    depot: number;
+  };
+  events: ItemLifecycleEvent[];
+}
+
+export interface CatalogDuplicateMatch {
+  item: InventoryCatalogItem;
+  matchReasons: string[];
 }
 
 export interface RequisitionApprovalLog {

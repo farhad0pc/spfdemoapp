@@ -2,8 +2,13 @@ import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
 import { getSessionFromRequest } from '@/lib/authSession';
-import { canEditDepotStock, ROLE_METADATA } from '@/lib/rbac';
 import {
+  canEditDepotStock,
+  canManagePurchasingCatalogParams,
+  ROLE_METADATA,
+} from '@/lib/rbac';
+import {
+  CatalogDuplicateMatch,
   InventoryCatalogItem,
   PackagingUnitType,
   RoleTier,
@@ -179,6 +184,165 @@ async function writeCatalogModificationAudit(params: {
   }
 }
 
+function normalizeComparableText(raw?: string | null): string {
+  if (!raw) return '';
+  return raw
+    .trim()
+    .toLocaleLowerCase('tr-TR')
+    .replace(/\s+/g, ' ');
+}
+
+function normalizeComparableCode(raw?: string | null): string {
+  if (!raw) return '';
+  return raw.trim().replace(/[\s.\-]+/g, '').toUpperCase();
+}
+
+function normalizeBarcodeCandidates(raw?: string | null): string[] {
+  if (!raw || isUrlOrNonBarcodeNoise(raw)) return [];
+  const norm = normalizeBarcode(raw);
+  if (!norm) return [];
+  const unwrapped = unwrapGtin14ToEan13(norm);
+  return Array.from(new Set([norm, ...(unwrapped ? [unwrapped] : [])]));
+}
+
+export async function GET(request: NextRequest) {
+  try {
+    const session = await getSessionFromRequest(request);
+    if (!session) {
+      return NextResponse.json(
+        { error: 'Oturum doğrulanamadı. / Authentication required.' },
+        { status: 401 }
+      );
+    }
+
+    const action = (request.nextUrl.searchParams.get('action') || '').trim();
+    if (action !== 'check_duplicate') {
+      return NextResponse.json(
+        { error: 'Unsupported GET action on /api/depot/catalog' },
+        { status: 400 }
+      );
+    }
+
+    const rawBarcode = (request.nextUrl.searchParams.get('barcode') || '').trim();
+    const rawArticle = (request.nextUrl.searchParams.get('article') || '').trim();
+    const rawLegacyCode = (request.nextUrl.searchParams.get('legacy_code') || '').trim();
+    const rawName = (request.nextUrl.searchParams.get('name') || '').trim();
+    const rawBrand = (request.nextUrl.searchParams.get('brand') || '').trim();
+
+    const barcodeCandidates = normalizeBarcodeCandidates(rawBarcode);
+    const articleNorm = normalizeComparableCode(rawArticle);
+    const legacyNorm = normalizeComparableCode(rawLegacyCode);
+    const nameNorm = normalizeComparableText(rawName);
+    const brandNorm = normalizeComparableText(rawBrand);
+
+    if (
+      barcodeCandidates.length === 0 &&
+      !articleNorm &&
+      !legacyNorm &&
+      !nameNorm
+    ) {
+      return NextResponse.json({
+        success: true,
+        duplicateFound: false,
+        matches: [],
+      });
+    }
+
+    const { data: catalogRows, error: catErr } = await supabaseAdmin
+      .from('inventory_catalog')
+      .select('*')
+      .order('updated_at', { ascending: false });
+
+    if (catErr) {
+      return NextResponse.json(
+        { error: 'Katalog taraması başarısız: ' + catErr.message },
+        { status: 500 }
+      );
+    }
+
+    const items = (catalogRows || []) as InventoryCatalogItem[];
+    const matches: CatalogDuplicateMatch[] = [];
+
+    for (const item of items) {
+      const reasons: string[] = [];
+
+      // 1. Barcode & alternate_barcodes check
+      if (barcodeCandidates.length > 0) {
+        const itemBarcodes = new Set<string>();
+        normalizeBarcodeCandidates(item.barcode_ean).forEach((c) =>
+          itemBarcodes.add(c)
+        );
+        const rawAlternates =
+          item.attributes &&
+          typeof item.attributes === 'object' &&
+          Array.isArray(item.attributes.alternate_barcodes)
+            ? item.attributes.alternate_barcodes
+            : [];
+        for (const alt of rawAlternates) {
+          normalizeBarcodeCandidates(String(alt || '')).forEach((c) =>
+            itemBarcodes.add(c)
+          );
+        }
+        if (barcodeCandidates.some((c) => itemBarcodes.has(c))) {
+          reasons.push('BARCODE_EAN_MATCH');
+        }
+      }
+
+      // 2. Manufacturer article check
+      if (articleNorm) {
+        const itemArticleNorm = normalizeComparableCode(
+          item.manufacturer_article
+        );
+        if (itemArticleNorm && itemArticleNorm === articleNorm) {
+          reasons.push('MANUFACTURER_ARTICLE_MATCH');
+        }
+      }
+
+      // 3. Legacy SKU code check
+      if (legacyNorm) {
+        const itemLegacyNorm = normalizeComparableCode(item.legacy_code);
+        if (itemLegacyNorm && itemLegacyNorm === legacyNorm) {
+          reasons.push('LEGACY_CODE_MATCH');
+        }
+      }
+
+      // 4. Normalized Name + Brand check (or exact name when brand is omitted on both)
+      if (nameNorm) {
+        const itemNameTrNorm = normalizeComparableText(item.item_name_tr);
+        const itemNameEnNorm = normalizeComparableText(item.item_name_en);
+        const itemBrandNorm = normalizeComparableText(item.brand_model);
+
+        const nameMatches =
+          (itemNameTrNorm && itemNameTrNorm === nameNorm) ||
+          (itemNameEnNorm && itemNameEnNorm === nameNorm);
+
+        if (nameMatches) {
+          if (brandNorm && itemBrandNorm) {
+            if (itemBrandNorm === brandNorm) {
+              reasons.push('NAME_AND_BRAND_MATCH');
+            }
+          } else if (!brandNorm || !itemBrandNorm) {
+            reasons.push('NORMALIZED_NAME_MATCH');
+          }
+        }
+      }
+
+      if (reasons.length > 0) {
+        matches.push({ item, matchReasons: reasons });
+      }
+    }
+
+    return NextResponse.json({
+      success: true,
+      duplicateFound: matches.length > 0,
+      matches: matches.slice(0, 10),
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}
+
 export async function POST(request: NextRequest) {
   try {
     const session = await getSessionFromRequest(request);
@@ -197,7 +361,8 @@ export async function POST(request: NextRequest) {
 
     const canWriteDepot =
       canEditDepotStock(effectiveRole) ||
-      TIER_0_TO_2_CATALOG_EDIT_ROLES.includes(effectiveRole);
+      TIER_0_TO_2_CATALOG_EDIT_ROLES.includes(effectiveRole) ||
+      canManagePurchasingCatalogParams(effectiveRole);
 
     if (!canWriteDepot) {
       return NextResponse.json(
@@ -718,6 +883,192 @@ export async function PATCH(request: NextRequest) {
         alreadyLinked: false,
         linkTarget,
         linkedBarcode: canonicalBarcode,
+        item: updatedItem,
+      });
+    }
+
+    // Milestone v3.3.0: Non-destructive supplier/commercial parameter update from Purchasing
+    // Preserves item_id, barcode_ean, attributes.alternate_barcodes, depot_stock_balances, and media.
+    if (requestedAction === 'UPDATE_SUPPLIER_PARAMS') {
+      const canUpdateSupplierParams =
+        canManagePurchasingCatalogParams(effectiveRole) ||
+        TIER_0_TO_2_CATALOG_EDIT_ROLES.includes(effectiveRole);
+
+      if (!canUpdateSupplierParams) {
+        return NextResponse.json(
+          {
+            error:
+              'Yetkisiz işlem (403): Tedarikçi/ticari parametre güncelleme yetkiniz bulunmamaktadır. / Forbidden (403).',
+            error_tr:
+              'Yetkisiz işlem (403): Tedarikçi/ticari parametre güncelleme yetkiniz bulunmamaktadır.',
+            error_en:
+              'Forbidden (403): Not authorized to update supplier/commercial parameters.',
+          },
+          { status: 403 }
+        );
+      }
+
+      const targetItemId = String(body.item_id || '').trim();
+      if (!targetItemId) {
+        return NextResponse.json(
+          { error: 'item_id alanı zorunludur. / item_id is required.' },
+          { status: 400 }
+        );
+      }
+
+      const { data: existingItem, error: fetchErr } = await supabaseAdmin
+        .from('inventory_catalog')
+        .select('*')
+        .eq('item_id', targetItemId)
+        .maybeSingle();
+
+      if (fetchErr) {
+        return NextResponse.json(
+          { error: 'Katalog kaydı okunamadı: ' + fetchErr.message },
+          { status: 500 }
+        );
+      }
+      if (!existingItem) {
+        return NextResponse.json(
+          { error: 'Katalog kalemi bulunamadı. / Catalog item not found.' },
+          { status: 404 }
+        );
+      }
+
+      const existingTyped = existingItem as InventoryCatalogItem;
+      const supplierUpdates: Record<string, unknown> = {
+        updated_at: new Date().toISOString(),
+      };
+
+      const allowedSupplierStrings = [
+        'supplier_name',
+        'brand_model',
+        'manufacturer_article',
+        'product_url',
+        'specification',
+        'source_currency',
+      ] as const;
+
+      for (const field of allowedSupplierStrings) {
+        if (field in body) {
+          const val = body[field];
+          if (val !== undefined && val !== null && String(val).trim() !== '') {
+            supplierUpdates[field] = String(val).trim();
+          }
+        }
+      }
+
+      const rawCurrency = String(
+        supplierUpdates.source_currency ||
+          existingTyped.source_currency ||
+          'GBP'
+      )
+        .trim()
+        .toUpperCase();
+      supplierUpdates.source_currency = rawCurrency;
+
+      const hasSourcePrice =
+        body.source_unit_price !== undefined &&
+        body.source_unit_price !== null &&
+        String(body.source_unit_price).trim() !== '';
+      const hasGbpPrice =
+        body.base_cost_gbp !== undefined &&
+        body.base_cost_gbp !== null &&
+        String(body.base_cost_gbp).trim() !== '';
+      const hasEurPrice =
+        body.base_cost_eur !== undefined &&
+        body.base_cost_eur !== null &&
+        String(body.base_cost_eur).trim() !== '';
+
+      if (hasSourcePrice || hasGbpPrice || hasEurPrice) {
+        const sourcePrice = hasSourcePrice
+          ? Math.max(0, Number(body.source_unit_price) || 0)
+          : hasGbpPrice
+            ? Math.max(0, Number(body.base_cost_gbp) || 0)
+            : Math.max(0, Number(body.base_cost_eur) || 0);
+        const nextGbp = hasGbpPrice
+          ? Math.max(0, Number(body.base_cost_gbp) || 0)
+          : hasSourcePrice
+            ? convertCurrencyToGbp(
+                sourcePrice,
+                rawCurrency,
+                FALLBACK_RATES_FROM_GBP
+              )
+            : convertCurrencyToGbp(
+                Number(body.base_cost_eur) || 0,
+                'EUR',
+                FALLBACK_RATES_FROM_GBP
+              );
+        const nextEur = hasEurPrice && !hasGbpPrice && !hasSourcePrice
+          ? Math.max(0, Number(body.base_cost_eur) || 0)
+          : Number(
+              convertCurrencyFromGbp(
+                nextGbp,
+                'EUR',
+                FALLBACK_RATES_FROM_GBP
+              ).toFixed(4)
+            );
+        const markup = Number(existingTyped.commercial_markup_pct ?? 15);
+        supplierUpdates.source_unit_price = sourcePrice;
+        supplierUpdates.base_cost_gbp = nextGbp;
+        supplierUpdates.base_cost_eur = nextEur;
+        supplierUpdates.valued_unit_price_gbp = Number(
+          (nextGbp * (1 + markup / 100)).toFixed(4)
+        );
+        supplierUpdates.fx_rate_to_gbp =
+          sourcePrice > 0 && nextGbp > 0
+            ? Number((nextGbp / sourcePrice).toFixed(6))
+            : 1;
+        supplierUpdates.fx_source = 'ECB / Frankfurter Official Reference (v3.3.0)';
+      }
+
+      const { data: updatedItem, error: updErr } = await supabaseAdmin
+        .from('inventory_catalog')
+        .update(supplierUpdates)
+        .eq('item_id', targetItemId)
+        .select('*')
+        .single();
+
+      if (updErr) {
+        return NextResponse.json(
+          { error: 'Tedarikçi parametreleri güncellenemedi: ' + updErr.message },
+          { status: 500 }
+        );
+      }
+
+      const diffFields: Record<string, { from: unknown; to: unknown }> = {};
+      const prevRec = existingItem as Record<string, unknown>;
+      for (const [k, v] of Object.entries(supplierUpdates)) {
+        if (k === 'updated_at') continue;
+        if (!areValuesEqual(prevRec[k], v)) {
+          diffFields[k] = { from: prevRec[k] ?? null, to: v ?? null };
+        }
+      }
+
+      const auditDepotId = await resolveAuditDepotId(
+        targetItemId,
+        null,
+        existingTyped.product_domain
+      );
+      await writeCatalogModificationAudit({
+        depotId: auditDepotId,
+        catalogItemId: targetItemId,
+        actorName: session.fullName || session.email,
+        unitCostEur: Number(
+          (updatedItem as InventoryCatalogItem).base_cost_eur || 0
+        ),
+        markupPct: Number(existingTyped.commercial_markup_pct ?? 15),
+        movementType: 'CATALOG_UPDATED',
+        changedFields: {
+          action: 'UPDATE_SUPPLIER_PARAMS',
+          fields: diffFields,
+        },
+        notes: `Purchasing supplier parameters updated (${existingTyped.legacy_code || targetItemId})`,
+      });
+
+      return NextResponse.json({
+        success: true,
+        action: 'UPDATE_SUPPLIER_PARAMS',
         item: updatedItem,
       });
     }

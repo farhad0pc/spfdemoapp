@@ -12,6 +12,8 @@ import {
   DepotLocation,
   RoleTier,
   PackagingUnitType,
+  ItemLifecycleEvent,
+  ItemLifecycleHistoryResponse,
 } from '@/types/requisition';
 import { canEditDepotStock } from '@/lib/rbac';
 import { DICTIONARY } from '@/lib/i18n';
@@ -250,6 +252,13 @@ export default function ItemDetailsModal({
   const [isUploadModalOpen, setIsUploadModalOpen] = useState<boolean>(false);
   const [isLightboxOpen, setIsLightboxOpen] = useState<boolean>(false);
 
+  // Unified Read-Only Item Lifecycle Timeline (Purchasing + Depot)
+  const [unifiedLifecycleEvents, setUnifiedLifecycleEvents] = useState<
+    ItemLifecycleEvent[]
+  >([]);
+  const [unifiedLifecycleLoading, setUnifiedLifecycleLoading] =
+    useState<boolean>(false);
+
   // Inbound / Delivery Receipts State
   const [receiptRefInput, setReceiptRefInput] = useState<string>('');
   const [receiptUploading, setReceiptUploading] = useState<boolean>(false);
@@ -326,6 +335,38 @@ export default function ItemDetailsModal({
       ignore = true;
     };
   }, [isOpen, item?.item_id]);
+
+  // Lazy read-only fetch for Unified Item Lifecycle Timeline when HISTORY tab is opened
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'HISTORY' || !item?.item_id) return;
+    let ignore = false;
+    const targetItemId = item.item_id;
+
+    const loadLifecycle = async () => {
+      setUnifiedLifecycleLoading(true);
+      try {
+        const res = await fetch(
+          `/api/depot/item-history?item_id=${encodeURIComponent(targetItemId)}`,
+          { method: 'GET', credentials: 'include' }
+        );
+        if (!ignore && res.ok) {
+          const data = (await res.json()) as ItemLifecycleHistoryResponse;
+          if (data.success && Array.isArray(data.events)) {
+            setUnifiedLifecycleEvents(data.events);
+          }
+        }
+      } catch {
+        // Non-blocking fallback to existing Depot transactions table
+      } finally {
+        if (!ignore) setUnifiedLifecycleLoading(false);
+      }
+    };
+
+    void loadLifecycle();
+    return () => {
+      ignore = true;
+    };
+  }, [isOpen, activeTab, item?.item_id]);
 
   // Scope album strictly to current item_id so switching items never shows stale photos
   const albumMedia = useMemo(() => {
@@ -2094,6 +2135,70 @@ export default function ItemDetailsModal({
           {/* TAB 2: ITEM MOVEMENT & SERIALIZED ASSET HISTORY */}
           {activeTab === 'HISTORY' && (
             <div className="space-y-6 text-xs">
+              {/* Unified Read-Only Item Lifecycle Timeline (Purchasing + Depot) */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                    {t.historyUnifiedTitle} ({unifiedLifecycleEvents.length})
+                  </h3>
+                </div>
+                {unifiedLifecycleLoading ? (
+                  <div className="p-4 text-center rounded-xl border border-slate-200 dark:border-slate-800 text-slate-400 font-light">
+                    {tc.loading}
+                  </div>
+                ) : unifiedLifecycleEvents.length === 0 ? (
+                  <div className="p-4 text-center rounded-xl border border-slate-200 dark:border-slate-800 text-slate-400 font-light">
+                    {t.historyUnifiedEmpty}
+                  </div>
+                ) : (
+                  <div className="max-h-60 overflow-y-auto space-y-2 pr-1">
+                    {unifiedLifecycleEvents.map((ev) => (
+                      <div
+                        key={`modal-lc-${ev.event_id}`}
+                        className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300">
+                              {ev.category_group}
+                            </span>
+                            <span className="font-bold text-slate-900 dark:text-white">
+                              {ev.title}
+                            </span>
+                            {ev.status_badge && (
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">
+                                {ev.status_badge}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] font-light text-slate-500 dark:text-slate-400 mt-0.5">
+                            {ev.subtitle} • {ev.actor_label}
+                            {ev.supplier_name ? ` • ${ev.supplier_name}` : ''}
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="text-[10px] font-mono font-light text-slate-400">
+                            {new Date(ev.timestamp).toLocaleString(
+                              lang === 'tr' ? 'tr-TR' : 'en-US'
+                            )}
+                          </div>
+                          {ev.document_url && (
+                            <a
+                              href={ev.document_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[10px] font-bold text-cyan-600 dark:text-cyan-400 underline"
+                            >
+                              {ev.document_ref || 'Doc / PDF'} →
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               {/* Transactions History Table */}
               <div className="space-y-2">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">

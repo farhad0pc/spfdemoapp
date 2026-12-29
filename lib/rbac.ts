@@ -870,3 +870,118 @@ export function validateTier2PermissionGrant(
 
   return { valid: forbidden.length === 0, forbiddenModules: forbidden };
 }
+
+// =============================================================================
+// MILESTONE v3.3.0: PURCHASING APPROVAL GOVERNANCE & CATALOG ENTRY GUARDS
+// =============================================================================
+
+/**
+ * Parameterized internal review advisory threshold (EUR).
+ * Purchasing Managers & Tiers 0–1 can approve all requisition amounts while
+ * surfacing a non-blocking "> €15,000 Internal Review" badge above this threshold.
+ */
+export const PURCHASING_HIGH_VALUE_ADVISORY_EUR = 15000;
+
+/**
+ * Checks whether a user/session is authorized to create new purchase requisitions.
+ * Tiers 0–3 allowed; Tier 4 read-only accounts strictly blocked.
+ */
+export function canCreatePurchaseRequisition(
+  user:
+    | {
+        role: RoleTier;
+        authority_tier?: AuthorityTier | number | null;
+      }
+    | RoleTier
+): boolean {
+  const role: RoleTier = typeof user === 'string' ? user : user.role;
+  const meta = ROLE_METADATA[role];
+  const tier =
+    typeof user === 'string'
+      ? meta?.tier ?? 4
+      : Number(user.authority_tier ?? meta?.tier ?? 4);
+  return tier <= 3;
+}
+
+/**
+ * Checks whether a user/session can grant final approval or reject purchase requisitions
+ * across ALL requisition amounts (including > €15,000):
+ * - Tier 0 (SYSTEM_ADMIN)
+ * - Tier 1 (EXECUTIVE)
+ * - Tier 2 Purchasing Manager (PURCHASING_MANAGER or Tier 2 in PURCHASING department)
+ */
+export function canApprovePurchaseRequisition(
+  user:
+    | {
+        role: RoleTier;
+        authority_tier?: AuthorityTier | number | null;
+        department?: string | null;
+      }
+    | RoleTier
+): boolean {
+  const role: RoleTier = typeof user === 'string' ? user : user.role;
+  const meta = ROLE_METADATA[role];
+  const tier =
+    typeof user === 'string'
+      ? meta?.tier ?? 4
+      : Number(user.authority_tier ?? meta?.tier ?? 4);
+
+  if (tier <= 1 || role === 'SYSTEM_ADMIN' || role === 'EXECUTIVE') {
+    return true;
+  }
+
+  if (role === 'PURCHASING_MANAGER') {
+    return true;
+  }
+
+  if (tier === 2) {
+    const dept =
+      typeof user === 'string'
+        ? meta?.department
+        : user.department || meta?.department;
+    return normalizeDepartmentCode(dept) === 'PURCHASING';
+  }
+
+  return false;
+}
+
+/**
+ * Checks whether a user/session can introduce net-new items or update commercial/supplier
+ * parameters on central catalog items from the Purchasing intake workflow.
+ */
+export function canManagePurchasingCatalogParams(
+  user:
+    | {
+        role: RoleTier;
+        authority_tier?: AuthorityTier | number | null;
+        department?: string | null;
+      }
+    | RoleTier
+): boolean {
+  const role: RoleTier = typeof user === 'string' ? user : user.role;
+  const meta = ROLE_METADATA[role];
+  const tier =
+    typeof user === 'string'
+      ? meta?.tier ?? 4
+      : Number(user.authority_tier ?? meta?.tier ?? 4);
+
+  if (tier <= 1 || role === 'SYSTEM_ADMIN' || role === 'EXECUTIVE') {
+    return true;
+  }
+  if (
+    role === 'PURCHASING_MANAGER' ||
+    role === 'PURCHASING_AGENT' ||
+    role === 'TECH_OFFICE_MANAGER' ||
+    role === 'DEPOT_MANAGER'
+  ) {
+    return true;
+  }
+  if (tier <= 3) {
+    const dept =
+      typeof user === 'string'
+        ? meta?.department
+        : user.department || meta?.department;
+    return normalizeDepartmentCode(dept) === 'PURCHASING';
+  }
+  return false;
+}

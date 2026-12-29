@@ -1,7 +1,12 @@
-import { formatTicketId } from "@/lib/formatUtils";
+import { formatTicketId } from '@/lib/formatUtils';
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyApprovalToken } from '@/lib/tokenService';
 import { supabaseAdmin } from '@/lib/supabaseAdmin';
+import { canApprovePurchaseRequisition } from '@/lib/rbac';
+import type { AuthorityTier, RoleTier, TicketStatus } from '@/types/requisition';
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export async function GET(request: NextRequest) {
   const token = request.nextUrl.searchParams.get('token');
@@ -12,7 +17,8 @@ export async function GET(request: NextRequest) {
         success: false,
         title: 'GEÇERSİZ İŞLEM / INVALID ACTION',
         subtitle: 'TOKEN EKSİK / TOKEN MISSING',
-        message: 'Onay bağlantısında kriptografik belirteç (token) bulunamadı. / Token parameter is missing from the link.',
+        message:
+          'Onay bağlantısında kriptografik belirteç (token) bulunamadı. / Token parameter is missing from the link.',
         statusColor: '#e11d48',
       }),
       { status: 400, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
@@ -27,7 +33,8 @@ export async function GET(request: NextRequest) {
         success: false,
         title: 'ONAY BAĞLANTISI GEÇERSİZ VEYA SÜRESİ DOLMUŞ',
         subtitle: 'TOKEN VERIFICATION FAILED',
-        message: 'Bu onay bağlantısının süresi dolmuş (72 saat) veya dijital imzası doğrulanamadı. / Approval token is invalid or has expired (72h limit).',
+        message:
+          'Bu onay bağlantısının süresi dolmuş (72 saat) veya dijital imzası doğrulanamadı. / Approval token is invalid or has expired (72h limit).',
         statusColor: '#e11d48',
       }),
       { status: 400, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
@@ -35,66 +42,156 @@ export async function GET(request: NextRequest) {
   }
 
   const { requisition_id, action, approver_email } = payload;
-  const newStatus = action === 'APPROVE' ? 'APPROVED' : 'REJECTED';
+  const newStatus: TicketStatus =
+    action === 'APPROVE' ? 'APPROVED' : 'REJECTED';
   const isApproved = action === 'APPROVE';
 
-  try {
-    const { error } = await supabaseAdmin
-      .from('purchase_requisitions')
-      .update({ status: newStatus })
-      .eq('ticket_id', requisition_id);
+  // 1. Verify approver authorization in public.corporate_users
+  const { data: userRec } = await supabaseAdmin
+    .from('corporate_users')
+    .select('id, email, role, authority_tier, department, account_status')
+    .ilike('email', approver_email.trim())
+    .maybeSingle();
 
-    if (error) {
-      await supabaseAdmin
-        .from('purchase_requisitions')
-        .update({ status: newStatus })
-        .eq('id', requisition_id);
-    }
+  if (
+    !userRec ||
+    String(userRec.account_status || 'ACTIVE').toUpperCase() === 'SUSPENDED' ||
+    !canApprovePurchaseRequisition({
+      role: userRec.role as RoleTier,
+      authority_tier: userRec.authority_tier as AuthorityTier,
+      department: userRec.department as string | null,
+    })
+  ) {
+    return new NextResponse(
+      renderHtmlResponse({
+        success: false,
+        title: 'YETKİSİZ ONAY GİRİŞİMİ / UNAUTHORIZED',
+        subtitle: '403 FORBIDDEN',
+        message:
+          'Bu e-posta hesabının satın alma taleplerini onaylama veya reddetme yetkisi bulunmamaktadır. / This account is not authorized to approve or reject purchase requisitions.',
+        ticketId: requisition_id,
+        approverEmail: approver_email,
+        statusColor: '#e11d48',
+      }),
+      { status: 403, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+    );
+  }
 
-    const { data: userRec } = await supabaseAdmin
-      .from('corporate_users')
-      .select('user_id')
-      .eq('email', approver_email)
-      .maybeSingle();
+  // 2. Locate target requisition by UUID id or ticket_id
+  let reqQuery = supabaseAdmin
+    .from('purchase_requisitions')
+    .select('id, ticket_id, live_status');
+  if (UUID_REGEX.test(requisition_id)) {
+    reqQuery = reqQuery.eq('id', requisition_id);
+  } else {
+    reqQuery = reqQuery.eq('ticket_id', requisition_id);
+  }
 
-    const resolvedApproverId = userRec?.user_id || '11111111-1111-1111-1111-111111111111';
+  const { data: currentReq, error: findErr } = await reqQuery.maybeSingle();
 
-    const { data: currentReq } = await supabaseAdmin
-      .from('purchase_requisitions')
-      .select('approval_tier')
-      .eq('ticket_id', requisition_id)
-      .maybeSingle();
+  if (findErr || !currentReq) {
+    return new NextResponse(
+      renderHtmlResponse({
+        success: false,
+        title: 'TALEP BULUNAMADI / NOT FOUND',
+        subtitle: '404 REQUISITION NOT FOUND',
+        message:
+          'İlgili satın alma talebi veritabanında bulunamadı. / The referenced purchase requisition could not be found.',
+        ticketId: requisition_id,
+        approverEmail: approver_email,
+        statusColor: '#e11d48',
+      }),
+      { status: 404, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+    );
+  }
 
-    const { error: auditError } = await supabaseAdmin.from('requisition_approvals').insert([
+  // 3. Enforce strict One-Way Rejection Lock (409 Conflict)
+  if (currentReq.live_status === 'REJECTED') {
+    return new NextResponse(
+      renderHtmlResponse({
+        success: false,
+        title: 'TALEP KALICI OLARAK REDDEDİLMİŞ / ONE-WAY REJECTION LOCK',
+        subtitle: '409 CONFLICT — IMMUTABLE RECORD',
+        message:
+          'Reddedilmiş bir satın alma talebi sonradan onaylanamaz veya yeniden açılamaz. Değişiklik gerekiyorsa Satın Alma Masası üzerinden "Yeni Talep Olarak Yeniden Gönder" seçeneğini kullanınız. / A rejected requisition is permanently locked and cannot be reopened or approved.',
+        ticketId: currentReq.ticket_id,
+        approverEmail: approver_email,
+        statusColor: '#e11d48',
+      }),
+      { status: 409, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+    );
+  }
+
+  // 4. Persist live_status update & aligned requisition_approvals audit record
+  const { error: updateErr } = await supabaseAdmin
+    .from('purchase_requisitions')
+    .update({
+      live_status: newStatus,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', currentReq.id);
+
+  if (updateErr) {
+    const isLockErr = updateErr.message.includes('ONE_WAY_REJECTION_LOCK');
+    return new NextResponse(
+      renderHtmlResponse({
+        success: false,
+        title: isLockErr
+          ? 'TEK YÖNLÜ RED KİLİDİ / ONE-WAY REJECTION LOCK'
+          : 'GÜNCELLEME HATASI / UPDATE FAILED',
+        subtitle: isLockErr ? '409 CONFLICT' : '500 DATABASE ERROR',
+        message: updateErr.message,
+        ticketId: currentReq.ticket_id,
+        approverEmail: approver_email,
+        statusColor: '#e11d48',
+      }),
       {
-        ticket_id: requisition_id,
-        approver_id: resolvedApproverId,
-        tier_level: currentReq?.approval_tier || 2,
-        approval_notes: `Action: ${action} by ${approver_email} via HMAC-SHA256 link`,
-        approved_at: new Date().toISOString(),
+        status: isLockErr ? 409 : 500,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      }
+    );
+  }
+
+  const { error: auditError } = await supabaseAdmin
+    .from('requisition_approvals')
+    .insert([
+      {
+        requisition_id: currentReq.id,
+        actor_uuid: userRec.id,
+        action: `EMAIL_TOKEN_${action}`,
+        old_payload: { status: currentReq.live_status },
+        new_payload: {
+          status: newStatus,
+          approver_email,
+          actor_role: userRec.role,
+          via: 'HMAC-SHA256',
+        },
       },
     ]);
 
-    if (auditError) {
-      console.error('[API/APPROVE] Audit Insert Error:', auditError.message);
-    }
-  } catch (err) {
-    console.warn('[API/APPROVE] Supabase update fallback (offline mode):', err);
+  if (auditError) {
+    console.error('[API/APPROVE] Audit Insert Error:', auditError.message);
   }
 
-  console.log(`[APPROVAL ENGINE] ✓ Action "${action}" executed successfully for Ticket ${formatTicketId(requisition_id)} by ${approver_email}`);
+  console.log(
+    `[APPROVAL ENGINE] ✓ Action "${action}" executed successfully for Ticket ${formatTicketId(
+      currentReq.ticket_id
+    )} by ${approver_email}`
+  );
 
   return new NextResponse(
     renderHtmlResponse({
       success: true,
       title: isApproved ? 'TALEP BAŞARIYLA ONAYLANDI' : 'TALEP REDDEDİLDİ',
-      subtitle: isApproved ? 'REQUISITION OFFICIALLY APPROVED' : 'REQUISITION REJECTED',
+      subtitle: isApproved
+        ? 'REQUISITION OFFICIALLY APPROVED'
+        : 'REQUISITION REJECTED',
       message: isApproved
         ? 'Sipariş emri aktif edilmiş ve satınalma alt-defterine işlenmiştir. Tedarikçi sevkiyatı başlatılabilir.'
-        : 'Malzeme talebi reddedilmiş ve gerekçelendirilmek üzere şantiyeye bildirilmiştir.',
-      ticketId: requisition_id,
+        : 'Malzeme talebi kalıcı olarak reddedilmiştir. Gerekirse "Yeni Talep Olarak Yeniden Gönder" ile klonlanabilir.',
+      ticketId: currentReq.ticket_id,
       approverEmail: approver_email,
-      action: action,
+      action,
       statusColor: isApproved ? '#10b981' : '#e11d48',
     }),
     { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }
@@ -111,7 +208,15 @@ function renderHtmlResponse(params: {
   action?: 'APPROVE' | 'REJECT';
   statusColor: string;
 }): string {
-  const { title, subtitle, message, ticketId, approverEmail, action, statusColor } = params;
+  const {
+    title,
+    subtitle,
+    message,
+    ticketId,
+    approverEmail,
+    action,
+    statusColor,
+  } = params;
 
   const subtitleBlock = subtitle
     ? `<div style="font-size: 13px; font-weight: 700; color: #94a3b8; margin-top: 4px; text-transform: uppercase; letter-spacing: 0.05em;">${subtitle}</div>`
