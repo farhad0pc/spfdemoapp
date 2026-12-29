@@ -26,6 +26,69 @@ export function computeCenterRoi(
 }
 
 /**
+ * Fast sampled Rec. 709 luminance check on a cropped ROI buffer (<0.3ms).
+ * Returns true only when the ROI suffers from low contrast, dim lighting,
+ * or backlit/overexposed highlights so Pass 2 contrast stretching runs adaptively.
+ */
+export function needsRoiContrastEnhancement(
+  source: Uint8ClampedArray,
+  width: number,
+  height: number
+): boolean {
+  const pixelCount = Math.max(0, width * height);
+  if (pixelCount === 0 || source.length < pixelCount * 4) {
+    return false;
+  }
+
+  const stride = pixelCount > 4096 ? 4 : 1;
+  const histogram = new Uint32Array(256);
+  let sampleCount = 0;
+  let sumLuma = 0;
+
+  for (let i = 0; i < pixelCount; i += stride) {
+    const p = i * 4;
+    const gray = Math.round(
+      0.2126 * source[p] + 0.7152 * source[p + 1] + 0.0722 * source[p + 2]
+    );
+    const clamped = gray < 0 ? 0 : gray > 255 ? 255 : gray;
+    histogram[clamped] += 1;
+    sumLuma += clamped;
+    sampleCount += 1;
+  }
+
+  if (sampleCount === 0) return false;
+  const mean = sumLuma / sampleCount;
+  if (mean < 70 || mean > 195) {
+    return true;
+  }
+
+  const lowTarget = Math.floor(sampleCount * 0.02);
+  const highTarget = Math.ceil(sampleCount * 0.98);
+  let cumulative = 0;
+  let p2 = 0;
+  let p98 = 255;
+
+  for (let v = 0; v < 256; v += 1) {
+    cumulative += histogram[v];
+    if (cumulative >= lowTarget) {
+      p2 = v;
+      break;
+    }
+  }
+
+  cumulative = 0;
+  for (let v = 0; v < 256; v += 1) {
+    cumulative += histogram[v];
+    if (cumulative >= highTarget) {
+      p98 = v;
+      break;
+    }
+  }
+
+  return p98 - p2 < 110;
+}
+
+/**
  * Applies lightweight Rec. 709 grayscale conversion + percentile-clamped contrast
  * stretching on a cropped ROI RGBA buffer for damaged, scuffed, or low-light barcodes.
  * Returns a new buffer without mutating the input array.

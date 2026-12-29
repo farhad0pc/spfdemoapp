@@ -3,6 +3,17 @@
 /* eslint-disable @next/next/no-img-element */
 
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import {
+  AlertTriangle,
+  ImagePlus,
+  Info,
+  Pause,
+  Play,
+  RefreshCw,
+  Smartphone,
+  SwitchCamera,
+  Trash2,
+} from 'lucide-react';
 import type {
   BarcodeWorkerDecodeRequest,
   BarcodeWorkerDecodeResponse,
@@ -246,7 +257,6 @@ export default function MobileBarcodeScannerModal({
   const [engineStatus, setEngineStatus] = useState<
     'INITIALIZING' | 'READY' | 'ERROR'
   >('INITIALIZING');
-  const [boostMode, setBoostMode] = useState<boolean>(false);
   const [showDesktopHint, setShowDesktopHint] = useState<boolean>(false);
   const [stillPhotoBusy, setStillPhotoBusy] = useState<boolean>(false);
   const [stillPhotoFeedback, setStillPhotoFeedback] = useState<string | null>(
@@ -358,7 +368,6 @@ export default function MobileBarcodeScannerModal({
   const minLiveRequestIdRef = useRef<number>(0);
   const scanLoopActiveRef = useRef<boolean>(false);
   const emptyFrameCountRef = useRef<number>(0);
-  const boostModeRef = useRef<boolean>(false);
   const stillPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const stillPhotoResolversRef = useRef<
     Map<number, (symbols: DecodedBarcodeSymbol[]) => void>
@@ -1155,11 +1164,7 @@ export default function MobileBarcodeScannerModal({
     stopDesktopPhoneBridge,
   ]);
 
-  // Keep boostModeRef & latest decode callbacks synchronized for the Web Worker handler
-  useEffect(() => {
-    boostModeRef.current = boostMode;
-  }, [boostMode]);
-
+  // Keep latest decode callbacks synchronized for the Web Worker handler
   const decodeHandlersRef = useRef({
     isRemoteCompanionMode,
     broadcastRemoteBarcode,
@@ -1455,10 +1460,10 @@ export default function MobileBarcodeScannerModal({
             roi.height
           );
 
+          // Auto-escalate to Pass 2 (BOOST) after 2 consecutive empty FAST frames
           const passMode: WorkerPassMode =
-            boostModeRef.current ||
-            (emptyFrameCountRef.current > 0 &&
-              emptyFrameCountRef.current % 4 === 0)
+            emptyFrameCountRef.current >= 2 &&
+            emptyFrameCountRef.current % 3 === 2
               ? 'BOOST'
               : 'FAST';
 
@@ -1514,32 +1519,43 @@ export default function MobileBarcodeScannerModal({
     cameraActive,
   ]);
 
-  // "Scan Still Photo" Fallback: Draws uploaded photo onto canvas -> Worker Pass 2 (BOOST)
+  // Ephemeral Zero-Storage Photo Decode:
+  // Draws selected image strictly in browser memory -> Worker Pass 2 (BOOST),
+  // then unconditionally releases ImageBitmap, zeroes canvas dimensions, and clears input.
+  // Never persists, uploads, or forwards the image to + Manual Add.
   const handleScanStillPhoto = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
-      e.target.value = '';
-      if (!file || !workerRef.current) return;
+      if (!file || !workerRef.current) {
+        if (stillPhotoInputRef.current) {
+          stillPhotoInputRef.current.value = '';
+        }
+        return;
+      }
 
       setStillPhotoBusy(true);
       setStillPhotoFeedback(null);
+      let bitmap: ImageBitmap | null = null;
+      let tempCanvas: HTMLCanvasElement | null = null;
+
       try {
-        const bitmap = await createImageBitmap(file);
+        bitmap = await createImageBitmap(file);
         const maxDim = 1600;
-        const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+        const scale = Math.min(
+          1,
+          maxDim / Math.max(bitmap.width, bitmap.height)
+        );
         const targetW = Math.max(1, Math.round(bitmap.width * scale));
         const targetH = Math.max(1, Math.round(bitmap.height * scale));
 
-        const canvas = document.createElement('canvas');
-        canvas.width = targetW;
-        canvas.height = targetH;
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        tempCanvas = document.createElement('canvas');
+        tempCanvas.width = targetW;
+        tempCanvas.height = targetH;
+        const ctx = tempCanvas.getContext('2d', { willReadFrequently: true });
         if (!ctx) {
-          bitmap.close();
           throw new Error('Canvas 2D context unavailable');
         }
         ctx.drawImage(bitmap, 0, 0, targetW, targetH);
-        bitmap.close();
 
         const imgData = ctx.getImageData(0, 0, targetW, targetH);
         const reqId = ++workerReqIdRef.current;
@@ -1565,6 +1581,7 @@ export default function MobileBarcodeScannerModal({
             roiOffsetY: 0,
             passMode: 'BOOST',
             allowMirrorFallback: false,
+            forceEnhancement: true,
           };
           workerRef.current?.postMessage(reqPayload, [imgData.data.buffer]);
         });
@@ -1583,6 +1600,22 @@ export default function MobileBarcodeScannerModal({
       } catch {
         setStillPhotoFeedback(d.stillPhotoNoMatch);
       } finally {
+        if (bitmap) {
+          try {
+            bitmap.close();
+          } catch {
+            // ignore already closed bitmap
+          }
+          bitmap = null;
+        }
+        if (tempCanvas) {
+          tempCanvas.width = 0;
+          tempCanvas.height = 0;
+          tempCanvas = null;
+        }
+        if (stillPhotoInputRef.current) {
+          stillPhotoInputRef.current.value = '';
+        }
         setStillPhotoBusy(false);
       }
     },
@@ -2295,11 +2328,27 @@ export default function MobileBarcodeScannerModal({
           {/* ========================================================= */}
           {!isRegistering && activeMode === 'SCAN_LOOKUP' && (
             <div className="space-y-3">
-              {/* Camera Control Row: Selector + Flip + Desktop Phone Bridge + Pause/Resume + Clear Tray */}
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              {/* Shared Hidden File Input for Ephemeral Zero-Storage Photo Decode */}
+              <input
+                ref={stillPhotoInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => void handleScanStillPhoto(e)}
+              />
+
+              {/* DESKTOP (md:+): Single-Row Balanced Control Bar (Zero Wrapping) */}
+              <div className="hidden md:flex items-center justify-between gap-3 text-xs">
                 {!phoneBridgeActive ? (
-                  <div className="flex flex-wrap items-center gap-2 min-w-0">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          cameraPaused
+                            ? 'bg-slate-400'
+                            : 'bg-emerald-500 animate-pulse'
+                        }`}
+                      />
                       {cameraPaused
                         ? d.cameraPausedLabel
                         : videoDevices.length > 1
@@ -2314,7 +2363,7 @@ export default function MobileBarcodeScannerModal({
                         <select
                           value={selectedDeviceId}
                           onChange={(e) => handleCameraChange(e.target.value)}
-                          className="min-h-[40px] h-10 max-w-[200px] px-3 rounded-xl text-xs font-bold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 focus:outline-hidden cursor-pointer truncate"
+                          className="h-10 max-w-[180px] px-3 rounded-xl text-xs font-bold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 focus:outline-hidden cursor-pointer truncate"
                         >
                           {videoDevices.map((dev, idx) => (
                             <option key={dev.deviceId || idx} value={dev.deviceId}>
@@ -2330,12 +2379,10 @@ export default function MobileBarcodeScannerModal({
                           type="button"
                           onClick={handleFlipCamera}
                           title={d.btnFlipCamera}
-                          className="min-h-[40px] h-10 px-3 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer flex items-center gap-1.5"
+                          aria-label={d.btnFlipCamera}
+                          className="h-10 w-10 shrink-0 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer flex items-center justify-center"
                         >
-                          <span>⇄</span>
-                          <span className="hidden sm:inline">
-                            {d.btnFlipCamera}
-                          </span>
+                          <SwitchCamera className="w-4 h-4" />
                         </button>
                       </>
                     )}
@@ -2343,7 +2390,7 @@ export default function MobileBarcodeScannerModal({
                 ) : (
                   <div className="flex items-center gap-2">
                     <span
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap ${
                         phoneConnected
                           ? 'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
                           : 'bg-amber-50 text-amber-700 border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
@@ -2361,39 +2408,15 @@ export default function MobileBarcodeScannerModal({
                   </div>
                 )}
 
-                <div className="flex flex-wrap items-center gap-2">
-                  {/* Damaged / Boost Two-Pass Recovery Toggle */}
-                  {!phoneBridgeActive && (
-                    <button
-                      type="button"
-                      onClick={() => setBoostMode((prev) => !prev)}
-                      title={d.btnBoostModeTooltip}
-                      className={`min-h-[40px] h-10 px-3 rounded-xl text-xs font-bold border transition-colors cursor-pointer flex items-center gap-1.5 ${
-                        boostMode
-                          ? 'bg-amber-500 hover:bg-amber-600 text-slate-950 border-amber-500 shadow-xs'
-                          : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
-                      }`}
-                    >
-                      <span>⚡</span>
-                      <span>{d.btnBoostMode}</span>
-                    </button>
-                  )}
-
-                  {/* Scan Still Photo Fallback (Direct Pass 2 Decode) */}
-                  <input
-                    ref={stillPhotoInputRef}
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={(e) => void handleScanStillPhoto(e)}
-                  />
+                <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
                     disabled={stillPhotoBusy || engineStatus !== 'READY'}
                     onClick={() => stillPhotoInputRef.current?.click()}
-                    className="min-h-[40px] h-10 px-3 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer flex items-center gap-1.5"
+                    title={d.uploadPhotoEphemeralHint}
+                    className="h-10 px-3 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
                   >
-                    <span>🖼️</span>
+                    <ImagePlus className="w-3.5 h-3.5 shrink-0" />
                     <span>
                       {stillPhotoBusy
                         ? d.stillPhotoDecoding
@@ -2401,7 +2424,6 @@ export default function MobileBarcodeScannerModal({
                     </span>
                   </button>
 
-                  {/* Desktop-Only "Use Phone Camera" Pairing Toggle */}
                   {!isRemoteCompanionMode && (
                     <button
                       type="button"
@@ -2412,13 +2434,13 @@ export default function MobileBarcodeScannerModal({
                           void startDesktopPhoneBridge();
                         }
                       }}
-                      className={`hidden md:inline-flex min-h-[40px] h-10 px-3 rounded-xl text-xs font-bold items-center gap-1.5 border transition-colors cursor-pointer ${
+                      className={`h-10 px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 border transition-colors cursor-pointer whitespace-nowrap ${
                         phoneBridgeActive
                           ? 'bg-blue-600 hover:bg-blue-700 text-white border-blue-600'
                           : 'bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/50 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
                       }`}
                     >
-                      <span>📱</span>
+                      <Smartphone className="w-3.5 h-3.5 shrink-0" />
                       <span>
                         {phoneBridgeActive
                           ? d.btnUseLocalCamera
@@ -2431,15 +2453,20 @@ export default function MobileBarcodeScannerModal({
                     <button
                       type="button"
                       onClick={() => setCameraPaused((prev) => !prev)}
-                      className={`min-h-[40px] h-10 px-3 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                      className={`h-10 px-3 rounded-xl text-xs font-bold border transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
                         cameraPaused
                           ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
                           : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
                       }`}
                     >
-                      {cameraPaused
-                        ? `▶ ${d.btnResumeCamera}`
-                        : `⏸ ${d.btnPauseCamera}`}
+                      {cameraPaused ? (
+                        <Play className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <Pause className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>
+                        {cameraPaused ? d.btnResumeCamera : d.btnPauseCamera}
+                      </span>
                     </button>
                   )}
 
@@ -2447,15 +2474,16 @@ export default function MobileBarcodeScannerModal({
                     <button
                       type="button"
                       onClick={handleClearTray}
-                      className="min-h-[40px] h-10 px-3 rounded-xl text-xs font-bold bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 transition-colors cursor-pointer"
+                      className="h-10 px-3 rounded-xl text-xs font-bold bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
                     >
-                      {d.btnClearTray}
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>{d.btnClearTray}</span>
                     </button>
                   )}
                 </div>
               </div>
 
-              {/* Desktop QR Pairing Panel OR Local Camera Viewfinder */}
+              {/* Desktop QR Pairing Panel OR Full-Width Camera Viewfinder */}
               {phoneBridgeActive ? (
                 <div className="rounded-2xl border border-indigo-200 dark:border-indigo-900/60 bg-slate-50 dark:bg-slate-900/80 p-4 sm:p-5 flex flex-col sm:flex-row items-center gap-5">
                   {/* Crisp Zero-Dependency QR SVG */}
@@ -2526,16 +2554,17 @@ export default function MobileBarcodeScannerModal({
                         type="button"
                         disabled={bridgeLoading}
                         onClick={() => void startDesktopPhoneBridge()}
-                        className="min-h-[40px] h-10 px-3.5 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
+                        className="min-h-[40px] h-10 px-3.5 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer inline-flex items-center gap-1.5"
                       >
-                        ↻ {d.bridgeRegenerate}
+                        <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                        <span>{d.bridgeRegenerate}</span>
                       </button>
                     </div>
                   </div>
                 </div>
               ) : (
                 <div
-                  className={`relative rounded-xl overflow-hidden aspect-[16/9] sm:aspect-video max-h-56 sm:max-h-64 bg-black flex items-center justify-center border-2 transition-all ${
+                  className={`relative w-full rounded-xl overflow-hidden aspect-video max-h-[300px] md:max-h-[400px] bg-black flex items-center justify-center border-2 transition-all ${
                     scanFlash
                       ? 'border-emerald-400 shadow-[0_0_20px_rgba(52,211,153,0.6)]'
                       : 'border-slate-800'
@@ -2554,12 +2583,17 @@ export default function MobileBarcodeScannerModal({
                     className="absolute inset-0 w-full h-full pointer-events-none"
                   />
 
+                  {/* High-Contrast Center ROI Corner Brackets + Subtle Exterior Scrim */}
                   {!cameraPaused && !cameraError && (
-                    <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
-                      <div className="w-4/5 h-3/5 border border-dashed border-amber-400/50 rounded-xl relative">
-                        <div className="absolute left-0 right-0 h-0.5 bg-gradient-to-r from-transparent via-amber-400 to-transparent shadow-[0_0_8px_#f59e0b] animate-bounce" />
+                    <div className="absolute inset-0 pointer-events-none flex items-center justify-center overflow-hidden">
+                      <div className="w-4/5 h-3/5 relative rounded-lg shadow-[0_0_0_9999px_rgba(2,6,23,0.48)]">
+                        <span className="absolute top-0 left-0 w-6 h-6 border-t-[3px] border-l-[3px] border-white rounded-tl-md drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]" />
+                        <span className="absolute top-0 right-0 w-6 h-6 border-t-[3px] border-r-[3px] border-white rounded-tr-md drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]" />
+                        <span className="absolute bottom-0 left-0 w-6 h-6 border-b-[3px] border-l-[3px] border-white rounded-bl-md drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]" />
+                        <span className="absolute bottom-0 right-0 w-6 h-6 border-b-[3px] border-r-[3px] border-white rounded-br-md drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]" />
+                        <div className="absolute inset-x-3 top-1/2 -translate-y-1/2 h-px bg-gradient-to-r from-transparent via-blue-400/90 to-transparent shadow-[0_0_8px_rgba(96,165,250,0.9)]" />
                         <div className="absolute -top-6 left-0 right-0 text-center">
-                          <span className="text-[9px] font-bold uppercase tracking-widest text-amber-300 bg-slate-900/80 px-2 py-0.5 rounded-md">
+                          <span className="text-[10px] font-bold uppercase tracking-widest text-white bg-slate-950/85 px-2.5 py-0.5 rounded-md border border-white/15">
                             {d.alignHelp}
                           </span>
                         </div>
@@ -2568,16 +2602,18 @@ export default function MobileBarcodeScannerModal({
                   )}
 
                   {cameraPaused && (
-                    <div className="absolute inset-0 bg-slate-950/85 flex flex-col items-center justify-center p-4 text-center space-y-2">
-                      <span className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                        ⏸ {d.cameraPausedLabel}
+                    <div className="absolute inset-0 bg-slate-950/85 flex flex-col items-center justify-center p-4 text-center space-y-2.5">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-300">
+                        <Pause className="w-3.5 h-3.5" />
+                        <span>{d.cameraPausedLabel}</span>
                       </span>
                       <button
                         type="button"
                         onClick={() => setCameraPaused(false)}
-                        className="min-h-[40px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                        className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
                       >
-                        ▶ {d.btnResumeCamera}
+                        <Play className="w-3.5 h-3.5" />
+                        <span>{d.btnResumeCamera}</span>
                       </button>
                     </div>
                   )}
@@ -2598,13 +2634,95 @@ export default function MobileBarcodeScannerModal({
                     !cameraError &&
                     detectedBarcodes.length === 0 && (
                       <div className="hidden md:flex absolute bottom-2.5 inset-x-4 justify-center pointer-events-none">
-                        <span className="px-3 py-1 rounded-full bg-slate-950/85 backdrop-blur-xs border border-amber-400/40 text-[11px] font-light text-amber-200 shadow-sm">
+                        <span className="px-3 py-1 rounded-full bg-slate-950/90 backdrop-blur-xs border border-white/20 text-[11px] font-light text-slate-100 shadow-sm">
                           {d.desktopWebcamHint}
                         </span>
                       </div>
                     )}
                 </div>
               )}
+
+              {/* MOBILE (< md): Compact Camera Switcher + 2-Column Action Row Below Viewfinder */}
+              <div className="md:hidden space-y-2">
+                {videoDevices.length >= 2 && !phoneBridgeActive && (
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={selectedDeviceId}
+                      onChange={(e) => handleCameraChange(e.target.value)}
+                      className="flex-1 h-10 px-3 rounded-xl text-xs font-bold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 focus:outline-hidden truncate"
+                    >
+                      {videoDevices.map((dev, idx) => (
+                        <option key={dev.deviceId || idx} value={dev.deviceId}>
+                          {dev.label ||
+                            (lang === 'tr'
+                              ? `Kamera ${idx + 1}`
+                              : `Camera ${idx + 1}`)}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={handleFlipCamera}
+                      title={d.btnFlipCamera}
+                      aria-label={d.btnFlipCamera}
+                      className="h-10 w-10 shrink-0 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 flex items-center justify-center cursor-pointer"
+                    >
+                      <SwitchCamera className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCameraPaused((prev) => !prev)}
+                    className={`h-10 px-3 rounded-xl text-xs font-bold border transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                      cameraPaused
+                        ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
+                        : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    {cameraPaused ? (
+                      <Play className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <Pause className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>
+                      {cameraPaused ? d.btnResumeCamera : d.btnPauseCamera}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={stillPhotoBusy || engineStatus !== 'READY'}
+                    onClick={() => stillPhotoInputRef.current?.click()}
+                    title={d.uploadPhotoEphemeralHint}
+                    className="h-10 px-3 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  >
+                    <ImagePlus className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {stillPhotoBusy
+                        ? d.stillPhotoDecoding
+                        : d.btnScanStillPhoto}
+                    </span>
+                  </button>
+                </div>
+
+                {!isRemoteCompanionMode && detectedBarcodes.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleClearTray}
+                    className="w-full h-10 px-3 rounded-xl text-xs font-bold bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>{d.btnClearTray}</span>
+                  </button>
+                )}
+              </div>
+
+              <p className="text-[11px] font-light text-slate-400 dark:text-slate-500">
+                {d.uploadPhotoEphemeralHint}
+              </p>
 
               {stillPhotoFeedback && (
                 <div className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] font-bold text-amber-800 dark:text-amber-300 flex items-center justify-between gap-2">
@@ -2707,7 +2825,7 @@ export default function MobileBarcodeScannerModal({
                     {inventoryMatchEntries.length > 0 &&
                       newBarcodeEntries.length > 0 && (
                         <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 text-[11px] font-bold text-emerald-800 dark:text-emerald-300 flex items-start gap-2">
-                          <span className="shrink-0">ℹ️</span>
+                          <Info className="w-4 h-4 shrink-0 mt-0.5" />
                           <span>{d.inventoryCollisionWarning}</span>
                         </div>
                       )}
@@ -2715,7 +2833,7 @@ export default function MobileBarcodeScannerModal({
                     {/* Guardrail 2: Single-Barcode Selection Banner when > 1 new barcode is staged */}
                     {newBarcodeEntries.length > 1 && (
                       <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-[11px] font-bold text-amber-800 dark:text-amber-300 flex items-start gap-2">
-                        <span className="shrink-0">⚠️</span>
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                         <span>{d.multiBarcodeGuardrail}</span>
                       </div>
                     )}

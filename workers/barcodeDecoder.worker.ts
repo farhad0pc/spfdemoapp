@@ -7,6 +7,7 @@ import {
 import {
   enhanceRoiImageData,
   flipRgbaHorizontally,
+  needsRoiContrastEnhancement,
   normalizeZxingFormat,
 } from '@/lib/barcodePreprocess';
 
@@ -22,6 +23,7 @@ export interface BarcodeWorkerDecodeRequest {
   roiOffsetY: number;
   passMode: WorkerPassMode;
   allowMirrorFallback: boolean;
+  forceEnhancement?: boolean;
 }
 
 export interface DecodedBarcodeSymbol {
@@ -164,6 +166,7 @@ workerSelf.onmessage = async (event: MessageEvent<BarcodeWorkerDecodeRequest>) =
     roiOffsetY,
     passMode,
     allowMirrorFallback,
+    forceEnhancement = false,
   } = msg;
 
   try {
@@ -197,10 +200,18 @@ workerSelf.onmessage = async (event: MessageEvent<BarcodeWorkerDecodeRequest>) =
         'BOOST'
       );
 
-      // Pass 2b: ROI contrast stretch + grayscale recovery for damaged/dim labels
-      if (symbols.length === 0) {
-        const enhancedPixels = enhanceRoiImageData(rawPixels, width, height);
-        const enhancedImg = toImageData(enhancedPixels, width, height);
+      // Pass 2b: Auto-adaptive ROI contrast stretch when ROI is dim, backlit, or low-contrast
+      const shouldEnhance =
+        symbols.length === 0 &&
+        (forceEnhancement ||
+          needsRoiContrastEnhancement(rawPixels, width, height));
+
+      const fallbackSource = shouldEnhance
+        ? enhanceRoiImageData(rawPixels, width, height)
+        : rawPixels;
+
+      if (shouldEnhance) {
+        const enhancedImg = toImageData(fallbackSource, width, height);
         const boostEnhanced = await readBarcodes(
           enhancedImg,
           BOOST_READER_OPTIONS
@@ -213,28 +224,28 @@ workerSelf.onmessage = async (event: MessageEvent<BarcodeWorkerDecodeRequest>) =
           false,
           'BOOST'
         );
+      }
 
-        // Pass 2c: Horizontal un-mirror fallback for mirrored laptop webcams
-        if (symbols.length === 0 && allowMirrorFallback) {
-          const mirroredPixels = flipRgbaHorizontally(
-            enhancedPixels,
-            width,
-            height
-          );
-          const mirroredImg = toImageData(mirroredPixels, width, height);
-          const boostMirrored = await readBarcodes(
-            mirroredImg,
-            BOOST_READER_OPTIONS
-          );
-          symbols = mapValidResults(
-            boostMirrored,
-            roiOffsetX,
-            roiOffsetY,
-            width,
-            true,
-            'BOOST'
-          );
-        }
+      // Pass 2c: Horizontal un-mirror fallback for mirrored laptop webcams
+      if (symbols.length === 0 && allowMirrorFallback) {
+        const mirroredPixels = flipRgbaHorizontally(
+          fallbackSource,
+          width,
+          height
+        );
+        const mirroredImg = toImageData(mirroredPixels, width, height);
+        const boostMirrored = await readBarcodes(
+          mirroredImg,
+          BOOST_READER_OPTIONS
+        );
+        symbols = mapValidResults(
+          boostMirrored,
+          roiOffsetX,
+          roiOffsetY,
+          width,
+          true,
+          'BOOST'
+        );
       }
     }
 

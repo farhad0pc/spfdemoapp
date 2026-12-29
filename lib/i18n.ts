@@ -523,10 +523,9 @@ export const DICTIONARY = {
         'Kamerayı ambalaj üzerindeki barkodlara doğrultun veya yukarıdan manuel kod sorgulayın (en fazla 5 benzersiz barkod).',
       selectedForNewItem: 'Yeni kayıt için seçildi',
       btnFlipCamera: 'Kamera Değiştir',
-      btnBoostMode: 'Hasarlı / Güçlendir',
-      btnBoostModeTooltip:
-        'Hasarlı, silik veya düşük ışıklı barkodlar için yüksek hassasiyetli kurtarma modunu açar',
-      btnScanStillPhoto: 'Fotoğraftan Tara',
+      btnScanStillPhoto: 'Fotoğraf Yükle',
+      uploadPhotoEphemeralHint:
+        'Yalnızca tarayıcı belleğinde barkod okunur; görsel kaydedilmez.',
       desktopWebcamHint:
         'Barkodu kameradan yaklaşık 15–25 cm uzakta, sabit ve iyi aydınlatılmış tutun',
       stillPhotoDecoding: 'Fotoğraf taranıyor...',
@@ -1591,13 +1590,12 @@ export const DICTIONARY = {
         'Point the camera at packaging barcodes or enter a code manually above (up to 5 unique barcodes).',
       selectedForNewItem: 'Selected for new item',
       btnFlipCamera: 'Switch Camera',
-      btnBoostMode: 'Damaged / Boost',
-      btnBoostModeTooltip:
-        'Force Pass 2 damaged-code recovery with tryHarder, tryDenoise, and ROI contrast stretch',
-      btnScanStillPhoto: 'Scan Still Photo',
+      btnScanStillPhoto: 'Upload Photo',
+      uploadPhotoEphemeralHint:
+        'Scanned in browser memory only — image is never saved or uploaded.',
       desktopWebcamHint:
         'Hold barcode ~15–25 cm from webcam, steady and well-lit',
-      stillPhotoDecoding: 'Decoding still photo...',
+      stillPhotoDecoding: 'Decoding photo...',
       stillPhotoNoMatch: 'No valid barcode detected in the selected photo.',
       btnUsePhoneCamera: 'Use Phone Camera',
       btnUseLocalCamera: 'Use Local Camera',

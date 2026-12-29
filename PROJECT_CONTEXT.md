@@ -830,3 +830,18 @@ Milestone v2.9.8 is completed and verified clean:
 - **Laptop Camera UX & Still-Photo Fallback (`components/MobileBarcodeScannerModal.tsx`, `lib/i18n.ts`)**:
   - Added `workerBusyRef` backpressure guard, stale `requestId` response rejection on pause/close, clean worker termination + `track.stop()` teardown, optional continuous `focusMode` constraint attempt, `~3.5s` desktop positioning hint, **`"Damaged / Boost"`** toggle, and **`"Scan Still Photo"`** button routing sharp still images through Pass 2 (`BOOST`).
   - Added symmetric EN/TR labels with clean UTF-8 Turkish diacritics (`Ş, Ğ, Ü, Ö, Ç, İ, ı`) while leaving `barcode-lookup`, `gs1TurkeyBrands`, `LINK_BARCODE`, and database schema completely untouched.
+
+
+---
+
+### Milestone v3.3.2 — Barcode Scanner UX Polish (Auto-Adaptive Boost Engine, Ephemeral Zero-Storage Photo Decoding, Lucide Icons & Tailored Desktop/Mobile Layout) (`2026-12-29`)
+
+#### Implemented Changes (Zero SQL & Zero Storage)
+- **Auto-Adaptive Worker Escalation (`workers/barcodeDecoder.worker.ts`, `lib/barcodePreprocess.ts`)**:
+  - Added `needsRoiContrastEnhancement()` (sampled Rec. 709 luminance check on the cropped ROI `<0.3ms`) so Pass 2 (`BOOST`) automatically runs `enhanceRoiImageData()` only when the ROI is dim, backlit, or low-contrast (`forceEnhancement` enabled for uploaded still photos).
+  - Removed the manual `"Damaged / Boost"` toggle; `MobileBarcodeScannerModal.tsx` now auto-escalates from Pass 1 (`FAST`) to Pass 2 (`BOOST`) every 2 consecutive empty `FAST` frames.
+- **Ephemeral Zero-Storage Photo Decoding (`components/MobileBarcodeScannerModal.tsx`)**:
+  - Hardened `handleScanStillPhoto()` so uploaded images are decoded strictly in browser memory via `createImageBitmap()` + temporary offscreen `<canvas>` + zero-copy `ArrayBuffer` transfer to the worker, with an unconditional `finally` block calling `bitmap.close()`, resetting `tempCanvas.width = 0; tempCanvas.height = 0;`, and clearing `stillPhotoInputRef.current.value = ''`. Zero backend/Supabase Storage calls and zero image forwarding to `+ Manual Add`.
+- **Lucide Icons, High-Contrast ROI & Tailored Desktop/Mobile Layouts (`components/MobileBarcodeScannerModal.tsx`, `lib/i18n.ts`)**:
+  - Replaced all scanner emojis with crisp `lucide-react` icons (`ImagePlus`, `Smartphone`, `Pause`, `Play`, `Trash2`, `SwitchCamera`, `RefreshCw`, `Info`, `AlertTriangle`).
+  - Upgraded the viewfinder to full-width (`w-full aspect-video`) with high-contrast corner brackets and dark exterior scrim (`shadow-[0_0_0_9999px_rgba(2,6,23,0.48)]`), tailored Desktop single-row `whitespace-nowrap` toolbar (`hidden md:flex`) vs. Mobile viewfinder-first 2-column action row (`md:hidden`), conditional `Clear Tray`, and symmetric EN/TR `Upload Photo` / `Fotoğraf Yükle` + ephemeral privacy hint (`lib/i18n.ts`).
